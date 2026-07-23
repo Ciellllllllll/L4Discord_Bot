@@ -5,6 +5,7 @@ export const BOT_SEMVER = "2.0.11";
 export const SLASH_COMMAND_MIN_BOT_VERSION: Record<string, string> = {
   q: "0.1.0",
   ping: "0.1.0",
+  zeta: "2.0.11",
   view: "2.0.11",
   switch: "2.0.10",
   pacchi_help: "2.0.6",

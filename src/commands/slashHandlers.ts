@@ -109,6 +109,8 @@ export async function handleSlashCommand(
       return handleR18(interaction, ctx);
     case "ping":
       return handlePing(interaction, ctx);
+    case "zeta":
+      return handleZeta(interaction, ctx, member);
     case "view":
       return handleAnonymousSurveyViewCommand(interaction, ctx, member);
     case "switch":
@@ -161,6 +163,42 @@ export async function handleSlashCommand(
       ctx.log.warn({ command: interaction.commandName }, "slash command not implemented (stub reply)");
       await interaction.reply({ content: STUB, flags: MessageFlags.Ephemeral });
   }
+}
+
+async function handleZeta(
+  interaction: ChatInputCommandInteraction,
+  ctx: BotContext,
+  member: GuildMember | null,
+): Promise<void> {
+  const roleId = ctx.config.ZETA_ACCESS_ROLE_ID?.trim();
+  const publicUrl = ctx.config.ZETA_PUBLIC_URL?.trim();
+  const allowed = interaction.user.id === ctx.config.OWNER_ID
+    || Boolean(roleId && member?.roles.cache.has(roleId));
+  if (!allowed) {
+    await interaction.reply({
+      content: "このAIチャットを利用する権限がありません。専用ロールの付与を管理者へ依頼してください。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  if (!publicUrl) {
+    await interaction.reply({
+      content: "AIチャットの公開URLが設定されていません。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setLabel("ブラウザで開く")
+      .setStyle(ButtonStyle.Link)
+      .setURL(publicUrl),
+  );
+  await interaction.reply({
+    content: "ギルド限定AIチャットをブラウザで開きます。Discordでのログインが必要です。",
+    components: [row],
+    flags: MessageFlags.Ephemeral,
+  });
 }
 
 async function handleDebugSurvey(

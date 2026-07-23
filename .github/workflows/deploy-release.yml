@@ -30,6 +30,7 @@ jobs:
             git reset --hard origin/release
 
             npm ci
+            npm --prefix apps/zeta-web ci
             npm run verify:deps
             npm run build
 

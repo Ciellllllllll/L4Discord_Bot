@@ -1,0 +1,36 @@
+[Unit]
+Description=L4 Zeta Web
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=l4-zeta
+Group=l4-zeta
+WorkingDirectory=/opt/l4-discordbot
+EnvironmentFile=/etc/l4-discordbot/zeta-web.env
+ExecStartPre=/usr/bin/node /opt/l4-discordbot/apps/zeta-web/dist/server/migrate.js
+ExecStart=/usr/bin/node /opt/l4-discordbot/apps/zeta-web/dist/server/index.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/l4-zeta/uploads
+
+[Install]
+WantedBy=multi-user.target

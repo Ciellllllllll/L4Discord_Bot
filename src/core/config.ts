@@ -67,6 +67,8 @@ const profileOverridableKeys = [
   "GUILD_ID",
   "OWNER_ID",
   "ADMIN_ROLE_ID",
+  "ZETA_ACCESS_ROLE_ID",
+  "ZETA_PUBLIC_URL",
   "EXEC_CHANNEL_ID",
   "TIMEOUT_EXTEND_VOTE_CHANNEL_ID",
   "EXECUTOR_ROLE_ID",
@@ -254,6 +256,14 @@ const envSchema = z.object({
   DISCORD_CLIENT_ID: z.string().min(1),
   GUILD_ID: z.string().min(1),
   OWNER_ID: z.string().min(1),
+  ZETA_ACCESS_ROLE_ID: z.preprocess(
+    (v) => (v === undefined || v === null ? "" : v),
+    z.string().default(""),
+  ),
+  ZETA_PUBLIC_URL: z.preprocess(
+    (v) => (v === "" || v === undefined ? undefined : v),
+    z.string().url().optional(),
+  ),
     // ターミナルに pino の DEBUG を出すか。
   // 未設定時は NODE_ENV に従い、production 以外は debug、production は info。
 

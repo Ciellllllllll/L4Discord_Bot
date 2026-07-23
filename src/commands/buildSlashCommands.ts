@@ -18,6 +18,10 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
       .toJSON(),
     new SlashCommandBuilder().setName("ping").setDescription("応答時間計測用コマンド(DEBUG用です)").toJSON(),
     new SlashCommandBuilder()
+      .setName("zeta")
+      .setDescription("ギルド限定AIチャットを開きます")
+      .toJSON(),
+    new SlashCommandBuilder()
       .setName("view")
       .setDescription("匿名アンケート結果を閲覧します")
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
