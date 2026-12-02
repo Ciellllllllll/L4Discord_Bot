@@ -392,6 +392,7 @@ export class DetecterService {
   async onGuildBanAdd(ban: GuildBan): Promise<void> {
     try {
       if (ban.guild.id !== this.ctx.config.GUILD_ID) return;
+      await this.timeoutSync.handleBan(ban.guild, ban.user.id);
       const audit = await this.lookupAuditLog({
         guild: ban.guild,
         action: AuditLogEvent.MemberBanAdd,

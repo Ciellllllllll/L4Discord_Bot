@@ -73,6 +73,19 @@ function titleOf(view: PunishmentCardView): string {
       return "🔓 タイムアウト解除済み";
     case "expired":
       return "✅ タイムアウト終了";
+    case "banned":
+      return "🔨 BANにより終了";
+  }
+}
+
+function endLabelOf(status: Exclude<TimeoutRecordStatus, "active">): string {
+  switch (status) {
+    case "released":
+      return "解除を確認";
+    case "expired":
+      return "終了";
+    case "banned":
+      return "BANを確認";
   }
 }
 
@@ -83,8 +96,7 @@ function timeoutTimeLine(view: PunishmentCardView): string {
     return `**終了予定** <t:${endSeconds}:f>（<t:${endSeconds}:R>）`;
   }
   const endedSeconds = Math.floor((view.endedAt ?? view.timeoutEnd).getTime() / 1000);
-  const label = view.status === "released" ? "解除を確認" : "終了";
-  return `**${label}** <t:${endedSeconds}:f>`;
+  return `**${endLabelOf(view.status)}** <t:${endedSeconds}:f>`;
 }
 
 function readableReason(reason: string): string {

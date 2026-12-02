@@ -47,6 +47,9 @@ const REFRESH_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 // Discord API のエラー番号: 対象がサーバーにいない。
 const UNKNOWN_MEMBER_ERROR_CODE = 10_007;
 
+// Discord API のエラー番号: 対象はBANされていない。
+const UNKNOWN_BAN_ERROR_CODE = 10_026;
+
 // 保存済みの記録と実際の終了日時を比べ、変わった内容を返す。変わっていなければ null を返す。
 export function resolveTimeoutChange(
   record: Pick<TimeoutRecord, "timeout_end">,
@@ -71,6 +74,14 @@ export function resolveTimeoutChange(
     return { status: "released", timeout_end: record.timeout_end, ended_at: now };
   }
   return { status: "expired", timeout_end: actualEnd, ended_at: actualEnd };
+}
+
+// BANより先に期限が来ていれば、BANではなく「時間が来て終了」とする。
+function resolveBanChange(record: TimeoutRecord, observedAt: Date): TimeoutChange {
+  if (record.timeout_end <= observedAt) {
+    return { status: "expired", timeout_end: record.timeout_end, ended_at: record.timeout_end };
+  }
+  return { status: "banned", timeout_end: record.timeout_end, ended_at: observedAt };
 }
 
 export class DetecterTimeoutSync {
@@ -181,6 +192,19 @@ export class DetecterTimeoutSync {
     return true;
   }
 
+  // BANされた人の、継続中の記録を閉じる。失敗しても BAN の通知は続け、5分ごとの確認で補う。
+  async handleBan(guild: Guild, targetId: string): Promise<void> {
+    const observedAt = new Date();
+    await this.runForTarget(targetId, async () => {
+      const record = await findActiveTimeoutRecord(this.ctx, guild.id, targetId);
+      if (record) {
+        await this.applyChange(record, resolveBanChange(record, observedAt));
+      }
+    }).catch((err) => {
+      this.ctx.log.warn({ err, targetId }, "detecter: timeout record ban update failed");
+    });
+  }
+
   // 処罰の記録: 新しく記録するタイムアウトの終了日時を返す。記録が不要なら null を返す。
   async resolveNewTimeoutEnd(
     guild: Guild,
@@ -282,6 +306,10 @@ export class DetecterTimeoutSync {
       if (getDiscordErrorCode(err) !== UNKNOWN_MEMBER_ERROR_CODE) {
         throw err;
       }
+      if (record.timeout_end > now && await this.isBanned(guild, record.target_id)) {
+        await this.applyChange(record, resolveBanChange(record, now));
+        return true;
+      }
       // 退出中は実際の状態が分からないため、元の期限まで続くものとして扱う。
       actualEnd = record.timeout_end;
     }
@@ -292,6 +320,19 @@ export class DetecterTimeoutSync {
     }
     await this.applyChange(record, change);
     return true;
+  }
+
+  // BANされているかを Discord に確認する。確認できないときは、次の確認まで今の表示を保つ。
+  private async isBanned(guild: Guild, targetId: string): Promise<boolean> {
+    try {
+      await guild.bans.fetch({ user: targetId, force: true, cache: false });
+      return true;
+    } catch (err) {
+      if (getDiscordErrorCode(err) !== UNKNOWN_BAN_ERROR_CODE) {
+        this.ctx.log.warn({ err, targetId }, "detecter: ban state fetch failed");
+      }
+      return false;
+    }
   }
 
   private async applyChange(

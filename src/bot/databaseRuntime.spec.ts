@@ -151,6 +151,7 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       { version: 27, name: "legacy_flag_columns" },
       { version: 28, name: "detecter_timeout_records" },
       { version: 29, name: "detecter_timeout_needs_refresh" },
+      { version: 30, name: "detecter_timeout_banned_status" },
     ]);
     await Promise.all([
       upsertGuildSettingsData(runtime.db, "guild", { ai_thinking_enabled: true }),

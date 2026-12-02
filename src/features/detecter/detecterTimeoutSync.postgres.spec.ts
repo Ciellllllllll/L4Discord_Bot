@@ -10,6 +10,7 @@ import {
   findActiveTimeoutRecord,
   getTimeoutRecord,
   insertTimeoutRecord,
+  migratePostgresDetecterTimeoutBannedStatus,
   migratePostgresDetecterTimeoutNeedsRefresh,
   updateTimeoutRecord,
 } from "./detecterTimeoutRecordRepo.js";
@@ -64,6 +65,7 @@ if (connectionString) {
   let actualEnd: Date | null = null;
   let fetchError: Error | null = null;
   let editError: Error | null = null;
+  let isBanned = false;
   let auditCount = 1n;
   let sends: string[] = [];
   let edits: Record<string, string> = {};
@@ -98,6 +100,13 @@ if (connectionString) {
           throw fetchError;
         }
         return { communicationDisabledUntil: actualEnd };
+      },
+    },
+    bans: {
+      fetch: async () => {
+        if (!isBanned) {
+          throw Object.assign(new Error("Unknown Ban"), { code: 10_026 });
+        }
       },
     },
     fetchAuditLogs: async () => ({
@@ -166,6 +175,7 @@ if (connectionString) {
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     await ensurePostgresDetecterTimeoutRecordSchema(schemaPool);
     await migratePostgresDetecterTimeoutNeedsRefresh(schemaPool);
+    await migratePostgresDetecterTimeoutBannedStatus(schemaPool);
     await schemaPool.query(`
       CREATE TABLE guild_settings (
         guild_id text PRIMARY KEY, data jsonb NOT NULL, revision integer NOT NULL DEFAULT 0,
@@ -183,6 +193,7 @@ if (connectionString) {
     actualEnd = null;
     fetchError = null;
     editError = null;
+    isBanned = false;
     sends = [];
     edits = {};
   });
@@ -375,6 +386,29 @@ if (connectionString) {
     await sync.start();
     sync.stop();
     assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, false);
+  });
+
+  test("a ban closes the active record and is still logged", async () => {
+    const service = new DetecterService(ctx);
+    await insertActive(new Date(Date.now() + 600_000));
+    await service.onGuildBanAdd({ guild, user } as never);
+    service.dispose();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "banned");
+    assert.match(edits.log ?? "", /BANにより終了/);
+    assert.match(edits.dm ?? "", /BANにより終了/);
+    assert.doesNotMatch(edits.dm ?? "", /異議/);
+    assert.match(sends[0] ?? "", /🔨 BAN/);
+  });
+
+  test("a ban made while the bot was stopped is found, but leaving is not a ban", async () => {
+    await insertActive(new Date(Date.now() + 600_000));
+    fetchError = Object.assign(new Error("Unknown Member"), { code: 10_007 });
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "active");
+
+    isBanned = true;
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "banned");
   });
 
   test("a failed message update is retried until it succeeds", async () => {

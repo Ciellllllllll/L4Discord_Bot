@@ -55,6 +55,17 @@ export async function migratePostgresDetecterTimeoutNeedsRefresh(pool: PgQueryab
   );
 }
 
+// 処罰の記録: 状態に「BANにより終了」を足す。
+export async function migratePostgresDetecterTimeoutBannedStatus(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    ALTER TABLE detecter_timeout_records
+      DROP CONSTRAINT IF EXISTS detecter_timeout_records_status_check;
+    ALTER TABLE detecter_timeout_records
+      ADD CONSTRAINT detecter_timeout_records_status_check
+      CHECK (status IN ('active', 'released', 'expired', 'banned'));
+  `);
+}
+
 // 処罰の記録: 検知したばかりのタイムアウトを、継続中として保存する。
 export async function insertTimeoutRecord(
   ctx: RecordDeps,

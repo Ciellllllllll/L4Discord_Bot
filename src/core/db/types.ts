@@ -30,7 +30,7 @@ export interface DetecterIncidentsRow {
   created_at: Date;
 }
 
-export type TimeoutRecordStatus = "active" | "released" | "expired";
+export type TimeoutRecordStatus = "active" | "released" | "expired" | "banned";
 
 export interface DetecterTimeoutRecordsRow {
   event_id: string;
