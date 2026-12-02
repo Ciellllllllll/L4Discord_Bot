@@ -12,7 +12,7 @@ function makeMessage(input: {
   content?: string;
   embeds?: APIEmbed[];
   components?: APIMessageTopLevelComponent[];
-  attachments?: Array<{ url: string; name: string; contentType: string; spoiler?: boolean; description?: string }>;
+  attachments?: Array<{ url: string; name: string; contentType: string | null; spoiler?: boolean; description?: string }>;
 } = {}): Message {
   return {
     id: "400",
@@ -61,6 +61,7 @@ function handlerFixture(options: {
   const sent: unknown[] = [];
   const warnings: unknown[] = [];
   const fetchedMembers: string[] = [];
+  const messageFetchArgs: unknown[] = [];
   let messageFetches = 0;
   let settingsQueries = 0;
   const reader = { id: "reader", guild: { id: "100" } };
@@ -96,8 +97,9 @@ function handlerFixture(options: {
     },
     members: { fetch: async () => { fail("threadMember"); return options.threadMemberExists === false ? null : { id: "reader" }; } },
     messages: {
-      fetch: async () => {
+      fetch: async (fetchOptions: unknown) => {
         messageFetches++;
+        messageFetchArgs.push(fetchOptions);
         fail("message");
         if (options.fetchFails) throw new Error("Unknown Message");
         return makeMessage({ content: "引用本文" });
@@ -137,7 +139,7 @@ function handlerFixture(options: {
   } as unknown as Message;
   return {
     handler: new LeaveNotifierMessageHandler(ctx, options.replyExpansion), message, sent, warnings, fetchedMembers,
-    messageFetches: () => messageFetches, settingsQueries: () => settingsQueries,
+    messageFetches: () => messageFetches, messageFetchArgs, settingsQueries: () => settingsQueries,
   };
 }
 
@@ -346,6 +348,52 @@ void test("quotes attached photos and videos in order, keeping spoilers and leav
       ["https://cdn.example.com/SPOILER_clip.mp4", undefined, true],
     ]);
   }
+});
+
+void test("keeps spoilers on files named SPOILER_ even without the spoiler flag", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ attachments: [
+    { url: "https://cdn.example.com/SPOILER_a.png", name: "SPOILER_a.png", contentType: "image/png", spoiler: false },
+  ] }), "general");
+  assert.equal(galleryItems(payload.components)[0]?.spoiler, true);
+});
+
+void test("falls back to the file extension when the attachment has no content type", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    attachments: ["a.JPG", "b.mp4", "c.pdf", "d.svg"].map((name) => ({
+      url: `https://cdn.example.com/${name}`, name, contentType: null,
+    })),
+  }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => item.media.url), [
+    "https://cdn.example.com/a.JPG", "https://cdn.example.com/b.mp4",
+  ]);
+});
+
+void test("hides only the cards whose links are spoilered in the source message", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    content: "||見て [動画](https://example.com/a.mp4) と\nhttps://example.com/b.png|| https://example.com/c.mp4 ||別の話||",
+    embeds: [
+      { type: EmbedType.Video, url: "https://example.com/a.mp4", video: { url: "https://example.com/a.mp4" } },
+      { type: EmbedType.Image, url: "https://example.com/b.png", thumbnail: { url: "https://example.com/b.png" } },
+      { type: EmbedType.Video, url: "https://example.com/c.mp4", video: { url: "https://example.com/c.mp4" } },
+    ],
+  }), "general");
+  assert.deepEqual(
+    payload.components.map((component) => component.type === ComponentType.Container && component.spoiler === true),
+    [false, true, true, false],
+  );
+});
+
+void test("keeps the thumbnail when the video cannot be shown because it is not https", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ embeds: [{
+    type: EmbedType.Video, title: "動画", thumbnail: { url: "https://example.com/t.jpg" }, video: { url: "http://example.com/a.mp4" },
+  }] }), "general");
+  assert.ok(JSON.stringify(payload).includes("https://example.com/t.jpg"));
+});
+
+void test("reads the quoted message again instead of reusing cached attachment URLs", async () => {
+  const fixture = handlerFixture();
+  await fixture.handler.onMessage(fixture.message);
+  assert.deepEqual(fixture.messageFetchArgs, [{ message: "400", force: true }]);
 });
 
 void test("does not repeat attachments already shown by V2 components", () => {

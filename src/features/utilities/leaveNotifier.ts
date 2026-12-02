@@ -1,4 +1,5 @@
 import { CyclicQuoteError, type ExpansionReply } from "../linkPreviews/shared/linkExpansionTracker.js";
+import { MARKDOWN_TRIM_TAIL_CHARS, stripUrlTail } from "../linkPreviews/shared/urlUtils.js";
 import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload } from "../../core/componentCard.js";
 import {
   ChannelType,
@@ -11,6 +12,7 @@ import {
   type APIMessageComponent,
   type APIMessageTopLevelComponent,
   type APIUnfurledMediaItem,
+  type Attachment,
   type GuildMember,
   type Message,
   type PartialGuildMember,
@@ -27,7 +29,8 @@ const MESSAGE_LINK_RE =
 const MAX_EXPANDED_EMBEDS = 10;
 const MAX_GALLERY_ITEMS = 10;
 /** 動画ファイルそのもの。YouTube などの Embed の video は再生ページの URL なので、メディアとして表示できない */
-const VIDEO_FILE_URL_RE = /^[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
+const VIDEO_FILE_URL_RE = /^https:\/\/[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
+const MEDIA_FILE_NAME_RE = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i;
 
 function isMissingQuoteResource(error: unknown): boolean {
   return [10003, 10004, 10007, 10008, 10013].includes(Number((error as { code?: unknown })?.code));
@@ -220,16 +223,31 @@ function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string
   return embed;
 }
 
+/** 本文で || に囲まれたリンクの Embed か。Discord は Embed ごと隠して表示する。 */
+function isSpoilerEmbed(content: string, raw: APIEmbed): boolean {
+  const spoilers = [...content.matchAll(/\|\|([\s\S]+?)\|\|/g)].map((match) => match[1]!);
+  const urls = new Set(spoilers.flatMap((text) => text.match(/https?:\/\/[^\s<>]+/gi) ?? []).map((url) => normalizeUrl(stripUrlTail(url, MARKDOWN_TRIM_TAIL_CHARS))));
+  return [raw.url, raw.video?.url, raw.image?.url, raw.thumbnail?.url].some((url) => url && urls.has(normalizeUrl(url)));
+}
+
+function normalizeUrl(value: string): string {
+  return URL.parse(value)?.href ?? value;
+}
+
+function isMediaAttachment({ contentType, name }: Attachment): boolean {
+  return contentType ? /^(?:image\/(?!svg)|video\/)/i.test(contentType) : MEDIA_FILE_NAME_RE.test(name);
+}
+
 /** 投稿に直接添付された写真と動画。Components V2 の投稿では添付をコンポーネントが表示するので、重ねて出さない。 */
 function buildAttachmentGallery(message: Message): APIMediaGalleryComponent | null {
   if (message.flags.has(MessageFlags.IsComponentsV2)) return null;
   const items = [...message.attachments.values()]
-    .filter(({ contentType }) => /^(?:image\/(?!svg)|video\/)/i.test(contentType ?? ""))
+    .filter(isMediaAttachment)
     .slice(0, MAX_GALLERY_ITEMS)
     .map((attachment) => ({
       media: { url: attachment.url },
       description: attachment.description ?? undefined,
-      spoiler: attachment.spoiler,
+      spoiler: attachment.spoiler || attachment.name.startsWith("SPOILER_"),
     }));
   return items.length > 0 ? { type: ComponentType.MediaGallery, items } : null;
 }
@@ -239,15 +257,22 @@ export function buildMessageLinkExpansionPayload(
   channelName: string,
 ): MessageLinkExpansionPayload {
   const cards: ComponentCardBuilder[] = [];
+  const spoilerCards = new Set<number>();
   cards.push(buildMessageLinkHeaderEmbed(targetMessage, channelName));
 
   for (const sourceEmbed of targetMessage.embeds) {
     if (cards.length >= MAX_EXPANDED_EMBEDS) break;
-    const copied = copyMessageEmbed(sourceEmbed.toJSON());
-    if (copied) cards.push(copied);
+    const raw = sourceEmbed.toJSON();
+    const copied = copyMessageEmbed(raw);
+    if (!copied) continue;
+    if (isSpoilerEmbed(targetMessage.content, raw)) spoilerCards.add(cards.length);
+    cards.push(copied);
   }
 
   const payload = componentCardsPayload(cards);
+  for (const [index, component] of payload.components.entries()) {
+    if (component.type === ComponentType.Container && spoilerCards.has(index)) component.spoiler = true;
+  }
   const gallery = buildAttachmentGallery(targetMessage);
   const header = payload.components[0];
   if (gallery && header?.type === ComponentType.Container) header.components.push(gallery);
@@ -350,7 +375,8 @@ export class LeaveNotifierMessageHandler {
           continue;
         }
 
-        const targetMessage = await fetchedChannel.messages.fetch(messageId);
+        // 添付ファイルの URL には期限があるので、キャッシュを使わず取り直す。
+        const targetMessage = await fetchedChannel.messages.fetch({ message: messageId, force: true });
 
         const payload = buildMessageLinkExpansionPayload(
           targetMessage,
