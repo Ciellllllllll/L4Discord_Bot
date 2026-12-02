@@ -2,6 +2,7 @@ import { CyclicQuoteError, type ExpansionReply } from "../linkPreviews/shared/li
 import { MARKDOWN_TRIM_TAIL_CHARS, stripUrlTail } from "../linkPreviews/shared/urlUtils.js";
 import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload } from "../../core/componentCard.js";
 import {
+  AttachmentFlags,
   ChannelType,
   ComponentType,
   EmbedType,
@@ -163,7 +164,9 @@ function copyMessageEmbed(raw: APIEmbed): ComponentCardBuilder | null {
 
   if (raw.timestamp) embed.setTimestamp(new Date(raw.timestamp));
   // 画像や動画への直リンクは、本体が image ではなく thumbnail や video に入っている。
-  const videoUrl = raw.video?.url && VIDEO_FILE_URL_RE.test(raw.video.url) ? raw.video.url : undefined;
+  // 記事や投稿のカードは外部サイトの動画を読み込めないことがあるので、画像があれば画像を使う。
+  const prefersImage = raw.type !== EmbedType.GIFV && (title || description) && (raw.thumbnail?.url || raw.image?.url);
+  const videoUrl = !prefersImage && raw.video?.url && VIDEO_FILE_URL_RE.test(raw.video.url) ? raw.video.url : undefined;
   const mediaUrl = videoUrl ?? raw.image?.url ?? (raw.type === EmbedType.Image ? raw.thumbnail?.url : undefined);
   if (mediaUrl) {
     embed.setImage(mediaUrl);
@@ -223,18 +226,39 @@ function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string
   return embed;
 }
 
-/** 本文で || に囲まれたリンクの Embed か。Discord は Embed ごと隠して表示する。 */
-function isSpoilerEmbed(content: string, raw: APIEmbed): boolean {
-  const spoilers = [...content.matchAll(/\|\|([\s\S]+?)\|\|/g)].map((match) => match[1]!);
-  const urls = new Set(spoilers.flatMap((text) => text.match(/https?:\/\/[^\s<>]+/gi) ?? []).map((url) => normalizeUrl(stripUrlTail(url, MARKDOWN_TRIM_TAIL_CHARS))));
-  return [raw.url, raw.video?.url, raw.image?.url, raw.thumbnail?.url].some((url) => url && urls.has(normalizeUrl(url)));
+function extractUrls(text: string): string[] {
+  return (text.match(/https?:\/\/[^\s<>|]+/gi) ?? [])
+    .map((url) => normalizeUrl(stripUrlTail(url, MARKDOWN_TRIM_TAIL_CHARS)));
+}
+
+/**
+ * 本文で || に囲まれたリンクの Embed。Discord は Embed ごと隠して表示する。
+ * Embed の URL は本文と書き方が変わることがある（youtu.be など）。対応する Embed が見つからない
+ * 隠しリンクがあれば、どのリンクのものか分からない Embed も隠す。
+ */
+function findSpoilerEmbeds(content: string, embeds: readonly APIEmbed[]): Set<APIEmbed> {
+  const hidden = new Set<string>();
+  const visible = new Set(extractUrls(content.replace(/\|\|([\s\S]+?)\|\|/g, (_match, text: string) => {
+    for (const url of extractUrls(text)) hidden.add(url);
+    return " ";
+  })));
+  const embedUrls = (raw: APIEmbed) => [raw.url, raw.video?.url, raw.image?.url, raw.thumbnail?.url]
+    .flatMap((url) => url ? [normalizeUrl(url)] : []);
+  const known = new Set(embeds.flatMap(embedUrls));
+  const hideUnknown = [...hidden].some((url) => !known.has(url));
+  return new Set(embeds.filter((raw) => {
+    const urls = embedUrls(raw);
+    return urls.some((url) => hidden.has(url)) || (hideUnknown && !urls.some((url) => visible.has(url)));
+  }));
 }
 
 function normalizeUrl(value: string): string {
   return URL.parse(value)?.href ?? value;
 }
 
-function isMediaAttachment({ contentType, name }: Attachment): boolean {
+function isMediaAttachment({ contentType, name, flags }: Attachment): boolean {
+  // スレッド一覧用のサムネイルは、元の投稿には表示されない。
+  if (flags.has(AttachmentFlags.IsThumbnail)) return false;
   return contentType ? /^(?:image\/(?!svg)|video\/)/i.test(contentType) : MEDIA_FILE_NAME_RE.test(name);
 }
 
@@ -260,12 +284,13 @@ export function buildMessageLinkExpansionPayload(
   const spoilerCards = new Set<number>();
   cards.push(buildMessageLinkHeaderEmbed(targetMessage, channelName));
 
-  for (const sourceEmbed of targetMessage.embeds) {
+  const embeds = targetMessage.embeds.map((embed) => embed.toJSON());
+  const spoilerEmbeds = findSpoilerEmbeds(targetMessage.content, embeds);
+  for (const raw of embeds) {
     if (cards.length >= MAX_EXPANDED_EMBEDS) break;
-    const raw = sourceEmbed.toJSON();
     const copied = copyMessageEmbed(raw);
     if (!copied) continue;
-    if (isSpoilerEmbed(targetMessage.content, raw)) spoilerCards.add(cards.length);
+    if (spoilerEmbeds.has(raw)) spoilerCards.add(cards.length);
     cards.push(copied);
   }
 

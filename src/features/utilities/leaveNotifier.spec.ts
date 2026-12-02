@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ButtonStyle, ChannelType, Collection, ComponentType, EmbedType, MessageFlags, MessageFlagsBitField, PermissionFlagsBits,
+  AttachmentFlags, AttachmentFlagsBitField, ButtonStyle, ChannelType, Collection, ComponentType, EmbedType, MessageFlags, MessageFlagsBitField, PermissionFlagsBits,
   type APIEmbed, type APIMediaGalleryItem, type APIMessageComponent, type APIMessageTopLevelComponent, type Message,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
@@ -12,7 +12,7 @@ function makeMessage(input: {
   content?: string;
   embeds?: APIEmbed[];
   components?: APIMessageTopLevelComponent[];
-  attachments?: Array<{ url: string; name: string; contentType: string | null; spoiler?: boolean; description?: string }>;
+  attachments?: Array<{ url: string; name: string; contentType: string | null; spoiler?: boolean; description?: string; flags?: AttachmentFlags }>;
 } = {}): Message {
   return {
     id: "400",
@@ -32,7 +32,7 @@ function makeMessage(input: {
       input.components?.some((component) => component.type !== ComponentType.ActionRow) ? MessageFlags.IsComponentsV2 : 0,
     ),
     attachments: new Collection((input.attachments ?? []).map((attachment, index) => [
-      String(index), { id: String(index), ...attachment },
+      String(index), { id: String(index), ...attachment, flags: new AttachmentFlagsBitField(attachment.flags ?? 0) },
     ])),
   } as unknown as Message;
 }
@@ -381,6 +381,45 @@ void test("hides only the cards whose links are spoilered in the source message"
     payload.components.map((component) => component.type === ComponentType.Container && component.spoiler === true),
     [false, true, true, false],
   );
+});
+
+for (const [name, content, expected] of [
+  ["hides it when its spoilered link was rewritten", "||https://youtu.be/abc|| https://example.com/open", [true, false]],
+  ["leaves it visible when every spoilered link has its own card", "https://youtu.be/abc ||https://example.com/open||", [false, true]],
+  ["leaves it visible without spoilered links", "https://youtu.be/abc https://example.com/open ||文章||", [false, false]],
+] as const) {
+  void test(`a card whose link is not in the text: ${name}`, () => {
+    const payload = buildMessageLinkExpansionPayload(makeMessage({ content, embeds: [
+      { type: EmbedType.Video, title: "動画", url: "https://www.youtube.com/watch?v=abc" },
+      { type: EmbedType.Link, title: "記事", url: "https://example.com/open" },
+    ] }), "general");
+    assert.deepEqual(
+      payload.components.slice(1).map((component) => component.type === ComponentType.Container && component.spoiler === true),
+      expected,
+    );
+  });
+}
+
+void test("uses the thumbnail rather than the video for link cards, but still plays GIFs and cards without an image", () => {
+  const video = { url: "https://video.example.com/a.mp4" };
+  const thumbnail = { url: "https://example.com/t.jpg" };
+  const build = (embed: APIEmbed) => buildMessageLinkExpansionPayload(makeMessage({ embeds: [embed] }), "general");
+  for (const text of [{ title: "投稿" }, { description: "投稿" }]) {
+    const card = build({ type: EmbedType.Rich, ...text, thumbnail, video });
+    assert.ok(JSON.stringify(card).includes(thumbnail.url));
+    assert.deepEqual(galleryItems(card.components), []);
+  }
+  for (const embed of [{ type: EmbedType.GIFV, title: "GIF", thumbnail, video }, { type: EmbedType.Video, title: "動画", video }]) {
+    assert.deepEqual(galleryItems(build(embed).components).map((item) => item.media.url), [video.url]);
+  }
+});
+
+void test("leaves out thread thumbnails that the source message does not show", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ attachments: [
+    { url: "https://cdn.example.com/t.jpg", name: "t.jpg", contentType: "image/jpeg", flags: AttachmentFlags.IsThumbnail },
+    { url: "https://cdn.example.com/p.jpg", name: "p.jpg", contentType: "image/jpeg" },
+  ] }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => item.media.url), ["https://cdn.example.com/p.jpg"]);
 });
 
 void test("keeps the thumbnail when the video cannot be shown because it is not https", () => {
