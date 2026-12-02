@@ -11,7 +11,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # reasoning_effort=max で実行が長くなるため、ブランチ単位で取り消すと連続プッシュ時に
+  # 実行が長くなることがあるため、ブランチ単位で取り消すと連続プッシュ時に
   # 前のプッシュの差分が一度もレビューされなくなる。コミットごとに独立して実行する
   group: deepseek-review-${{ github.sha }}
   cancel-in-progress: false
@@ -52,14 +52,15 @@ jobs:
       - name: Run DeepSeek review
         if: steps.target.outputs.should-run == 'true'
         continue-on-error: true
-        # reasoning_effort=max は推論に時間がかかるため上限を設ける。
+        # 推論に時間がかかることがあるため上限を設ける。
         # ジョブ単位だと continue-on-error が効かず失敗扱いになるため、ステップに付ける
         timeout-minutes: 60
         run: node scripts/deepseek-review.mjs
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_MODEL: deepseek-v4-pro
-          DEEPSEEK_REASONING_EFFORT: max
+          # deepseek-flash は DeepSeek V4.1 Flash の公式 API モデル名
+          DEEPSEEK_MODEL: deepseek-flash
+          DEEPSEEK_REASONING_EFFORT: high
 
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -80,6 +81,6 @@ jobs:
           MAX_REPOSITORY_CHARS: 350000
           MAX_REVIEW_COMMENTS: 80
           # 推論トークンも含む上限。12000 では推論だけで使い切り本文が空になったため、
-          # reasoning_effort=max 時の公式既定値（128K）に合わせる
+          # high の公式既定値（64K）より余裕を持たせる
           MAX_DEEPSEEK_TOKENS: 131072
           SKIP_PUSH_REVIEW_IF_OPEN_PR: true
