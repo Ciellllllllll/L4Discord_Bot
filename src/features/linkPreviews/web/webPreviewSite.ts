@@ -1,5 +1,6 @@
 import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
-import { buildWebReplyPayloads, sendWebLinkExpansion, type WebPreviewBuildResult } from "./webLinkExpansion.js";
+import { runStaged, startStagedBuild, type StagedBuild } from "../shared/stagedPreview.js";
+import { buildWebFailurePayload, buildWebReplyPayloads, sendWebLinkExpansion, type WebPreviewBuildResult } from "./webLinkExpansion.js";
 import { collectWebReplyTargets, extractWebLinks, MAX_WEB_PREVIEWS } from "./webPreviewSource.js";
 
 export type WebPreviewSiteDeps = { buildWebReplyPayloads?: typeof buildWebReplyPayloads };
@@ -18,13 +19,15 @@ export function createWebPreviewSite(
       const targets = allTargets.slice(0, MAX_WEB_PREVIEWS);
       const overflow = allTargets.slice(MAX_WEB_PREVIEWS);
       let results: WebPreviewBuildResult[] = [];
+      let staged: StagedBuild<WebPreviewBuildResult[]> | undefined;
       return {
         hasTargets: targets.length > 0,
         async build() {
           if (targets.length === 0) {
             return;
           }
-          results = await buildReplyPayloads(targets, {
+          staged = startStagedBuild<WebPreviewBuildResult[]>((onInitial) => buildReplyPayloads(targets, {
+            ...(reply.replyInitial ? { onInitial } : {}),
             config: ctx.config,
             log: ctx.log,
             aiRouter: ctx.aiRouter,
@@ -32,18 +35,29 @@ export function createWebPreviewSite(
           }).catch((error: unknown): WebPreviewBuildResult[] => {
             ctx.log.warn({ error: String(error) }, "web preview build failed");
             return [];
-          });
+          }));
+          results = await staged.initial ?? await staged.final;
         },
         shouldSuppress: () => results.some((result) => result.status === "success"),
         async expand(run) {
           // 抑制した投稿では、取得できなかったリンクも Embed の代わりのカードを出す
           // （抑制していなければカードを出さず、公式の Embed を残す）
           if (results.length > 0 && run.showCards) {
-            await sendWebLinkExpansion(message, results, {
-              db: ctx.db,
-              replyExpansion: reply.replyExpansion,
-              log: ctx.log,
-            }, { includeFailures: true, overflow });
+            await runStaged(run, async (initialSent) => {
+              if (reply.replyInitial) {
+                for (const [index, result] of results.entries()) {
+                  if (staged?.settled()) break;
+                  await reply.replyInitial(message, `web:${index}`,
+                    result.status === "success" ? result.payload : buildWebFailurePayload(result.target));
+                }
+                initialSent();
+              }
+              await sendWebLinkExpansion(message, await staged?.final ?? results, {
+                db: ctx.db,
+                replyExpansion: reply.replyExpansion,
+                log: ctx.log,
+              }, { includeFailures: true, overflow });
+            });
           }
           return results.length > 0;
         },

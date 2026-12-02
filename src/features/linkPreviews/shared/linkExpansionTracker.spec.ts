@@ -529,3 +529,152 @@ void test("self-referential quotes are removed instead of repeatedly editing the
   await f.tracker.onUpdate({ id: "response-1" });
   assert.equal(f.renders(), 2);
 });
+
+function stagedTracker(f: ReturnType<typeof fixture>, render: (tracker: LinkExpansionTracker, message: Message) => Promise<void>) {
+  const tracker: LinkExpansionTracker = new LinkExpansionTracker(f.ctx, f.repository, (message) => render(tracker, message));
+  return tracker;
+}
+
+void test("an initial card is replaced in place by the completed card", async () => {
+  const f = fixture();
+  const tracker = stagedTracker(f, async (t, message) => {
+    assert.equal(await t.replyInitial(message, "x:0", card("original")), true);
+    await t.reply(message, "x:0", card("translated"));
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.sent(), 1, "only one card is posted");
+  assert.deepEqual(f.edits.map((edit) => edit.id), ["response-1"]);
+  assert.deepEqual(f.edits[0]!.payload.components, card("translated").components);
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, null);
+  assert.equal(f.repository.responses.size, 1);
+});
+
+void test("an unchanged completed card finishes without an edit", async () => {
+  const f = fixture();
+  const tracker = stagedTracker(f, async (t, message) => {
+    await t.replyInitial(message, "x:0", card("same"));
+    await t.reply(message, "x:0", card("same"));
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.sent(), 1);
+  assert.equal(f.edits.length, 0);
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, null);
+});
+
+void test("an unchanged retryable card stays incomplete and later renders never regress to the initial card", async () => {
+  const f = fixture();
+  let retry = true;
+  const initialResults: boolean[] = [];
+  const tracker = stagedTracker(f, async (t, message) => {
+    initialResults.push(await t.replyInitial(message, "x:0", card("original")));
+    await t.reply(message, "x:0", card(retry ? "original" : "recovered"), undefined, { retry });
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.repository.sources.get("source")!.content_hash, null);
+  retry = false;
+  await tracker.reconcile();
+  assert.deepEqual(initialResults, [true, false]);
+  assert.equal(f.sent(), 1);
+  assert.deepEqual(f.edits.map((edit) => edit.payload.components), [card("recovered").components]);
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, null);
+});
+
+void test("a render that stops after the initial card is completed by reconciliation", async () => {
+  const f = fixture();
+  let stop = true;
+  const tracker = stagedTracker(f, async (t, message) => {
+    await t.replyInitial(message, "x:0", card("original"));
+    if (!stop) await t.reply(message, "x:0", card("translated"));
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.repository.sources.get("source")!.content_hash, null);
+  stop = false;
+  await tracker.reconcile();
+  assert.equal(f.sent(), 1);
+  assert.equal(f.edits.length, 1);
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, null);
+});
+
+void test("a failed initial card never blocks the completed card or leaves stale content", async () => {
+  const f = fixture();
+  f.failSends(1);
+  const tracker = stagedTracker(f, async (t, message) => {
+    assert.equal(await t.replyInitial(message, "x:0", card("original")), false);
+    await t.reply(message, "x:0", card("translated"));
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.payloads[0]!.nonce, f.payloads[1]!.nonce);
+  assert.deepEqual(f.messages.get("response-1")!.components, card("translated").components);
+  assert.equal(f.edits.length, 1, "Discord may return the initial card for the same nonce, so the content is written again");
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, null);
+});
+
+void test("an initial card deleted by a user is not posted again", async () => {
+  const f = fixture();
+  const tracker = stagedTracker(f, async (t, message) => {
+    await t.replyInitial(message, "x:0", card("original"));
+    f.messages.delete("response-1");
+    await t.reply(message, "x:0", card("translated"));
+  });
+  await tracker.onCreate(f.source);
+  assert.equal(f.sent(), 1);
+  assert.equal(f.edits.length, 0);
+});
+
+void test("deleting or editing the source between the two stages removes or rebuilds the initial card", async () => {
+  const f = fixture();
+  const gate = deferred();
+  const initial = deferred();
+  const tracker = stagedTracker(f, async (t, message) => {
+    await t.replyInitial(message, "x:0", card("original"));
+    initial.resolve();
+    await gate.promise;
+    await t.reply(message, "x:0", card(`translated ${message.content}`)).catch(() => undefined);
+  });
+  const created = tracker.onCreate(f.source);
+  await initial.promise;
+  f.source.content = "https://example.com/edited";
+  const updated = tracker.onUpdate(f.source);
+  gate.resolve();
+  await Promise.all([created, updated]);
+  assert.equal(f.sent(), 1);
+  assert.deepEqual(f.messages.get("response-1")!.components, card("translated https://example.com/edited").components);
+
+  const g = fixture();
+  const deleteGate = deferred();
+  const deleteInitial = deferred();
+  const deleteTracker = stagedTracker(g, async (t, message) => {
+    await t.replyInitial(message, "x:0", card("original"));
+    deleteInitial.resolve();
+    await deleteGate.promise;
+    await t.reply(message, "x:0", card("translated")).catch(() => undefined);
+  });
+  const pending = deleteTracker.onCreate(g.source);
+  await deleteInitial.promise;
+  g.messages.delete("source");
+  const removed = deleteTracker.onDelete(g.source);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(g.deleted, ["response-1"], "the card disappears without waiting for completion");
+  deleteGate.resolve();
+  await Promise.all([pending, removed]);
+  assert.deepEqual(g.deleted, ["response-1"]);
+  assert.equal(g.repository.sources.size, 0);
+});
+
+void test("a card whose source is deleted while it is being saved does not stay", async () => {
+  const f = fixture();
+  const gate = deferred();
+  const save = f.repository.save.bind(f.repository);
+  const saving = deferred();
+  f.repository.save = async (record) => { saving.resolve(); await gate.promise; await save(record); };
+  const tracker = stagedTracker(f, async (t, message) => { await t.replyInitial(message, "x:0", card("original")); });
+  const created = tracker.onCreate(f.source);
+  await saving.promise;
+  f.messages.delete("source");
+  const removed = tracker.onDelete(f.source);
+  gate.resolve();
+  await Promise.all([created, removed]);
+  assert.deepEqual(f.deleted, ["response-1"]);
+  assert.equal(f.repository.sources.size, 0);
+  assert.equal(f.repository.responses.size, 0);
+});

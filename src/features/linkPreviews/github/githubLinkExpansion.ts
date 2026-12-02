@@ -10,7 +10,8 @@ import {
 import type { CoreDeps } from "../../../core/deps.js";
 import type { AppConfig } from "../../../core/config.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
-import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
+import { buildTranslatedPreview, type BuiltTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -50,6 +51,8 @@ export type GithubPreviewBuildOptions = GithubApiClientOptions & {
   log?: LoggerLike;
   aiRouter?: AiProviderRouter;
   guildId?: string;
+  /** ページを取得できた時点で、翻訳前の結果を渡す */
+  onInitial?: (results: GithubPreviewBuildResult[]) => void;
   translate?: (document: ReturnType<typeof githubPreviewToDocument>) => Promise<PreviewDocumentTranslations>;
 };
 
@@ -129,7 +132,7 @@ async function translateDocument(
   }
 }
 
-function successPayload(built: Awaited<ReturnType<typeof buildTranslatedPreview>>): GithubPreviewPayload {
+function successPayload(built: BuiltTranslatedPreview): GithubPreviewPayload {
   return {
     embeds: [],
     flags: MessageFlags.IsComponentsV2,
@@ -147,33 +150,50 @@ export async function buildGithubReplyPayloads(
   const uniqueTargets = targets.filter((target, index, all) => (
     all.findIndex((candidate) => candidate.canonicalUrl === target.canonicalUrl) === index
   )).slice(0, 5);
-  return await Promise.all(uniqueTargets.map(async (target): Promise<GithubPreviewBuildResult> => {
+  type Prepared = { initial: GithubPreviewBuildResult; finish?: () => Promise<GithubPreviewBuildResult> };
+  const prepared = await Promise.all(uniqueTargets.map(async (target): Promise<Prepared> => {
+    const failure = (reason: GithubApiErrorReason): GithubPreviewBuildResult => (
+      { target, status: "error", reason, payload: buildGithubFailurePayload(target, reason) }
+    );
+    const buildFailure = (error: unknown): GithubPreviewBuildResult => {
+      options.log?.warn({ error: String(error), url: target.canonicalUrl }, "github preview document build failed");
+      return failure("request_failed");
+    };
     let result: GithubApiResult;
     try {
       result = await client.fetchPreview(target);
     } catch (error) {
       options.log?.warn({ error: String(error), url: target.canonicalUrl }, "github API preview fetch failed");
-      const reason: GithubApiErrorReason = "request_failed";
-      return { target, status: "error", reason, payload: buildGithubFailurePayload(target, reason) };
+      return { initial: failure("request_failed") };
     }
     if (result.status === "error") {
       options.log?.warn({ reason: result.reason, statusCode: result.statusCode, url: target.canonicalUrl }, "github API preview fetch failed");
-      return { target, status: "error", reason: result.reason, payload: buildGithubFailurePayload(target, result.reason) };
+      return { initial: failure(result.reason) };
     }
     try {
       const document = githubPreviewToDocument(result.preview, {
         embedImageUrl: options.imageUrlByCanonicalUrl?.get(target.canonicalUrl),
       });
-      const built = await buildTranslatedPreview(document, {
-        translate: async () => await translateDocument(document, options),
-      });
-      return { target, status: "success", payload: successPayload(built) };
+      return {
+        initial: { target, status: "success", payload: successPayload({ components: buildPreviewComponents(document, { translations: {} }) }) },
+        finish: async () => {
+          try {
+            const built = await buildTranslatedPreview(document, {
+              translate: async () => await translateDocument(document, options),
+            });
+            return { target, status: "success", payload: successPayload(built) };
+          } catch (error) {
+            return buildFailure(error);
+          }
+        },
+      };
     } catch (error) {
-      options.log?.warn({ error: String(error), url: target.canonicalUrl }, "github preview document build failed");
-      const reason: GithubApiErrorReason = "request_failed";
-      return { target, status: "error", reason, payload: buildGithubFailurePayload(target, reason) };
+      return { initial: buildFailure(error) };
     }
   }));
+  const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
+  options.onInitial?.(prepared.map(({ initial }) => initial));
+  return await finals;
 }
 
 export type SendGithubExpansionDeps = {

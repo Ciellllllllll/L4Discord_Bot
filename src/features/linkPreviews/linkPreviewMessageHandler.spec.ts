@@ -1030,7 +1030,8 @@ async function run(): Promise<void> {
     }).onMessage(message as never);
     assert.deepEqual(events, ["suppress", "x-cards"]);
   }
-  // 抑制の前に messageUpdate の監視を始め（抑制との間に付いた Embed も取りこぼさない）、抑制に失敗したら監視をやめる
+  // 抑制の前に messageUpdate の監視を始め（抑制との間に付いた Embed も取りこぼさない）、抑制に失敗したら監視をやめる。
+  // カードの送信は抑制の完了を待たない
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 0 });
     await new LinkPreviewMessageHandler(createCtx() as never, {
@@ -1052,7 +1053,7 @@ async function run(): Promise<void> {
         unwatch: (id) => { events.push(`unwatch:${id}`); },
       },
     }).onMessage(message as never);
-    assert.deepEqual(events, ["watch:late-1", "suppress", "unwatch:late-1", "x-cards"]);
+    assert.deepEqual(events, ["watch:late-1", "suppress", "x-cards", "unwatch:late-1"]);
   }
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1, content: "ただの雑談です" });
@@ -1105,6 +1106,31 @@ async function run(): Promise<void> {
   await handler.releaseEmbeds(messageWith(false) as never);
   assert.deepEqual(unwatched, ["m", "m"]);
   assert.deepEqual(suppressions, [false]);
+}
+
+// 追跡中に1サイトが失敗しても、残りの処理を待ってから失敗を伝える
+{
+  const events: string[] = [];
+  let finish!: () => void;
+  const background = new Promise<void>((resolve) => { finish = resolve; }).then(() => { events.push("background"); });
+  const handler = new LinkPreviewMessageHandler(createCtx() as never, {
+    replyExpansion: async () => ({ id: "reply" }) as never, lateEmbedWatcher: null,
+  });
+  const session = (expand: (run: { backgroundTasks: Promise<void>[] }) => Promise<boolean>) => ({
+    hasLinks: () => true, open: () => ({ hasTargets: true, shouldSuppress: () => false, expand }),
+  });
+  (handler as unknown as { sites: unknown[] }).sites = [
+    session(async (run) => { run.backgroundTasks.push(background); return false; }),
+    session(async () => { throw new Error("expand failed"); }),
+  ];
+  const handled = handler.onMessage({
+    id: "failing", content: "x", channelId: "channel", author: { bot: false }, guild: { id: "guild-1" }, guildId: "guild-1",
+  } as never).catch((error: unknown) => { events.push(String(error)); });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, []);
+  finish();
+  await handled;
+  assert.deepEqual(events, ["background", "Error: expand failed"]);
 }
 
 try {

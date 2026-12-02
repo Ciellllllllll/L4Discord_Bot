@@ -70,6 +70,7 @@ export class LinkPreviewMessageHandler {
     this.tracked = Boolean(deps.replyExpansion);
     this.sites = createLinkPreviewSites(ctx, {
       replyExpansion: deps.replyExpansion ?? ((message, _key, payload) => message.reply(payload)),
+      ...(deps.replyInitial ? { replyInitial: deps.replyInitial } : {}),
       deferExpansion: deps.deferExpansion ?? (async () => undefined),
     }, deps);
     this.suppressLateEmbeds = deps.suppressLateEmbeds ?? ((message) => suppressLateEmbeds(message, this.ctx.log));
@@ -100,29 +101,39 @@ export class LinkPreviewMessageHandler {
       return;
     }
 
-    // 公式 Embed を抑制する前に済ませる処理。準備が終わってから、カードの生成を同時に進める。
-    for (const session of sessions) {
-      await session.prepare?.();
-    }
-    await Promise.all(sessions.map((session) => session.build?.()));
+    // 公式 Embed を抑制する前に済ませる準備と、カードの生成を同時に進める。
+    const prepare = async (): Promise<void> => {
+      for (const session of sessions) await session.prepare?.();
+    };
+    await Promise.all([prepare(), ...sessions.map((session) => session.build?.())]);
 
     const showCards = sessions.some((session) => session.shouldSuppress());
-    const suppressed = showCards && await this.suppressOfficialEmbeds(message);
+    // 抑制の完了を待たずにカードを送る。抑制できたかは、遅れて付く Embed を確認するときに見る。
+    const suppression = showCards ? this.suppressOfficialEmbeds(message) : Promise.resolve(false);
     const run: LinkPreviewRun = {
       showCards,
       nestedSteamLinks: [],
       backgroundTasks: [],
-      recheckLateEmbeds: () => suppressed ? this.suppressLateEmbeds(message) : Promise.resolve(),
+      finalTasks: [],
+      recheckLateEmbeds: async () => {
+        if (await suppression) await this.suppressLateEmbeds(message);
+      },
     };
 
     // サイトの一覧の順番にカードを送る。
     let sentCardsHere = false;
-    for (const session of sessions) {
-      if (await session.expand(run)) {
-        sentCardsHere = true;
+    try {
+      for (const session of sessions) {
+        if (await session.expand(run)) {
+          sentCardsHere = true;
+        }
       }
+      await Promise.all(run.finalTasks);
+    } catch (error) {
+      // 失敗を伝える前に、残りのカードの完成を待つ（先に抜けると追跡が終わり、完成形を書けなくなる）
+      await Promise.allSettled(this.tracked ? [...run.finalTasks, ...run.backgroundTasks] : run.finalTasks);
+      throw error;
     }
-
     // カードを送り終えた後に、遅れて付いた公式 Embed が残っていないか確認する。
     // TikTok・Instagram だけのときはまだカードを送っていないので、それぞれの展開完了後に確認する
     if (sentCardsHere) {

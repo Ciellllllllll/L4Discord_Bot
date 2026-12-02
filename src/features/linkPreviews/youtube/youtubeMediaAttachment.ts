@@ -1,4 +1,5 @@
-import { AttachmentBuilder } from "discord.js";
+import { replacePreviewMedia } from "../../../core/previewMedia.js";
+import { AttachmentBuilder, type APIMessageTopLevelComponent } from "discord.js";
 import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
 import { safeYouTubeHttpsUrl } from "./youtubePreviewSource.js";
 
@@ -66,4 +67,15 @@ export async function downloadYouTubeMediaAttachment(
   } catch {
     return undefined;
   }
+}
+
+export function replaceYouTubePreviewMedia(
+  components: readonly unknown[],
+  mediaUrl?: string,
+  options: { fallback?: boolean } = {},
+): APIMessageTopLevelComponent[] {
+  return replacePreviewMedia(components, mediaUrl, {
+    ...options,
+    description: "YouTube video",
+  });
 }

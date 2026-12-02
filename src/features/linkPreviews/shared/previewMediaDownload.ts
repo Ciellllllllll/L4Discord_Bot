@@ -1,4 +1,5 @@
 import type { MessageCreateOptions } from "discord.js";
+import type Bottleneck from "bottleneck";
 import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
 import { LocalLlmQueue } from "../../ai/localLlmQueue.js";
 
@@ -33,6 +34,26 @@ export const mediaPreviewBuildQueue = new LocalLlmQueue({
   maxConcurrent: MEDIA_PREVIEW_BUILD_MAX_CONCURRENT,
   maxQueue: MEDIA_PREVIEW_BUILD_MAX_QUEUE,
 });
+
+/**
+ * 投稿の情報の取得を、待ちの上限つきで行う関数を作る。待ちが上限に達していたら取得せず undefined を返す。
+ * 大量のリンクが貼られたときに、待ち行列が伸び続けないようにする。
+ */
+export function createBoundedPreviewFetch(
+  limiter: Pick<Bottleneck, "schedule">,
+  maxPending = MEDIA_PREVIEW_BUILD_MAX_QUEUE,
+): <T>(run: () => Promise<T>) => Promise<T | undefined> {
+  let pending = 0;
+  return async (run) => {
+    if (pending >= maxPending) return undefined;
+    pending += 1;
+    try {
+      return await limiter.schedule(run);
+    } finally {
+      pending -= 1;
+    }
+  };
+}
 
 export function buildOriginalUrlReply(urls: string | readonly string[]): MessageCreateOptions {
   return {

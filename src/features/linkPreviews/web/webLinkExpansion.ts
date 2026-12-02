@@ -11,6 +11,7 @@ import type { CoreDeps } from "../../../core/deps.js";
 import type { AppConfig } from "../../../core/config.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -60,6 +61,8 @@ export type WebPreviewBuildOptions = {
   log?: LoggerLike;
   aiRouter?: AiProviderRouter;
   guildId?: string;
+  /** ページを取得できた時点で、翻訳前の結果を渡す */
+  onInitial?: (results: WebPreviewBuildResult[]) => void;
   translate?: (document: ReturnType<typeof webPreviewToDocument>) => Promise<PreviewDocumentTranslations>;
 };
 
@@ -148,36 +151,48 @@ export async function buildWebReplyPayloads(
   targets: readonly WebReplyTarget[],
   options: WebPreviewBuildOptions = {},
 ): Promise<WebPreviewBuildResult[]> {
-  return await Promise.all(targets.map(async (target): Promise<WebPreviewBuildResult> => {
+  type Prepared = { initial: WebPreviewBuildResult; finish?: () => Promise<WebPreviewBuildResult> };
+  const prepared = await Promise.all(targets.map(async (target): Promise<Prepared> => {
     let loaded: WebPageLoadResult;
     try {
       loaded = await loadWebPage(target, options.fetcher);
     } catch (error) {
       options.log?.warn({ error: String(error), url: target.url }, "web preview fetch failed");
-      return { target, status: "error", reason: "request_failed" };
+      return { initial: { target, status: "error", reason: "request_failed" } };
     }
     if (loaded.status === "error") {
       return {
-        target, status: "error", reason: loaded.reason,
-        ...(loaded.statusCode !== undefined ? { statusCode: loaded.statusCode } : {}),
+        initial: {
+          target, status: "error", reason: loaded.reason,
+          ...(loaded.statusCode !== undefined ? { statusCode: loaded.statusCode } : {}),
+        },
       };
     }
     const document = webPreviewToDocument(loaded.page);
-    const built = await buildTranslatedPreview(document, {
-      translate: async () => await translateDocument(document, options),
-    });
-    return {
+    const success = (components: APIMessageTopLevelComponent[], state?: PreviewPipelineState): WebPreviewBuildResult => ({
       target,
       status: "success",
       payload: {
         embeds: [],
         flags: MessageFlags.IsComponentsV2,
-        components: built.components,
+        components,
         allowedMentions: { parse: [], repliedUser: false },
-        ...(built.state ? { previewState: built.state } : {}),
+        ...(state ? { previewState: state } : {}),
+      },
+    });
+    return {
+      initial: success(buildPreviewComponents(document, { translations: {} })),
+      finish: async () => {
+        const built = await buildTranslatedPreview(document, {
+          translate: async () => await translateDocument(document, options),
+        });
+        return success(built.components, built.state);
       },
     };
   }));
+  const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
+  options.onInitial?.(prepared.map(({ initial }) => initial));
+  return await finals;
 }
 
 export type SendWebExpansionDeps = {

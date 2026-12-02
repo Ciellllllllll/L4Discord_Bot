@@ -2,7 +2,6 @@ import type { ExpansionReply } from "../shared/linkExpansionTracker.js";
 import {
   AttachmentBuilder,
   MessageFlags,
-  type APIEmbed,
   type APIMessageTopLevelComponent,
   type Message,
   type MessageCreateOptions,
@@ -23,9 +22,9 @@ import {
 import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import { replacePreviewMedia } from "../../../core/previewMedia.js";
-import { waitForNativeYouTubeEmbed } from "./youtubeNativeEmbedWait.js";
+import type { PreparedYouTubeExpansionItem, PreparedYouTubeLinkExpansion } from "./youtubeLinkPreparation.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
+import type { ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -38,17 +37,17 @@ import {
   safeYouTubeHttpsUrl,
   youTubePreviewToDocument,
   type YouTubePreview,
+  type YouTubePreviewResult,
   type YouTubeReplyTarget,
   type YouTubeSourceFetchOptions,
 } from "./youtubePreviewSource.js";
 import { extractSteamLinks } from "../steam/steamPreviewSource.js";
 import { addYouTubeMediaRefreshButton } from "./youtubeMediaRefresh.js";
-import {
-  DEFAULT_YOUTUBE_MEDIA_ATTACHMENT_MAX_BYTES,
-  downloadYouTubeMediaAttachment,
-  YOUTUBE_MEDIA_ATTACHMENT_FILENAME,
-} from "./youtubeMediaAttachment.js";
+import { DEFAULT_YOUTUBE_MEDIA_ATTACHMENT_MAX_BYTES, downloadYouTubeMediaAttachment, replaceYouTubePreviewMedia, YOUTUBE_MEDIA_ATTACHMENT_FILENAME } from "./youtubeMediaAttachment.js";
 
+export { replaceYouTubePreviewMedia };
+export { prepareYouTubeLinkExpansion } from "./youtubeLinkPreparation.js";
+export type { PreparedYouTubeExpansionItem, PreparedYouTubeLinkExpansion };
 
 type LoggerLike = { warn: (...args: unknown[]) => void };
 
@@ -69,6 +68,8 @@ export type YouTubeReplyPayload = MessageCreateOptions & {
 };
 
 export type YouTubePreviewBuildOptions = YouTubeSourceFetchOptions & {
+  /** 先に取得した動画の情報（対象が1件のときだけ渡す） */
+  preview?: YouTubePreviewResult;
   attachmentSizeLimitBytes?: number;
   componentsOnly?: boolean;
   mediaResolver?: typeof resolveYouTubeVideoMedia;
@@ -87,6 +88,7 @@ export type YouTubePreviewPayloadOptions = {
   fallback?: boolean;
   mediaMode?: "vps" | "google" | "none";
   detectedSteamLinks?: string[];
+  hideRefreshButton?: boolean;
 };
 
 const isGoogleVideoUrl = isGoogleVideoMediaUrl;
@@ -104,17 +106,6 @@ function selectedMediaUrl(options: YouTubePreviewPayloadOptions): string | undef
   return media;
 }
 
-export function replaceYouTubePreviewMedia(
-  components: readonly unknown[],
-  mediaUrl?: string,
-  options: { fallback?: boolean } = {},
-): APIMessageTopLevelComponent[] {
-  return replacePreviewMedia(components, mediaUrl, {
-    ...options,
-    description: "YouTube video",
-  });
-}
-
 function payloadFromDocument(
   document: PreviewDocument,
   translations: PreviewDocumentTranslations,
@@ -127,7 +118,7 @@ function payloadFromDocument(
     ? replaceYouTubePreviewMedia(components, mediaUrl, { fallback: options.fallback })
     : components;
   return {
-    embeds: [], flags: MessageFlags.IsComponentsV2, components: addYouTubeMediaRefreshButton(replaced),
+    embeds: [], flags: MessageFlags.IsComponentsV2, components: options.hideRefreshButton ? replaced : addYouTubeMediaRefreshButton(replaced),
     allowedMentions: { parse: [], repliedUser: false },
     ...(options.files?.length && !options.fallback ? { files: options.files } : {}),
     ...(state ? { previewState: state } : {}),
@@ -238,7 +229,7 @@ export async function buildYouTubeReplyPayloads(
     if (target.kind === "fallback") return options.componentsOnly
       ? buildYouTubeComponentsOnlyFallbackPayload(target.canonicalUrl)
       : buildYouTubeFallbackReply([target.canonicalUrl]);
-    const result = await fetchYouTubePreview(target, options);
+    const result = options.preview ?? await fetchYouTubePreview(target, options);
     if (result.status !== "ok") {
       const fallback = options.componentsOnly
         ? buildYouTubeComponentsOnlyFallbackPayload(target.canonicalUrl)
@@ -257,39 +248,11 @@ export async function buildYouTubeReplyPayloads(
   }));
 }
 
-
-export type PreparedYouTubeExpansionItem = {
-  target: YouTubeReplyTarget;
-  nativeEmbed: APIEmbed | null;
-  media?: YouTubeVideoCachePostMedia;
-};
-export type PreparedYouTubeLinkExpansion = { items: PreparedYouTubeExpansionItem[] };
-
-export async function prepareYouTubeLinkExpansion(
-  message: Message,
-  targets: readonly YouTubeReplyTarget[],
-  deps: {
-    production: boolean;
-    cache?: (target: YouTubeReplyTarget) => Promise<YouTubeVideoCachePostMedia>;
-    waitForNative?: (target: YouTubeReplyTarget) => Promise<APIEmbed | null>;
-  },
-): Promise<PreparedYouTubeLinkExpansion> {
-  const media = new Map<string, YouTubeVideoCachePostMedia>();
-  if (deps.production && deps.cache) {
-    for (const target of targets) {
-      if (target.kind !== "video" || !target.id) continue;
-      try { media.set(target.canonicalUrl, await deps.cache(target)); }
-      catch { media.set(target.canonicalUrl, { mediaMode: "none", lastError: "cache_post_error" }); }
-    }
-  }
-  const native = new Map<string, APIEmbed | null>();
-  await Promise.all(targets.map(async (target) => native.set(target.canonicalUrl,
-    await (deps.waitForNative?.(target) ?? waitForNativeYouTubeEmbed(message, target, targets.length === 1)))));
-  return { items: targets.map((target) => ({ target, nativeEmbed: native.get(target.canonicalUrl) ?? null, ...(media.has(target.canonicalUrl) ? { media: media.get(target.canonicalUrl)! } : {}) })) };
-}
-
 export type SendYouTubeExpansionDeps = {
   replyExpansion?: ExpansionReply;
+  replyInitial?: ExpansionInitialReply;
+  /** 先出しが済んだ時点で、見つかった Steam リンクを渡す */
+  onInitialSent?: (steamLinks: string[]) => void;
   db: CoreDeps["db"];
   mainPgPool?: CoreDeps["mainPgPool"];
   config: AppConfig;
@@ -306,14 +269,68 @@ export type SendYouTubeExpansionDeps = {
   createCacheReferenceRepo?: () => PostgresYouTubeVideoCacheRepository;
 };
 
+type YouTubeDraft = {
+  payload?: YouTubePreviewPayload;
+  preview?: YouTubePreviewResult;
+  translations?: Promise<PreviewDocumentTranslations>;
+  steamLinks: string[];
+};
+
+/** 動画を待たずに出すカードを作り、翻訳を始める。完成形の書き込みと競合しないよう「動画を再取得」は完成まで付けない。 */
+async function loadYouTubeDraft(
+  message: Message,
+  item: PreparedYouTubeExpansionItem,
+  deps: SendYouTubeExpansionDeps,
+): Promise<YouTubeDraft> {
+  try {
+    const options: YouTubePreviewBuildOptions = {
+      apiKey: deps.config.YOUTUBE_DATA_API_KEY, requestTimeoutMs: deps.config.YOUTUBE_REQUEST_TIMEOUT_MS,
+      config: deps.config, aiRouter: deps.aiRouter, guildId: message.guildId ?? deps.config.GUILD_ID,
+      log: deps.log, translate: deps.translate,
+      ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
+    };
+    const draft = (document: PreviewDocument, description: string, preview?: YouTubePreviewResult): YouTubeDraft => ({
+      payload: payloadFromDocument(document, { translations: {} }, { hideRefreshButton: true }),
+      ...(preview ? { preview } : {}),
+      translations: translateDocument(document, options),
+      steamLinks: extractSteamLinks(description),
+    });
+    if (item.nativeEmbed) {
+      return draft(nativeYouTubeEmbedToDocument(item.nativeEmbed, item.target.canonicalUrl), item.nativeEmbed.description ?? "");
+    }
+    if (item.target.kind === "fallback") return { steamLinks: [] };
+    const preview = await fetchYouTubePreview(item.target, options);
+    if (preview.status !== "ok") return { preview, steamLinks: [] };
+    return draft(youTubePreviewToDocument(preview.preview), preview.preview.description ?? "", preview);
+  } catch (error) {
+    deps.log.warn({ error }, "youtube preview draft failed");
+    return { steamLinks: [] };
+  }
+}
+
 export async function sendYouTubeLinkExpansion(
   message: Message,
   plan: PreparedYouTubeLinkExpansion,
   deps: SendYouTubeExpansionDeps,
 ): Promise<string[]> {
   const detectedSteamLinks: string[] = [];
-  for (const [index, item] of plan.items.entries()) {
+  const { replyInitial } = deps;
+  const drafts = replyInitial
+    ? await Promise.all(plan.items.map((item) => loadYouTubeDraft(message, item, deps)))
+    : [];
+  if (replyInitial) {
+    for (const [index, draft] of drafts.entries()) {
+      if (draft.payload) await replyInitial(message, `youtube:${index}`, draft.payload);
+    }
+    deps.onInitialSent?.(drafts.flatMap((draft) => draft.steamLinks));
+  }
+  for (const [index, plannedItem] of plan.items.entries()) {
     try {
+      const draft = drafts[index];
+      const pendingItemMedia = await plannedItem.pendingMedia;
+      const item = pendingItemMedia ? { ...plannedItem, media: pendingItemMedia } : plannedItem;
+      const draftTranslations = draft?.translations;
+      const translate = draftTranslations ? () => draftTranslations : deps.translate;
       const useNative = item.nativeEmbed !== null;
       const usableCachedMedia = item.media?.mediaMode === "vps" || item.media?.mediaMode === "google"
         ? item.media
@@ -351,7 +368,7 @@ export async function sendYouTubeLinkExpansion(
             : await resolveFinalFallback().then((media) => media ? { media } : { failureReason: finalFallbackReason });
         payload = await buildDocumentPayload(nativeYouTubeEmbedToDocument(item.nativeEmbed!, item.target.canonicalUrl), {
           config: deps.config, aiRouter: deps.aiRouter, guildId: message.guildId ?? deps.config.GUILD_ID,
-          log: deps.log, translate: deps.translate,
+          log: deps.log, translate,
           attachmentSizeLimitBytes: deps.attachmentSizeLimitBytes,
           ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
           ...(usableCachedMedia ? { mediaMode: usableCachedMedia.mediaMode, mediaUrlOverride: usableCachedMedia.mediaUrl } : {}),
@@ -366,7 +383,8 @@ export async function sendYouTubeLinkExpansion(
           componentsOnly: true,
           attachmentSizeLimitBytes: deps.attachmentSizeLimitBytes,
           config: deps.config, aiRouter: deps.aiRouter, guildId: message.guildId ?? deps.config.GUILD_ID,
-          log: deps.log, translate: deps.translate,
+          log: deps.log, translate,
+          ...(draft?.preview ? { preview: draft.preview } : {}),
           ...(deps.mediaResolver ? { mediaResolver: deps.mediaResolver } : {}),
           ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
           ...(usableCachedMedia
@@ -377,6 +395,12 @@ export async function sendYouTubeLinkExpansion(
         payload = built && (built as { flags?: number }).flags === MessageFlags.IsComponentsV2
           ? built as YouTubePreviewPayload
           : buildYouTubeComponentsOnlyFallbackPayload(item.target.canonicalUrl);
+      }
+      if (!payload.resolvedMedia && usableCachedMedia?.mediaMode === "vps") {
+        // 動画の情報を取れなかったカードでも、Bot が保存した動画に置き換える
+        const media = { mediaUrl: usableCachedMedia.mediaUrl! };
+        const { mediaResolutionError: _mediaError, ...payloadWithoutError } = payload;
+        payload = { ...payloadWithoutError, components: replaceYouTubePreviewMedia(payload.components, media.mediaUrl), files: [], resolvedMedia: media };
       }
       if (
         item.target.kind === "video"
