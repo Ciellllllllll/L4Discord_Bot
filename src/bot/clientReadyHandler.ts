@@ -14,6 +14,7 @@ import { reconcilePanelsForGuild } from "../features/panelHub/panelService.js";
 import { restoreModmailUiState } from "../features/modmail/modmailRestore.js";
 import { reconcileExecutionFlows } from "../features/execution/executionFlow.js";
 import { reconcileTimeoutExtendFlows } from "../features/execution/timeoutExtendFlow.js";
+import { getDetecterService } from "../features/detecter/detecterService.js";
 import { reconcileWerewolfGames } from "../features/werewolf/werewolfGame.js";
 import { reconcileVcTimeSessionsAtReadyPostgres } from "../features/vc/voiceSessionTracker.js";
 import { startReminderScheduler, stopReminderScheduler } from "../features/reminders/reminderScheduler.js";
@@ -66,6 +67,8 @@ export function registerClientReadyHandler(
       await startupReport.run("execution flow reconciliation", () => reconcileExecutionFlows(ctx));
       if (lifecycle.isClosed()) return;
       await startupReport.run("timeout-extend flow reconciliation", () => reconcileTimeoutExtendFlows(ctx));
+      if (lifecycle.isClosed()) return;
+      await startupReport.run("timeout record sync", () => getDetecterService(ctx).startTimeoutSync());
       if (lifecycle.isClosed()) return;
       await startupReport.run("werewolf game reconciliation", () => reconcileWerewolfGames(ctx));
       if (lifecycle.isClosed()) return;

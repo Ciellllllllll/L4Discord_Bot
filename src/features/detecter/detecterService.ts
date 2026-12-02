@@ -1,48 +1,42 @@
 import { componentCardsPayload } from "../../core/componentCard.js";
 import {
-  ActionRowBuilder,
   AuditLogEvent,
-  ButtonBuilder,
-  ButtonStyle,
   type Channel,
   type Guild,
   type GuildBan,
   type GuildMember,
-  type Message,
   type PartialGuildMember,
   type TextChannel,
   type User,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { normalizeSnowflake } from "../../core/snowflake.js";
 import { TtlStore } from "../../core/ttlStore.js";
 import { createPendingAppealStartContext } from "../appeals/appealPending.js";
-import { buildAppealStartRows } from "../appeals/appealUi.js";
 import { insertDetecterIncident } from "./detecterIncidentRepo.js";
 import { resolveModLogChannelId } from "./modLog.js";
 import {
   extractPublicExecutionApprover,
   findAuditLogForTarget,
   safeText,
-  userDisplayName,
   type AuditLookupResult,
 } from "./detecterAudit.js";
 import {
-  buildAuditReasonLoggedCard,
-  buildDetecterStatusDisplayText,
-  buildReasonPromptCard,
-  buildTargetPunishmentDmCard,
+  buildPunishmentLogCard,
+  buildReasonButtonRow,
+  viewFromEvent,
+  viewFromTimeoutRecord,
   type PunishmentEvent,
   type PunishmentType,
 } from "./detecterCards.js";
+import { insertTimeoutRecord, updateTimeoutRecord, type TimeoutRecordPatch } from "./detecterTimeoutRecordRepo.js";
+import { DetecterTimeoutSync, type ObservedTimeout } from "./detecterTimeoutSync.js";
 
 // DetecterService が使う依存。
 export type DetecterServiceDeps = Pick<CoreDeps, "config" | "log" | "client" | "db">;
 
 export const DETECTER_REASON_INPUT_ID = "detecter_reason_text";
 export type { AuditLookupResult, PunishmentEvent };
-export { buildDetecterStatusDisplayText };
 
 function timeoutUntil(member: GuildMember | PartialGuildMember): Date | null {
   const until = member.communicationDisabledUntil;
@@ -66,9 +60,14 @@ export class DetecterService {
   private readonly processedAuditIds = new TtlStore<true>(2 * 60 * 60 * 1000);
   private readonly recentKeys = new TtlStore<number>(10 * 60 * 1000);
   private readonly cleanupTimer: NodeJS.Timeout;
+  private readonly timeoutSync: DetecterTimeoutSync;
 
   constructor(private readonly ctx: DetecterServiceDeps) {
     this.pendingEvents = new TtlStore<PunishmentEvent>(ctx.config.DETECTER_PROMPT_TIMEOUT_SEC * 1000);
+    this.timeoutSync = new DetecterTimeoutSync(ctx, (eventId) => {
+      const event = this.pendingEvents.get(eventId);
+      return event !== null && !event.reasonButtonFired;
+    });
     this.cleanupTimer = setInterval(() => {
       this.pendingEvents.sweep();
       this.processedAuditIds.sweep();
@@ -79,6 +78,12 @@ export class DetecterService {
 
   dispose(): void {
     clearInterval(this.cleanupTimer);
+    this.timeoutSync.stop();
+  }
+
+  // 処罰の記録: 実際のタイムアウトとの同期を始める。
+  async startTimeoutSync(): Promise<void> {
+    await this.timeoutSync.start();
   }
 
   getPendingEvent(eventId: string): PunishmentEvent | undefined {
@@ -125,11 +130,11 @@ export class DetecterService {
     guild: Guild;
     actorId: string;
     auditReason: string;
-  }): Promise<{ actorId: string; actorDisplay: string; strictActor: boolean }> {
+  }): Promise<{ actorId: string; strictActor: boolean }> {
     if (input.actorId) {
       const actor = await this.resolveUser(input.actorId);
       if (actor && !actor.bot) {
-        return { actorId: input.actorId, actorDisplay: userDisplayName(actor), strictActor: true };
+        return { actorId: input.actorId, strictActor: true };
       }
     }
 
@@ -137,7 +142,7 @@ export class DetecterService {
     if (approvedById) {
       const user = await this.resolveUser(approvedById);
       if (user) {
-        return { actorId: approvedById, actorDisplay: userDisplayName(user), strictActor: true };
+        return { actorId: approvedById, strictActor: true };
       }
     }
 
@@ -145,11 +150,11 @@ export class DetecterService {
       if (!fallbackId) continue;
       const owner = await this.resolveUser(fallbackId);
       if (owner) {
-        return { actorId: owner.id, actorDisplay: userDisplayName(owner), strictActor: false };
+        return { actorId: owner.id, strictActor: false };
       }
     }
 
-    return { actorId: "", actorDisplay: "不明", strictActor: false };
+    return { actorId: "", strictActor: false };
   }
 
   private async resolveLoggerChannel(guild: Guild): Promise<TextChannel | null> {
@@ -165,53 +170,44 @@ export class DetecterService {
     return channel as TextChannel;
   }
 
+  // 処罰の記録: 理由の入力後、ログに理由を載せて入力ボタンを外す。
   private async finalizeReasonPrompt(event: PunishmentEvent, reasonText: string): Promise<void> {
-    if (!event.promptChannelId || !event.promptMessageId) return;
-
-    let channel: Channel | undefined = this.ctx.client.channels.cache.get(event.promptChannelId);
-    if (!channel) {
-      channel = (await this.ctx.client.channels.fetch(event.promptChannelId).catch(() => null)) ?? undefined;
+    if (event.punishmentType === "timeout") {
+      const record = await this.patchTimeoutRecord(event, { reason: reasonText, needs_refresh: true });
+      if (record) {
+        await this.timeoutSync.refreshMessages(record);
+        return;
+      }
     }
+
+    if (!event.promptChannelId || !event.promptMessageId) return;
+    const channel = await this.ctx.client.channels.fetch(event.promptChannelId).catch(() => null);
     if (!channel?.isTextBased()) return;
 
-    const message = (await (channel as TextChannel).messages
-      .fetch(event.promptMessageId)
-      .catch(() => null)) as Message | null;
-    if (!message) return;
-
-    const updatedCard = buildReasonPromptCard(event, reasonText, this.ctx.config.DETECTER_DEFAULT_REASON_TEXT);
-    await message.edit(componentCardsPayload([updatedCard])).catch(() => undefined);
+    const card = buildPunishmentLogCard(viewFromEvent(event, reasonText), false);
+    await (channel as TextChannel).messages
+      .edit(event.promptMessageId, { ...componentCardsPayload([card]), allowedMentions: { parse: [] } })
+      .catch((err) => this.ctx.log.warn({ err }, "detecter: reason prompt update failed"));
   }
 
-  private async sendAuditReasonLoggedNotice(event: PunishmentEvent): Promise<boolean> {
-    const guild = this.ctx.client.guilds.cache.get(event.guildId);
-    if (!guild) return false;
-
-    const promptChannel = await this.resolveLoggerChannel(guild);
-    if (!promptChannel) {
-      this.ctx.log.warn(
-        { guildId: event.guildId, channelId: resolveModLogChannelId(this.ctx.config) },
-        "detecter: mod log / logger channel not found (audit reason path)",
-      );
-      return false;
-    }
-
-    const card = buildAuditReasonLoggedCard(event, this.ctx.config.DETECTER_DEFAULT_REASON_TEXT);
+  // 処罰の記録: タイムアウトの記録を更新する。保存の失敗で処罰の通知までは止めない。
+  private async patchTimeoutRecord(event: PunishmentEvent, patch: TimeoutRecordPatch) {
+    if (event.punishmentType !== "timeout") return undefined;
     try {
-      await promptChannel.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } });
-      return true;
+      return await updateTimeoutRecord(this.ctx, event.eventId, patch);
     } catch (err) {
-      this.ctx.log.warn({ err }, "detecter: failed to send audit-reason notice");
-      return false;
+      this.ctx.log.warn({ err, eventId: event.eventId }, "detecter: timeout record update failed");
+      return undefined;
     }
   }
 
-  private async sendReasonPrompt(event: PunishmentEvent): Promise<boolean> {
+  // 処罰の記録: ログを送る。理由の入力待ちのときだけ、実行者に通知してボタンを付ける。
+  private async sendPunishmentLog(event: PunishmentEvent, isWaitingForReason: boolean): Promise<boolean> {
     const guild = this.ctx.client.guilds.cache.get(event.guildId);
     if (!guild) return false;
 
-    const promptChannel = await this.resolveLoggerChannel(guild);
-    if (!promptChannel) {
+    const channel = await this.resolveLoggerChannel(guild);
+    if (!channel) {
       this.ctx.log.warn(
         { guildId: event.guildId, channelId: resolveModLogChannelId(this.ctx.config) },
         "detecter: mod log / logger channel not found or inaccessible",
@@ -219,27 +215,26 @@ export class DetecterService {
       return false;
     }
 
-    const notice = `<@${event.actorUserId}>さん。<@${event.targetUserId}> への処罰理由を入力してください。`;
-    const card = buildReasonPromptCard(event, event.detectedReason, this.ctx.config.DETECTER_DEFAULT_REASON_TEXT, notice);
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`detecter:reasonPrompt:${event.eventId}`)
-        .setLabel("理由を入力")
-        .setStyle(ButtonStyle.Primary),
-    );
-
+    const reason = isWaitingForReason ? null : event.detectedReason;
+    const card = buildPunishmentLogCard(viewFromEvent(event, reason), isWaitingForReason);
+    const rows = isWaitingForReason ? [buildReasonButtonRow(event.eventId)] : [];
     try {
-      const sent = await promptChannel.send({
-        ...componentCardsPayload([card], [row]),
-        allowedMentions: { users: [event.actorUserId, event.targetUserId], roles: [], parse: [] },
+      const sent = await channel.send({
+        ...componentCardsPayload([card], rows),
+        allowedMentions: { users: isWaitingForReason ? [event.actorUserId] : [], roles: [], parse: [] },
       });
-      event.promptChannelId = String(sent.channelId ?? promptChannel.id);
-      event.promptMessageId = String(sent.id);
-      return true;
+      event.promptChannelId = channel.id;
+      event.promptMessageId = sent.id;
     } catch (err) {
-      this.ctx.log.warn({ err }, "detecter: failed to send reason prompt");
+      this.ctx.log.warn({ err }, "detecter: failed to send punishment log");
       return false;
     }
+
+    await this.patchTimeoutRecord(event, {
+      log_channel_id: event.promptChannelId,
+      log_message_id: event.promptMessageId,
+    });
+    return true;
   }
 
   private async insertIncidentAndDmTarget(event: PunishmentEvent, finalReason: string): Promise<boolean> {
@@ -267,8 +262,6 @@ export class DetecterService {
       this.ctx.log.warn({ err, auditKey }, "detecter: insert incident failed");
     }
 
-    const appealUrl = (await getGuildSettingsData(this.ctx.db, event.guildId)).appeal_instructions_url;
-    const card = buildTargetPunishmentDmCard(event, reason, cfg.DETECTER_DEFAULT_REASON_TEXT, appealUrl);
     const appealCtxId = createPendingAppealStartContext({
       guildId: event.guildId,
       userId: event.targetUserId,
@@ -278,10 +271,12 @@ export class DetecterService {
       punishmentReason: reason,
       detecterIncidentId: row?.id ?? null,
     });
-    const appealComponents = buildAppealStartRows(appealCtxId);
+    const record = await this.patchTimeoutRecord(event, { reason, appeal_context_id: appealCtxId });
 
     try {
-      await target.send({ ...componentCardsPayload([card], appealComponents) });
+      const view = record ? viewFromTimeoutRecord(record) : viewFromEvent(event, reason);
+      const sent = await target.send(await this.timeoutSync.buildDmPayload(event.guildId, view, appealCtxId));
+      await this.patchTimeoutRecord(event, { dm_message_id: sent.id });
       return true;
     } catch (err) {
       this.ctx.log.warn({ err, targetId: event.targetUserId }, "detecter: target DM failed");
@@ -303,12 +298,15 @@ export class DetecterService {
 
     event.reasonButtonFired = true;
     const reasonText = safeText(moderatorReason, event.detectedReason);
-    const ok = await this.insertIncidentAndDmTarget(event, reasonText);
-    await this.finalizeReasonPrompt(event, reasonText);
+    const ok = await this.timeoutSync.runForTarget(event.targetUserId, async () => {
+      const isSent = await this.insertIncidentAndDmTarget(event, reasonText);
+      await this.finalizeReasonPrompt(event, reasonText);
+      return isSent;
+    });
     this.pendingEvents.delete(eventId);
 
     return {
-      message: ok ? "対象ユーザーへ通知しました。" : "対象ユーザーへの通知に失敗しました。",
+      message: ok ? "理由を記録し、本人に通知しました。" : "理由は入力されましたが、本人に通知できませんでした。",
     };
   }
 
@@ -342,11 +340,8 @@ export class DetecterService {
       eventId,
       punishmentType,
       guildId: guild.id,
-      guildName: safeText(guild.name, `guild-${guild.id}`),
       targetUserId: normalizeSnowflake(targetUser.id) ?? "",
-      targetDisplay: safeText(userDisplayName(targetUser), targetUser.id),
       actorUserId: normalizeSnowflake(actor.actorId) ?? "",
-      actorDisplay: actor.actorDisplay,
       detectedReason: safeText(auditReason, cfg.DETECTER_DEFAULT_REASON_TEXT),
       timeoutStart,
       timeoutEnd,
@@ -357,27 +352,47 @@ export class DetecterService {
       auditId,
     };
 
-    if (actor.actorId && actor.strictActor) {
-      if (hasExplicitAuditReason) {
-        await this.sendAuditReasonLoggedNotice(event);
-        await this.insertIncidentAndDmTarget(event, event.detectedReason);
-        return;
-      }
-      this.pendingEvents.set(eventId, event);
-      const sent = await this.sendReasonPrompt(event);
-      if (!sent) {
-        this.pendingEvents.delete(eventId);
-        await this.insertIncidentAndDmTarget(event, event.detectedReason);
-      }
-      return;
+    const hasActor = Boolean(actor.actorId && actor.strictActor);
+    const isWaitingForReason = hasActor && !hasExplicitAuditReason;
+    if (punishmentType === "timeout") {
+      await this.saveTimeoutRecord(event, timeoutEndDate, isWaitingForReason);
     }
 
+    if (isWaitingForReason) {
+      this.pendingEvents.set(eventId, event);
+      const isSent = await this.sendPunishmentLog(event, true);
+      if (isSent) return;
+      this.pendingEvents.delete(eventId);
+    } else if (hasActor) {
+      await this.sendPunishmentLog(event, false);
+    }
     await this.insertIncidentAndDmTarget(event, event.detectedReason);
+  }
+
+  // 処罰の記録: 後で投稿を書き換えるための記録を保存する。失敗しても処罰の通知は続ける。
+  private async saveTimeoutRecord(
+    event: PunishmentEvent,
+    timeoutEnd: Date,
+    isWaitingForReason: boolean,
+  ): Promise<void> {
+    try {
+      await insertTimeoutRecord(this.ctx, {
+        eventId: event.eventId,
+        guildId: event.guildId,
+        targetId: event.targetUserId,
+        actorId: event.actorUserId,
+        reason: isWaitingForReason ? null : event.detectedReason,
+        timeoutEnd,
+      });
+    } catch (err) {
+      this.ctx.log.warn({ err, eventId: event.eventId }, "detecter: insert timeout record failed");
+    }
   }
 
   async onGuildBanAdd(ban: GuildBan): Promise<void> {
     try {
       if (ban.guild.id !== this.ctx.config.GUILD_ID) return;
+      await this.timeoutSync.handleBan(ban.guild, ban.user.id);
       const audit = await this.lookupAuditLog({
         guild: ban.guild,
         action: AuditLogEvent.MemberBanAdd,
@@ -419,16 +434,27 @@ export class DetecterService {
   }
 
   async onGuildMemberUpdate(before: GuildMember | PartialGuildMember, after: GuildMember | PartialGuildMember): Promise<void> {
-    try {
-      if (after.guild.id !== this.ctx.config.GUILD_ID) return;
+    if (after.guild.id !== this.ctx.config.GUILD_ID) return;
 
-      // ゲートウェイの before/after を fetch で置き換えない。短縮・延長・初回適用を区別し、after に終了が載らないレースは監査で補う。
-      const beforeUntil = timeoutUntil(before);
-      const afterUntil = timeoutUntil(after);
-      const now = new Date();
-      const afterHasActiveTimeout = Boolean(afterUntil && afterUntil > now);
-      const communicationTimeoutEndChanged = !beforeUntil || !afterUntil || afterUntil.getTime() !== beforeUntil.getTime();
-      const v2PrimaryOk = afterHasActiveTimeout && communicationTimeoutEndChanged;
+    // 順番待ちの間に before / after の中身が変わりうるため、通知された時点の値を渡す。
+    const observed: ObservedTimeout = {
+      beforeEnd: timeoutUntil(before),
+      afterEnd: timeoutUntil(after),
+      observedAt: new Date(),
+    };
+    await this.timeoutSync.runForTarget(after.id, () => this.processMemberUpdate(after, observed));
+  }
+
+  private async processMemberUpdate(
+    after: GuildMember | PartialGuildMember,
+    observed: ObservedTimeout,
+  ): Promise<void> {
+    try {
+      // 継続中の記録があれば、その投稿を書き換える。延長・短縮で新しい記録は作らない。
+      if (await this.timeoutSync.handleMemberUpdate(after.guild, after.id, observed)) return;
+
+      const timeoutEndDt = await this.timeoutSync.resolveNewTimeoutEnd(after.guild, after.id, observed);
+      if (!timeoutEndDt) return;
 
       let audit = await this.lookupAuditLog({
         guild: after.guild,
@@ -436,14 +462,6 @@ export class DetecterService {
         targetUserId: after.id,
         requireTimeoutChange: true,
       });
-
-      const auditEnd = audit?.communicationDisabledUntilFromAudit ?? null;
-      let timeoutEndDt: Date | null = v2PrimaryOk ? afterUntil : null;
-      if (!timeoutEndDt && auditEnd && auditEnd > now && (!beforeUntil || auditEnd > beforeUntil || !afterUntil)) {
-        timeoutEndDt = auditEnd;
-      }
-      if (!timeoutEndDt) return;
-
       if (!audit) {
         audit = await this.lookupAuditLog({
           guild: after.guild,

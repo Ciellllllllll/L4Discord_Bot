@@ -30,6 +30,24 @@ export interface DetecterIncidentsRow {
   created_at: Date;
 }
 
+export type TimeoutRecordStatus = "active" | "released" | "expired" | "banned";
+
+export interface DetecterTimeoutRecordsRow {
+  event_id: string;
+  guild_id: string;
+  target_id: string;
+  actor_id: string;
+  reason: string | null;
+  status: TimeoutRecordStatus;
+  timeout_end: Date;
+  ended_at: Date | null;
+  log_channel_id: string | null;
+  log_message_id: string | null;
+  dm_message_id: string | null;
+  appeal_context_id: string | null;
+  needs_refresh: Generated<boolean>;
+}
+
 export interface AuditLogCursorsRow {
   guild_id: string;
   last_snowflake: string;
@@ -382,6 +400,7 @@ export interface Database {
   guild_settings: GuildSettingsRow;
   interaction_sessions: InteractionSessionsRow;
   detecter_incidents: DetecterIncidentsRow;
+  detecter_timeout_records: DetecterTimeoutRecordsRow;
   audit_log_cursors: AuditLogCursorsRow;
   werewolf_games: WerewolfGamesRow;
   economy_accounts: EconomyAccountsRow;
