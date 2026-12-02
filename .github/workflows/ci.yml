@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches:
-      - master
+      - "**"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -14,7 +14,38 @@ permissions:
   contents: read
 
 jobs:
+  # push と PR の両方で CI が動くため、開いている PR がある branch への push は
+  # PR 側の実行と重複する。その push では以降のジョブを飛ばす。
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "push" || "$GITHUB_REF" == "refs/heads/master" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          open_prs=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq length)
+          if [[ "$open_prs" == "0" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "An open PR covers this push; skipping the duplicate run."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   tiny-ai:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +79,8 @@ jobs:
           docker run --rm --network none --cpus 0.75 --memory 512m --memory-swap 512m --read-only --tmpfs /tmp:size=32m --cap-drop ALL --security-opt no-new-privileges -v "$PWD/experiments/tiny-ai:/tests:ro" l4-tiny-ai:ci python /tests/smoke_service.py
 
   quality:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -56,7 +89,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: npm
 
       - name: Restore node_modules cache
@@ -64,7 +97,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-22.23.4-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-22.23.5-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
@@ -109,6 +142,8 @@ jobs:
           exit "$status"
 
   test:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -117,7 +152,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22.23.4"
+          node-version: "22.23.5"
           cache: npm
 
       - name: Restore node_modules cache
@@ -125,7 +160,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-22.23.4-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-22.23.5-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
@@ -135,6 +170,8 @@ jobs:
         run: npm test
 
   docker:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

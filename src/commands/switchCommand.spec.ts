@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { PermissionFlagsBits } from "discord.js";
+import { ApplicationCommandType, PermissionFlagsBits, type RESTPostAPIChatInputApplicationCommandsJSONBody } from "discord.js";
 import { buildSlashCommands } from "./buildSlashCommands.js";
 import { BOT_SEMVER, SLASH_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
 
-const command = buildSlashCommands().find((candidate) => candidate.name === "switch");
-assert.ok(command, "/switch must be registered");
+const registered = buildSlashCommands().find((candidate) => candidate.name === "switch");
+assert.ok(registered, "/switch must be registered");
+assert.ok(
+  registered.type === undefined || registered.type === ApplicationCommandType.ChatInput,
+  "/switch must be a chat input command",
+);
+const command = registered as RESTPostAPIChatInputApplicationCommandsJSONBody;
 assert.equal(command.default_member_permissions, PermissionFlagsBits.Administrator.toString());
 const provider = command.options?.find((option) => option.name === "provider") as
   | { required?: boolean; choices?: Array<{ value: string | number }> }
