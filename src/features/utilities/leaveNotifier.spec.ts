@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ButtonStyle, ChannelType, Collection, ComponentType, MessageFlags, PermissionFlagsBits,
-  type APIEmbed, type APIMessageComponent, type APIMessageTopLevelComponent, type Message,
+  AttachmentFlags, AttachmentFlagsBitField, ButtonStyle, ChannelType, Collection, ComponentType, EmbedType, MessageFlags, MessageFlagsBitField, PermissionFlagsBits,
+  type APIEmbed, type APIMediaGalleryItem, type APIMessageComponent, type APIMessageTopLevelComponent, type Message,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { buildMessageLinkExpansionPayload, LeaveNotifierMessageHandler } from "./leaveNotifier.js";
@@ -12,7 +12,7 @@ function makeMessage(input: {
   content?: string;
   embeds?: APIEmbed[];
   components?: APIMessageTopLevelComponent[];
-  attachments?: Array<{ url: string; name: string; contentType: string }>;
+  attachments?: Array<{ url: string; name: string; contentType: string | null; spoiler?: boolean; description?: string; flags?: AttachmentFlags }>;
 } = {}): Message {
   return {
     id: "400",
@@ -28,8 +28,11 @@ function makeMessage(input: {
     },
     embeds: (input.embeds ?? []).map((embed) => ({ toJSON: () => embed })),
     components: (input.components ?? []).map((component) => ({ toJSON: () => component })),
+    flags: new MessageFlagsBitField(
+      input.components?.some((component) => component.type !== ComponentType.ActionRow) ? MessageFlags.IsComponentsV2 : 0,
+    ),
     attachments: new Collection((input.attachments ?? []).map((attachment, index) => [
-      String(index), { id: String(index), ...attachment },
+      String(index), { id: String(index), ...attachment, flags: new AttachmentFlagsBitField(attachment.flags ?? 0) },
     ])),
   } as unknown as Message;
 }
@@ -58,6 +61,7 @@ function handlerFixture(options: {
   const sent: unknown[] = [];
   const warnings: unknown[] = [];
   const fetchedMembers: string[] = [];
+  const messageFetchArgs: unknown[] = [];
   let messageFetches = 0;
   let settingsQueries = 0;
   const reader = { id: "reader", guild: { id: "100" } };
@@ -93,8 +97,9 @@ function handlerFixture(options: {
     },
     members: { fetch: async () => { fail("threadMember"); return options.threadMemberExists === false ? null : { id: "reader" }; } },
     messages: {
-      fetch: async () => {
+      fetch: async (fetchOptions: unknown) => {
         messageFetches++;
+        messageFetchArgs.push(fetchOptions);
         fail("message");
         if (options.fetchFails) throw new Error("Unknown Message");
         return makeMessage({ content: "引用本文" });
@@ -134,7 +139,7 @@ function handlerFixture(options: {
   } as unknown as Message;
   return {
     handler: new LeaveNotifierMessageHandler(ctx, options.replyExpansion), message, sent, warnings, fetchedMembers,
-    messageFetches: () => messageFetches, settingsQueries: () => settingsQueries,
+    messageFetches: () => messageFetches, messageFetchArgs, settingsQueries: () => settingsQueries,
   };
 }
 
@@ -315,6 +320,145 @@ void test("quotes nested V2 text, thumbnails, media and files without interactiv
   assert.ok(json.includes('"spoiler":true'));
   assert.ok(json.includes("||<https://cdn.example.com/report.pdf>||"));
   assert.equal(JSON.stringify(components), before, "source components must not be mutated");
+});
+
+function galleryItems(components: readonly APIMessageComponent[]) {
+  return components.flatMap((component): APIMediaGalleryItem[] => {
+    if (component.type === ComponentType.MediaGallery) return component.items;
+    return component.type === ComponentType.Container ? galleryItems(component.components) : [];
+  });
+}
+
+void test("quotes attached photos and videos in order, keeping spoilers and leaving other files out", () => {
+  for (const components of [[], [{
+    type: ComponentType.ActionRow as const,
+    components: [{ type: ComponentType.Button as const, style: ButtonStyle.Link as const, url: "https://example.com/", label: "開く" }],
+  }]]) {
+    const payload = buildMessageLinkExpansionPayload(makeMessage({
+      components,
+      attachments: [
+        { url: "https://cdn.example.com/photo.jpg", name: "photo.jpg", contentType: "image/jpeg", description: "写真の説明" },
+        { url: "https://cdn.example.com/report.pdf", name: "report.pdf", contentType: "application/pdf" },
+        { url: "https://cdn.example.com/icon.svg", name: "icon.svg", contentType: "image/svg+xml" },
+        { url: "https://cdn.example.com/SPOILER_clip.mp4", name: "SPOILER_clip.mp4", contentType: "video/mp4", spoiler: true },
+      ],
+    }), "general");
+    assert.deepEqual(galleryItems(payload.components).map((item) => [item.media.url, item.description, item.spoiler === true]), [
+      ["https://cdn.example.com/photo.jpg", "写真の説明", false],
+      ["https://cdn.example.com/SPOILER_clip.mp4", undefined, true],
+    ]);
+  }
+});
+
+void test("keeps spoilers on files named SPOILER_ even without the spoiler flag", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ attachments: [
+    { url: "https://cdn.example.com/SPOILER_a.png", name: "SPOILER_a.png", contentType: "image/png", spoiler: false },
+  ] }), "general");
+  assert.equal(galleryItems(payload.components)[0]?.spoiler, true);
+});
+
+void test("falls back to the file extension when the attachment has no content type", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    attachments: ["a.JPG", "b.mp4", "c.pdf", "d.svg"].map((name) => ({
+      url: `https://cdn.example.com/${name}`, name, contentType: null,
+    })),
+  }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => item.media.url), [
+    "https://cdn.example.com/a.JPG", "https://cdn.example.com/b.mp4",
+  ]);
+});
+
+void test("hides only the cards whose links are spoilered in the source message", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    content: "||見て [動画](https://example.com/a.mp4) と\nhttps://example.com/b.png|| https://example.com/c.mp4 ||別の話||",
+    embeds: [
+      { type: EmbedType.Video, url: "https://example.com/a.mp4", video: { url: "https://example.com/a.mp4" } },
+      { type: EmbedType.Image, url: "https://example.com/b.png", thumbnail: { url: "https://example.com/b.png" } },
+      { type: EmbedType.Video, url: "https://example.com/c.mp4", video: { url: "https://example.com/c.mp4" } },
+    ],
+  }), "general");
+  assert.deepEqual(
+    payload.components.map((component) => component.type === ComponentType.Container && component.spoiler === true),
+    [false, true, true, false],
+  );
+});
+
+for (const [name, content, expected] of [
+  ["hides it when its spoilered link was rewritten", "||https://youtu.be/abc|| https://example.com/open", [true, false]],
+  ["leaves it visible when every spoilered link has its own card", "https://youtu.be/abc ||https://example.com/open||", [false, true]],
+  ["leaves it visible without spoilered links", "https://youtu.be/abc https://example.com/open ||文章||", [false, false]],
+] as const) {
+  void test(`a card whose link is not in the text: ${name}`, () => {
+    const payload = buildMessageLinkExpansionPayload(makeMessage({ content, embeds: [
+      { type: EmbedType.Video, title: "動画", url: "https://www.youtube.com/watch?v=abc" },
+      { type: EmbedType.Link, title: "記事", url: "https://example.com/open" },
+    ] }), "general");
+    assert.deepEqual(
+      payload.components.slice(1).map((component) => component.type === ComponentType.Container && component.spoiler === true),
+      expected,
+    );
+  });
+}
+
+void test("uses the thumbnail rather than the video for link cards, but still plays GIFs and cards without an image", () => {
+  const video = { url: "https://video.example.com/a.mp4" };
+  const thumbnail = { url: "https://example.com/t.jpg" };
+  const build = (embed: APIEmbed) => buildMessageLinkExpansionPayload(makeMessage({ embeds: [embed] }), "general");
+  for (const text of [{ title: "投稿" }, { description: "投稿" }]) {
+    const card = build({ type: EmbedType.Rich, ...text, thumbnail, video });
+    assert.ok(JSON.stringify(card).includes(thumbnail.url));
+    assert.deepEqual(galleryItems(card.components), []);
+  }
+  for (const embed of [{ type: EmbedType.GIFV, title: "GIF", thumbnail, video }, { type: EmbedType.Video, title: "動画", video }]) {
+    assert.deepEqual(galleryItems(build(embed).components).map((item) => item.media.url), [video.url]);
+  }
+});
+
+void test("leaves out thread thumbnails that the source message does not show", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ attachments: [
+    { url: "https://cdn.example.com/t.jpg", name: "t.jpg", contentType: "image/jpeg", flags: AttachmentFlags.IsThumbnail },
+    { url: "https://cdn.example.com/p.jpg", name: "p.jpg", contentType: "image/jpeg" },
+  ] }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => item.media.url), ["https://cdn.example.com/p.jpg"]);
+});
+
+void test("keeps the thumbnail when the video cannot be shown because it is not https", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ embeds: [{
+    type: EmbedType.Video, title: "動画", thumbnail: { url: "https://example.com/t.jpg" }, video: { url: "http://example.com/a.mp4" },
+  }] }), "general");
+  assert.ok(JSON.stringify(payload).includes("https://example.com/t.jpg"));
+});
+
+void test("reads the quoted message again instead of reusing cached attachment URLs", async () => {
+  const fixture = handlerFixture();
+  await fixture.handler.onMessage(fixture.message);
+  assert.deepEqual(fixture.messageFetchArgs, [{ message: "400", force: true }]);
+});
+
+void test("does not repeat attachments already shown by V2 components", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    components: [{ type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://pic.jpg" } }] }],
+    attachments: [{ url: "https://cdn.example.com/pic.jpg", name: "pic.jpg", contentType: "image/jpeg" }],
+  }), "general");
+  assert.equal(galleryItems(payload.components).length, 1);
+});
+
+void test("quotes photos and videos that the source message shows from direct links", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({
+    content: "リンク",
+    embeds: [
+      { type: EmbedType.Video, url: "https://example.com/a.mp4", video: { url: "https://example.com/a.mp4" } },
+      { type: EmbedType.GIFV, thumbnail: { url: "https://example.com/b.png" }, video: { url: "https://example.com/b.mp4?x=1" } },
+      { type: EmbedType.Image, url: "https://example.com/c.png", thumbnail: { url: "https://example.com/c.png" } },
+      { type: EmbedType.Video, title: "YouTube", thumbnail: { url: "https://example.com/yt.jpg" }, video: { url: "https://www.youtube.com/embed/abc" } },
+    ],
+  }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => item.media.url), [
+    "https://example.com/a.mp4", "https://example.com/b.mp4?x=1", "https://example.com/c.png",
+  ]);
+  const json = JSON.stringify(payload);
+  assert.ok(json.includes("https://example.com/yt.jpg"), "keep the thumbnail when the video is a player page");
+  assert.ok(!json.includes("youtube.com/embed"));
 });
 
 function componentStats(components: readonly APIMessageComponent[]): { count: number; text: number } {

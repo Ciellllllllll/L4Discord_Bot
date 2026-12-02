@@ -73,7 +73,8 @@ setup_case() {
 }
 
 archive_has() {
-  "$real_tar" -tzf "$1" | grep -Fq "$2"
+  # grep -q は最初の一致で終了し、tar が SIGPIPE で失敗する（pipefail で誤検知になる）ため、最後まで読み切る。
+  "$real_tar" -tzf "$1" | grep -F -- "$2" >/dev/null
 }
 
 run_text_case() {
