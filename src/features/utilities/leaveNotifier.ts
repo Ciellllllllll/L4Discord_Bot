@@ -3,8 +3,11 @@ import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload
 import {
   ChannelType,
   ComponentType,
+  EmbedType,
+  MessageFlags,
   PermissionFlagsBits,
   type APIEmbed,
+  type APIMediaGalleryComponent,
   type APIMessageComponent,
   type APIMessageTopLevelComponent,
   type APIUnfurledMediaItem,
@@ -22,6 +25,9 @@ type LeaveNotifierDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 const MESSAGE_LINK_RE =
   /https?:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/g;
 const MAX_EXPANDED_EMBEDS = 10;
+const MAX_GALLERY_ITEMS = 10;
+/** 動画ファイルそのもの。YouTube などの Embed の video は再生ページの URL なので、メディアとして表示できない */
+const VIDEO_FILE_URL_RE = /^[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
 
 function isMissingQuoteResource(error: unknown): boolean {
   return [10003, 10004, 10007, 10008, 10013].includes(Number((error as { code?: unknown })?.code));
@@ -153,11 +159,14 @@ function copyMessageEmbed(raw: APIEmbed): ComponentCardBuilder | null {
   }
 
   if (raw.timestamp) embed.setTimestamp(new Date(raw.timestamp));
-  if (raw.image?.url) {
-    embed.setImage(raw.image.url);
+  // 画像や動画への直リンクは、本体が image ではなく thumbnail や video に入っている。
+  const videoUrl = raw.video?.url && VIDEO_FILE_URL_RE.test(raw.video.url) ? raw.video.url : undefined;
+  const mediaUrl = videoUrl ?? raw.image?.url ?? (raw.type === EmbedType.Image ? raw.thumbnail?.url : undefined);
+  if (mediaUrl) {
+    embed.setImage(mediaUrl);
     used = true;
   }
-  if (raw.thumbnail?.url) {
+  if (raw.thumbnail?.url && raw.thumbnail.url !== mediaUrl && !videoUrl) {
     embed.setThumbnail(raw.thumbnail.url);
     used = true;
   }
@@ -211,6 +220,20 @@ function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string
   return embed;
 }
 
+/** 投稿に直接添付された写真と動画。Components V2 の投稿では添付をコンポーネントが表示するので、重ねて出さない。 */
+function buildAttachmentGallery(message: Message): APIMediaGalleryComponent | null {
+  if (message.flags.has(MessageFlags.IsComponentsV2)) return null;
+  const items = [...message.attachments.values()]
+    .filter(({ contentType }) => /^(?:image\/(?!svg)|video\/)/i.test(contentType ?? ""))
+    .slice(0, MAX_GALLERY_ITEMS)
+    .map((attachment) => ({
+      media: { url: attachment.url },
+      description: attachment.description ?? undefined,
+      spoiler: attachment.spoiler,
+    }));
+  return items.length > 0 ? { type: ComponentType.MediaGallery, items } : null;
+}
+
 export function buildMessageLinkExpansionPayload(
   targetMessage: Message,
   channelName: string,
@@ -225,6 +248,9 @@ export function buildMessageLinkExpansionPayload(
   }
 
   const payload = componentCardsPayload(cards);
+  const gallery = buildAttachmentGallery(targetMessage);
+  const header = payload.components[0];
+  if (gallery && header?.type === ComponentType.Container) header.components.push(gallery);
   return {
     ...payload,
     components: copyQuoteComponents([
