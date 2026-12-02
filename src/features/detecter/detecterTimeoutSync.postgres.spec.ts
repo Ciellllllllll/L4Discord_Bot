@@ -40,6 +40,11 @@ test("an end that disappears early is a release, and a passed end is an expiry",
   );
   // 停止中に期限が短縮され、そのまま終わった場合は、実際の終了日時を使う。
   assert.equal(resolveTimeoutChange({ timeout_end: future }, past, now)?.ended_at, past);
+  // 期限後に付いたタイムアウトを、古い記録の延長として扱わない。
+  assert.deepEqual(
+    resolveTimeoutChange({ timeout_end: past }, future, now),
+    { status: "expired", timeout_end: past, ended_at: past },
+  );
 });
 
 const connectionString = getOptionalPostgresTestUrl(
@@ -86,7 +91,9 @@ if (connectionString) {
     channels: { cache: new Map([["400000000000000004", logChannel]]) },
     members: {
       me: { permissions: { has: () => true } },
-      fetch: async () => {
+      fetch: async (options: { cache?: boolean }) => {
+        // 控えを書き換えると、後の変更通知が消える。
+        assert.equal(options.cache, false);
         if (fetchError) {
           throw fetchError;
         }
@@ -201,8 +208,8 @@ if (connectionString) {
   });
 
   test("startup sync picks up an extension made while the bot was stopped", async () => {
-    await insertActive(new Date(Date.now() - 60_000));
-    actualEnd = new Date(Date.now() + 60_000);
+    await insertActive(new Date(Date.now() + 60_000));
+    actualEnd = new Date(Date.now() + 120_000);
     await runStartupSync();
 
     const record = await getTimeoutRecord(ctx, "event");
@@ -283,6 +290,91 @@ if (connectionString) {
       guild.fetchAuditLogs = originalFetch;
       service.dispose();
     }
+  });
+
+  test("a release followed by a quick re-timeout makes a new record", async () => {
+    const service = new DetecterService(ctx);
+    const firstEnd = new Date(Date.now() + 600_000);
+    const secondEnd = new Date(Date.now() + 900_000);
+    await insertActive(firstEnd);
+
+    // 解除の通知を処理する時点で、Discord はすでに付け直した後の状態を返す。
+    actualEnd = secondEnd;
+    await service.onGuildMemberUpdate(memberWith(firstEnd), memberWith(null));
+    await service.onGuildMemberUpdate(memberWith(null), memberWith(secondEnd));
+    service.dispose();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "released");
+    const active = await findActiveTimeoutRecord(ctx, guildId, targetId);
+    assert.notEqual(active?.event_id, "event");
+    assert.equal(active?.timeout_end.getTime(), secondEnd.getTime());
+    assert.equal(sends.length, 2);
+  });
+
+  test("two extensions followed by a release do not make a new record", async () => {
+    const service = new DetecterService(ctx);
+    const ends = [600_000, 900_000, 1_200_000].map((ms) => new Date(Date.now() + ms));
+    await insertActive(ends[0]!);
+    actualEnd = null;
+    await Promise.all([
+      service.onGuildMemberUpdate(memberWith(ends[0]!), memberWith(ends[1]!)),
+      service.onGuildMemberUpdate(memberWith(ends[1]!), memberWith(ends[2]!)),
+      service.onGuildMemberUpdate(memberWith(ends[2]!), memberWith(null)),
+    ]);
+    service.dispose();
+    assert.equal(sends.length, 0);
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "released");
+  });
+
+  test("an extension observed before the end stays an extension after waiting", async () => {
+    const sync = new DetecterTimeoutSync(ctx, () => false);
+    const end = new Date(Date.now() - 1_000);
+    const extendedEnd = new Date(Date.now() + 600_000);
+    await insertActive(end);
+    actualEnd = extendedEnd;
+    const isHandled = await sync.handleMemberUpdate(guild as never, targetId, {
+      beforeEnd: end, afterEnd: extendedEnd, observedAt: new Date(end.getTime() - 1_000),
+    });
+    assert.equal(isHandled, true);
+    const record = await getTimeoutRecord(ctx, "event");
+    assert.equal(record?.status, "active");
+    assert.equal(record?.timeout_end.getTime(), extendedEnd.getTime());
+  });
+
+  test("unrelated member updates do not read the audit log", async () => {
+    const service = new DetecterService(ctx);
+    const countBefore = auditCount;
+    await service.onGuildMemberUpdate(memberWith(null), memberWith(null));
+    service.dispose();
+    assert.equal(auditCount, countBefore);
+  });
+
+  test("a short write failure does not lose the record", async () => {
+    await schemaPool.query("ALTER TABLE detecter_timeout_records RENAME TO unavailable_records");
+    const inserting = insertActive(new Date(Date.now() + 60_000));
+    // 先に完了しても未処理の失敗にならないよう、結果を受け取る準備をしてから表を戻す。
+    const settled = Promise.allSettled([inserting]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await schemaPool.query("ALTER TABLE unavailable_records RENAME TO detecter_timeout_records");
+    await settled;
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.dm_message_id, "dm");
+  });
+
+  test("an update that keeps failing warns once and stops after a day", async (t) => {
+    await insertActive(new Date(Date.now() - 60_000));
+    editError = Object.assign(new Error("Missing Permissions"), { code: 50_013 });
+    let warnings = 0;
+    const countingCtx = { ...(ctx as object), log: { warn: () => { warnings += 1; } } } as never;
+    const sync = new DetecterTimeoutSync(countingCtx, () => false);
+    await sync.start();
+    await sync.start();
+    assert.equal(warnings, 1);
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, true);
+
+    const realNow = Date.now();
+    t.mock.method(Date, "now", () => realNow + 25 * 60 * 60 * 1000);
+    await sync.start();
+    sync.stop();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, false);
   });
 
   test("a failed message update is retried until it succeeds", async () => {

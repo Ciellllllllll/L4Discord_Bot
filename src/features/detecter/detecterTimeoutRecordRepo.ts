@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Selectable, Updateable } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 import type { PgQueryable } from "../../core/db/postgres.js";
@@ -10,6 +11,21 @@ type RecordDeps = Pick<CoreDeps, "db">;
 export type TimeoutRecord = Selectable<DetecterTimeoutRecordsRow>;
 
 export type TimeoutRecordPatch = Omit<Updateable<DetecterTimeoutRecordsRow>, "event_id">;
+
+// 保存に失敗したとき、次に試すまでの待ち時間。短い障害で記録を失わないようにする。
+const WRITE_RETRY_DELAYS_MS = [250, 750];
+
+// 処罰の記録: 保存に失敗したら、少し待ってやり直す。最後の失敗は呼び出し元へ伝える。
+async function writeWithRetry<T>(write: () => Promise<T>): Promise<T> {
+  for (const delayMs of WRITE_RETRY_DELAYS_MS) {
+    try {
+      return await write();
+    } catch {
+      await delay(delayMs);
+    }
+  }
+  return write();
+}
 
 export async function ensurePostgresDetecterTimeoutRecordSchema(pool: PgQueryable): Promise<void> {
   await pool.query(`
@@ -51,7 +67,8 @@ export async function insertTimeoutRecord(
     timeoutEnd: Date;
   },
 ): Promise<void> {
-  await ctx.db
+  // 保存できたのに応答だけ届かなかった場合、やり直しの2回目は何もしない。
+  await writeWithRetry(() => ctx.db
     .insertInto("detecter_timeout_records")
     .values({
       event_id: record.eventId,
@@ -67,7 +84,8 @@ export async function insertTimeoutRecord(
       dm_message_id: null,
       appeal_context_id: null,
     })
-    .execute();
+    .onConflict((conflict) => conflict.column("event_id").doNothing())
+    .execute());
 }
 
 export async function getTimeoutRecord(
@@ -132,10 +150,10 @@ export async function updateTimeoutRecord(
   eventId: string,
   patch: TimeoutRecordPatch,
 ): Promise<TimeoutRecord | undefined> {
-  return ctx.db
+  return writeWithRetry(() => ctx.db
     .updateTable("detecter_timeout_records")
     .set(patch)
     .where("event_id", "=", eventId)
     .returningAll()
-    .executeTakeFirst();
+    .executeTakeFirst());
 }

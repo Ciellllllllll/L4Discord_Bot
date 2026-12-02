@@ -30,7 +30,7 @@ import {
   type PunishmentType,
 } from "./detecterCards.js";
 import { insertTimeoutRecord, updateTimeoutRecord, type TimeoutRecordPatch } from "./detecterTimeoutRecordRepo.js";
-import { DetecterTimeoutSync } from "./detecterTimeoutSync.js";
+import { DetecterTimeoutSync, type ObservedTimeout } from "./detecterTimeoutSync.js";
 
 // DetecterService が使う依存。
 export type DetecterServiceDeps = Pick<CoreDeps, "config" | "log" | "client" | "db">;
@@ -436,25 +436,24 @@ export class DetecterService {
     if (after.guild.id !== this.ctx.config.GUILD_ID) return;
 
     // 順番待ちの間に before / after の中身が変わりうるため、通知された時点の値を渡す。
-    const beforeUntil = timeoutUntil(before);
-    const afterUntil = timeoutUntil(after);
-    await this.timeoutSync.runForTarget(after.id, () => this.processMemberUpdate(after, beforeUntil, afterUntil));
+    const observed: ObservedTimeout = {
+      beforeEnd: timeoutUntil(before),
+      afterEnd: timeoutUntil(after),
+      observedAt: new Date(),
+    };
+    await this.timeoutSync.runForTarget(after.id, () => this.processMemberUpdate(after, observed));
   }
 
   private async processMemberUpdate(
     after: GuildMember | PartialGuildMember,
-    beforeUntil: Date | null,
-    afterUntil: Date | null,
+    observed: ObservedTimeout,
   ): Promise<void> {
     try {
       // 継続中の記録があれば、その投稿を書き換える。延長・短縮で新しい記録は作らない。
-      if (await this.timeoutSync.handleMemberUpdate(after.guild, after.id, afterUntil)) return;
+      if (await this.timeoutSync.handleMemberUpdate(after.guild, after.id, observed)) return;
 
-      // ゲートウェイの before/after を fetch で置き換えない。短縮・延長・初回適用を区別し、after に終了が載らないレースは監査で補う。
-      const now = new Date();
-      const afterHasActiveTimeout = Boolean(afterUntil && afterUntil > now);
-      const communicationTimeoutEndChanged = !beforeUntil || !afterUntil || afterUntil.getTime() !== beforeUntil.getTime();
-      const v2PrimaryOk = afterHasActiveTimeout && communicationTimeoutEndChanged;
+      const timeoutEndDt = await this.timeoutSync.resolveNewTimeoutEnd(after.guild, after.id, observed);
+      if (!timeoutEndDt) return;
 
       let audit = await this.lookupAuditLog({
         guild: after.guild,
@@ -462,15 +461,6 @@ export class DetecterService {
         targetUserId: after.id,
         requireTimeoutChange: true,
       });
-
-      const auditEnd = audit?.communicationDisabledUntilFromAudit ?? null;
-      let timeoutEndDt: Date | null = v2PrimaryOk ? afterUntil : null;
-      if (!timeoutEndDt && auditEnd && auditEnd > now && (!beforeUntil || auditEnd > beforeUntil || !afterUntil)) {
-        // 延長してすぐ解除された場合、監査ログには古い終了日時が残るため、実際の状態を確かめる。
-        timeoutEndDt = await this.timeoutSync.fetchTimeoutEnd(after.guild, after.id);
-      }
-      if (!timeoutEndDt || timeoutEndDt <= now) return;
-
       if (!audit) {
         audit = await this.lookupAuditLog({
           guild: after.guild,

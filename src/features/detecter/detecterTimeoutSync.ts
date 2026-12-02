@@ -30,6 +30,9 @@ import {
 
 type TimeoutSyncDeps = Pick<CoreDeps, "config" | "log" | "client" | "db">;
 
+// メンバーの変更通知の内容。順番待ちの間に時間が過ぎるため、届いた時刻も持つ。
+export type ObservedTimeout = { beforeEnd: Date | null; afterEnd: Date | null; observedAt: Date };
+
 type TimeoutChange = Pick<TimeoutRecord, "status" | "timeout_end" | "ended_at">;
 
 // 自然に終わったときは Discord から通知が来ないため、期限の来た記録をこの間隔で確認する。
@@ -37,6 +40,9 @@ const EXPIRED_CHECK_INTERVAL_MS = 30 * 1000;
 
 // 届かなかった解除の通知と、失敗した書き換えを補うため、すべての記録をこの間隔で確認する。
 const FULL_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+// 投稿の書き換えが失敗し続けたとき、やり直しをあきらめるまでの時間。
+const REFRESH_GIVE_UP_MS = 24 * 60 * 60 * 1000;
 
 // Discord API のエラー番号: 対象がサーバーにいない。
 const UNKNOWN_MEMBER_ERROR_CODE = 10_007;
@@ -47,6 +53,11 @@ export function resolveTimeoutChange(
   actualEnd: Date | null,
   now: Date,
 ): TimeoutChange | null {
+  // 期限を過ぎた後のタイムアウトは、別の人による新しい処罰かもしれないため、延長として扱わない。
+  if (record.timeout_end <= now) {
+    return { status: "expired", timeout_end: record.timeout_end, ended_at: record.timeout_end };
+  }
+
   // 継続中。終了日時が違えば、延長または短縮されている。
   if (actualEnd && actualEnd > now) {
     if (actualEnd.getTime() === record.timeout_end.getTime()) {
@@ -56,15 +67,15 @@ export function resolveTimeoutChange(
   }
 
   // 期限より前に終了日時が消えていれば、途中で解除されている。
-  if (!actualEnd && record.timeout_end > now) {
+  if (!actualEnd) {
     return { status: "released", timeout_end: record.timeout_end, ended_at: now };
   }
-  const expiredAt = actualEnd ?? record.timeout_end;
-  return { status: "expired", timeout_end: expiredAt, ended_at: expiredAt };
+  return { status: "expired", timeout_end: actualEnd, ended_at: actualEnd };
 }
 
 export class DetecterTimeoutSync {
   private readonly targetTasks = new Map<string, Promise<void>>();
+  private readonly refreshFailedSince = new Map<string, number>();
   private expiredCheckTimer: NodeJS.Timeout | null = null;
   private fullCheckTimer: NodeJS.Timeout | null = null;
 
@@ -114,8 +125,14 @@ export class DetecterTimeoutSync {
     return result;
   }
 
+  // Discord に今の終了日時を確認する。手元の控えを書き換えると、後から届く変更通知が
+  // 「変化なし」とみなされて消えるため、cache: false で控えを変えない。
   async fetchTimeoutEnd(guild: Guild, targetId: string): Promise<Date | null> {
-    const member: GuildMember = await guild.members.fetch({ user: targetId, force: true });
+    const member: GuildMember = await guild.members.fetch({
+      user: targetId,
+      force: true,
+      cache: false,
+    });
     return member.communicationDisabledUntil;
   }
 
@@ -123,7 +140,7 @@ export class DetecterTimeoutSync {
   async handleMemberUpdate(
     guild: Guild,
     targetId: string,
-    observedEnd: Date | null,
+    observed: ObservedTimeout,
   ): Promise<boolean> {
     let record: TimeoutRecord | undefined;
     try {
@@ -137,20 +154,51 @@ export class DetecterTimeoutSync {
     }
 
     // 前のタイムアウトの期限が過ぎた後に、新しいタイムアウトが付いた。
-    const now = new Date();
-    if (observedEnd && observedEnd > now && record.timeout_end <= now) {
+    const { beforeEnd, afterEnd, observedAt } = observed;
+    const isActiveAfter = afterEnd !== null && afterEnd > observedAt;
+    if (record.timeout_end <= observedAt) {
       await this.applyChange(record, {
         status: "expired",
         timeout_end: record.timeout_end,
         ended_at: record.timeout_end,
       });
-      return false;
+      return !isActiveAfter;
     }
 
-    if (observedEnd?.getTime() !== record.timeout_end.getTime()) {
-      await this.syncRecord(guild, record);
+    // 解除の通知。すぐ付け直された場合に延長と間違えないよう、今の状態は確認せずに反映する。
+    if (beforeEnd && beforeEnd > observedAt && !afterEnd) {
+      await this.applyChange(record, {
+        status: "released",
+        timeout_end: record.timeout_end,
+        ended_at: observedAt,
+      });
+      return true;
+    }
+
+    if (afterEnd?.getTime() !== record.timeout_end.getTime()) {
+      await this.syncRecord(guild, record, observedAt);
     }
     return true;
+  }
+
+  // 処罰の記録: 新しく記録するタイムアウトの終了日時を返す。記録が不要なら null を返す。
+  async resolveNewTimeoutEnd(
+    guild: Guild,
+    targetId: string,
+    { beforeEnd, afterEnd, observedAt }: ObservedTimeout,
+  ): Promise<Date | null> {
+    // 通知だけで新しいタイムアウトと分かる。すぐ解除されても、処罰があったことは記録する。
+    const isActiveBefore = beforeEnd !== null && beforeEnd > observedAt;
+    const isActiveAfter = afterEnd !== null && afterEnd > observedAt;
+    if (isActiveAfter && !isActiveBefore) return afterEnd;
+
+    // 延長の直後に解除された場合や、通知に終了日時が載らない場合があるため、今の状態を確かめる。
+    const actualEnd = await this.fetchTimeoutEnd(guild, targetId).catch((err) => {
+      this.ctx.log.warn({ err, targetId }, "detecter: timeout state fetch failed");
+      return isActiveAfter ? afterEnd : null;
+    });
+    const isActiveNow = actualEnd !== null && actualEnd.getTime() > Date.now();
+    return isActiveNow && actualEnd.getTime() !== beforeEnd?.getTime() ? actualEnd : null;
   }
 
   // 保存済みの記録をもとに、ログと DM を書き換える。
@@ -160,6 +208,7 @@ export class DetecterTimeoutSync {
     if (!isLogDone || !isDmDone) {
       return;
     }
+    this.refreshFailedSince.delete(record.event_id);
 
     // 印を消せなくても、次の確認で同じ内容に書き換えるだけで済む。
     await updateTimeoutRecord(this.ctx, record.event_id, { needs_refresh: false }).catch((err) => {
@@ -167,15 +216,22 @@ export class DetecterTimeoutSync {
     });
   }
 
-  // 投稿を書き換え、やり直しが不要なら true を返す。投稿の削除や、本人に送れない場合はやり直さない。
+  // 投稿を書き換え、やり直しが不要なら true を返す。
+  // 投稿の削除、本人に送れない場合、失敗が1日続いた場合は、やり直さない。
   private async tryRefresh(record: TimeoutRecord, refresh: () => Promise<void>): Promise<boolean> {
     try {
       await refresh();
       return true;
     } catch (err) {
-      this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: timeout message update failed");
+      // 5分ごとに同じ警告が増えないよう、最初の失敗だけを記録する。
+      const failedSince = this.refreshFailedSince.get(record.event_id);
+      if (failedSince === undefined) {
+        this.refreshFailedSince.set(record.event_id, Date.now());
+        this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: timeout message update failed");
+      }
       const code = getDiscordErrorCode(err);
-      return isDiscordMissingResourceError(err)
+      return (failedSince !== undefined && Date.now() - failedSince >= REFRESH_GIVE_UP_MS)
+        || isDiscordMissingResourceError(err)
         || code === DISCORD_API_CANNOT_SEND_TO_USER
         || code === DISCORD_API_UNKNOWN_USER;
     }
@@ -214,7 +270,11 @@ export class DetecterTimeoutSync {
     }
   }
 
-  private async syncRecord(guild: Guild, record: TimeoutRecord): Promise<boolean> {
+  private async syncRecord(
+    guild: Guild,
+    record: TimeoutRecord,
+    now = new Date(),
+  ): Promise<boolean> {
     let actualEnd: Date | null;
     try {
       actualEnd = await this.fetchTimeoutEnd(guild, record.target_id);
@@ -226,7 +286,7 @@ export class DetecterTimeoutSync {
       actualEnd = record.timeout_end;
     }
 
-    const change = resolveTimeoutChange(record, actualEnd, new Date());
+    const change = resolveTimeoutChange(record, actualEnd, now);
     if (!change) {
       return false;
     }
