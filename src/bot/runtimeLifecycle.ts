@@ -1,6 +1,14 @@
+import { startPendingAppealCleanup, stopPendingAppealCleanup } from "../features/appeals/appealPending.js";
+import { stopBokeruTimers } from "../features/bokeru/bokeru.js";
 import { shutdownDetecterService } from "../features/detecter/detecterService.js";
 import { shutdownExecutionFlowRuntime } from "../features/execution/executionFlow.js";
 import { shutdownTimeoutExtendFlowRuntime } from "../features/execution/timeoutExtendFlow.js";
+import { stopAutoModerationTimers } from "../features/moderation/autoModerationMessage.js";
+import {
+  startPendingModmailTicketCleanup,
+  stopPendingModmailTicketCleanup,
+} from "../features/modmail/modmailSessions.js";
+import { stopWerewolfTimers } from "../features/werewolf/werewolfProgression.js";
 import type { GameDealWatcherController } from "../features/gameDeals/gameDealWatcher.js";
 import type { YouTubeVideoCacheMaintenanceController } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import type { RuntimeUptimeController } from "./runtimeUptime.js";
@@ -67,6 +75,21 @@ export function createRuntimeShutdown(options: RuntimeResources & RuntimeCoreRes
   return async () => {
     await stopRuntimeResources(options);
   };
+}
+
+/** 異議申し立てと Modmail の、期限切れデータの定期削除を始める。 */
+export function startFeatureCleanupTimers(): void {
+  startPendingAppealCleanup();
+  startPendingModmailTicketCleanup();
+}
+
+/** Discord client を閉じる前に、各機能が保持するタイマーを止める。 */
+export function stopFeatureTimers(): void {
+  stopPendingAppealCleanup();
+  stopPendingModmailTicketCleanup();
+  stopWerewolfTimers();
+  stopBokeruTimers();
+  stopAutoModerationTimers();
 }
 
 /** Discord client を閉じる前に、処罰系フローが保持する期限タイマーと対象ロックを解放する。 */

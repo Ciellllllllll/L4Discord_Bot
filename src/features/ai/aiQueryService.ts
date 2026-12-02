@@ -168,7 +168,10 @@ export class AiQueryService {
   }
 
   private touchHistoryAdminPanel(): void {
-    void sendOrReconnectAiHistoryAdminPanel(this.ctx);
+    // 管理パネルの更新は補助処理なので、AI の回答を待たせない。失敗しても回答は成立するため、ログだけ残す。
+    void sendOrReconnectAiHistoryAdminPanel(this.ctx).catch((err) => {
+      this.ctx.log.warn({ err }, "ai history admin panel update failed");
+    });
   }
 
   private async buildQuestionMessages(

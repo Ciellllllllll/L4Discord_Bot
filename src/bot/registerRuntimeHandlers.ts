@@ -2,6 +2,8 @@ import type { BotContext } from "./context.js";
 import {
   createRuntimeResourceLifecycle,
   shutdownModerationFlowRuntimes,
+  startFeatureCleanupTimers,
+  stopFeatureTimers,
   type RuntimeHandlerHandle,
 } from "./runtimeLifecycle.js";
 import { createLinkPreviewRuntime } from "./linkPreviewRuntime.js";
@@ -30,12 +32,14 @@ export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeH
   // 生成の順番と、メッセージ処理の順番・条件は utilitiesMessage にあったときと同じ。
   const utilitiesBundle = createLinkPreviewRuntime(ctx);
   const lifecycle = createRuntimeResourceLifecycle({ vcTemp: ctx.vcTemp, client, shutdownModerationFlows: async () => {
+    stopFeatureTimers();
     await utilitiesBundle.expansions.stop();
     await shutdownModerationFlowRuntimes();
   } });
 
   registerClientReadyHandler(ctx, lifecycle, utilitiesBundle);
   await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
+  startFeatureCleanupTimers();
 
   log.debug(
     {

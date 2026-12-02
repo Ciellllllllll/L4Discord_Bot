@@ -44,6 +44,15 @@ const BOKERU_NOTIFY_ROLE_ID = "1556559586956156990";
 const ANSWER_INPUT_ID = "answer";
 const ANSWER_MAX_LENGTH = 200;
 const NO_MENTIONS = { parse: [] as [] };
+const roundTimers = new Set<NodeJS.Timeout>();
+
+// Bokeru: 終了時に締め切りタイマーを止める。残ったお題は、次回起動後の定期処理が締め切る。
+export function stopBokeruTimers(): void {
+  for (const timer of roundTimers) {
+    clearTimeout(timer);
+  }
+  roundTimers.clear();
+}
 
 function ephemeral(content: string) {
   return { content, flags: MessageFlags.Ephemeral } as const;
@@ -164,9 +173,12 @@ async function handleStart(interaction: ChatInputCommandInteraction, ctx: Bokeru
     allowedMentions: { roles: [BOKERU_NOTIFY_ROLE_ID] },
   }).catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to notify role"));
   // ponytail: プロセス内タイマー。再起動で失われた分は finalizeDueBokeruRounds が30秒以内に拾う
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    roundTimers.delete(timer);
     void finalizeBokeruRound(ctx, roundId).catch((err) => ctx.log.error({ err, roundId }, "bokeru: finalize failed"));
-  }, BOKERU_ROUND_MS).unref();
+  }, BOKERU_ROUND_MS);
+  timer.unref();
+  roundTimers.add(timer);
 }
 
 async function handleRanking(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "mainPgPool">): Promise<void> {

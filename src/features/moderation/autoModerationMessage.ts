@@ -4,6 +4,15 @@ import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
 
 const userMessageTimes = new Map<string, number[]>();
+const noticeTimers = new Set<NodeJS.Timeout>();
+
+// 自動モデレーション: 終了時に、違反通知の自動削除タイマーを止める。
+export function stopAutoModerationTimers(): void {
+  for (const timer of noticeTimers) {
+    clearTimeout(timer);
+  }
+  noticeTimers.clear();
+}
 
 function parseMessageTokens(content: string): { links: string[]; hasInvite: boolean } {
   const text = String(content || "");
@@ -44,7 +53,11 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
       : null;
 
   if (notice) {
-    setTimeout(() => void notice.delete().catch(() => undefined), 8000);
+    const timer = setTimeout(() => {
+      noticeTimers.delete(timer);
+      void notice.delete().catch(() => undefined);
+    }, 8000);
+    noticeTimers.add(timer);
   }
 
   const logId = settings.modlogChannelId.trim();
