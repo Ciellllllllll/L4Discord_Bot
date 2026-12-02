@@ -7,8 +7,8 @@ import { applyVerdicts, buildVerifiedReview, formatFiles, numberLines, selectRel
 
 const {
   DEEPSEEK_API_KEY,
-  DEEPSEEK_MODEL = "deepseek-v4-pro",
-  DEEPSEEK_REASONING_EFFORT = "max",
+  DEEPSEEK_MODEL = "deepseek-flash",
+  DEEPSEEK_REASONING_EFFORT = "high",
 
   GITHUB_TOKEN,
   GITHUB_REPOSITORY,
@@ -32,7 +32,7 @@ const {
   MAX_CONTEXT_CHARS = "200000",
   MAX_REVIEW_COMMENTS = "80",
   // 思考モードでは推論トークンもこの上限に含まれる。小さいと推論だけで使い切り本文が空になるため、
-  // reasoning_effort=max 時の公式既定値（128K）に合わせる
+  // high の公式既定値（64K）より余裕を持たせる
   MAX_DEEPSEEK_TOKENS = "131072",
   // ワークフローのステップ上限（60分）に達すると外部から強制終了され失敗通知が送れないため、
   // それより前にスクリプト自身で打ち切って通知できるようにする

@@ -67,13 +67,13 @@ export function applyVerdicts(comments, verdicts, sourceText) {
   const result = { confirmed: [], rejected: [], unverified: [] };
 
   comments.forEach((comment, index) => {
-    const answers = Array.isArray(verdicts) ? verdicts.filter((verdict) => verdict?.index === index) : [];
+    const answers = Array.isArray(verdicts) ? verdicts.filter((verdict) => String(verdict?.index) === String(index)) : [];
     const answer = answers.length === 1 ? answers[0] : undefined;
     if (!answer || !["confirmed", "refuted", "uncertain"].includes(answer.verdict)) {
       result.unverified.push(comment);
       return;
     }
-    const quotes = Array.isArray(answer.evidence) ? answer.evidence.map(normalizeCode) : [];
+    const quotes = Array.isArray(answer.evidence) ? answer.evidence.map((quote) => normalizeCode(String(quote ?? "").replace(/^\s*\d+: /gm, ""))) : [];
     const grounded = quotes.some((quote) => quote.length >= 5) && quotes.every((quote) => quote && source.includes(quote));
     if (answer.verdict === "confirmed" && grounded) {
       result.confirmed.push(comment);

@@ -42,6 +42,11 @@ test("treats malformed or contradictory answers as unverified", () => {
   }
 });
 
+test("accepts string indexes and quotes copied with line numbers", () => {
+  const result = applyVerdicts([{ title: "x" }], [{ index: "0", verdict: "confirmed", evidence: ["1: export function b() {}"] }], contents.get("src/b.ts"));
+  assert.equal(result.confirmed.length, 1);
+});
+
 test("drops the original summary and risk when a finding is removed", () => {
   const review = { summary: "重大な問題があります", risk_level: "high" };
   const result = buildVerifiedReview(review, { confirmed: [], rejected: [{}], unverified: [] });
