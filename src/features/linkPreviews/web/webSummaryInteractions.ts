@@ -8,7 +8,7 @@ import {
 import type { CoreDeps } from "../../../core/deps.js";
 import type { AiProviderRouter } from "../../../features/ai/aiProviderRouter.js";
 import { PREVIEW_SUMMARY_ID } from "../shared/previewRenderer.js";
-import { getPreviewSummary, savePreviewSummary } from "../shared/previewSummary.repository.js";
+import { getPreviewSummary, savePreviewSummary } from "../shared/previewSummaryRepository.js";
 import {
   PreviewSummaryError,
   summarizePreviewContent,

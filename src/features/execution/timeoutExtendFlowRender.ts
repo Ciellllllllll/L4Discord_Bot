@@ -10,7 +10,7 @@ import {
   TE_POLL2_LABEL,
 } from "./timeoutExtendConstants.js";
 import { tallyChoices } from "./twoStagePollTally.js";
-import type { TimeoutExtendFlowState } from "./timeoutExtendFlow.types.js";
+import type { TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 import { editPollMessagesStopped } from "./pollFlowHelpers.js";
 import type { TimeoutExtendFlowDeps } from "./timeoutExtendFlowCore.js";
 

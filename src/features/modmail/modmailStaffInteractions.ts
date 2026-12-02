@@ -12,7 +12,8 @@ import {
   type ModalSubmitInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { getAppealById, relayUserPayloadToAppealHoldThread } from "../appeals/appealService.js";
+import { getAppealById } from "../appeals/appealRepo.js";
+import { relayUserPayloadToAppealHoldThread } from "../appeals/appealService.js";
 import { pseudoMessageFromUploads, serializeUploadedCollection } from "../../core/discordAttachments.js";
 import { appendReplyAttachmentsMeta, REPLY_STATUS, replyById } from "./modmailRepliesDb.js";
 import {

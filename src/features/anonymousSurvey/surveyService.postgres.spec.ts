@@ -5,7 +5,7 @@ import { createPostgresMainKysely } from "../../core/db/kysely.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 import { migratePostgresAnonymousSurveyFeedback } from "./surveySchema.js";
 import { recordAnonymousSurveyAnswer, recordAnonymousSurveySkip } from "./surveyService.js";
-import { getAnonymousSurveyView } from "./surveyView.js";
+import { getAnonymousSurveyView } from "./surveyViewRepo.js";
 
 const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "surveyService.postgres.spec.ts");
 if (connectionString) {

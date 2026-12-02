@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
-import type { PreviewTranslationStateV1 } from "./previewState.repository.js";
+import type { PreviewTranslationStateV1 } from "./previewStateRepository.js";
 import {
   handlePreviewInteraction,
   previewToggleMode,

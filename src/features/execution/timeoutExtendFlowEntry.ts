@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember, type TextChannel } from "discord.js";
-import { nowIso } from "../../core/db/nowIso.js";
 import { TE_APPROVAL_PREFIX, TE_VOTE_PREFIX, TIMEOUT_EXTEND_FLOW_KIND } from "./timeoutExtendConstants.js";
-import type { TimeoutExtendFlowState } from "./timeoutExtendFlow.types.js";
+import type { TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 import {
   retainTimeoutExtendTarget,
   releaseTimeoutExtendTarget,
   type TimeoutExtendFlowDeps,
 } from "./timeoutExtendFlowCore.js";
 import { timeoutExtendOrchestrator } from "./timeoutExtendFlow.js";
+import { deletePollFlowQuietly, insertOpenPollFlow, replyPollFlowStartFailure } from "./pollFlowHelpers.js";
 
 // タイムアウト延長フローの入口。
 
@@ -97,26 +97,21 @@ export async function startTimeoutExtendFlow(
   };
 
   try {
-    await ctx.db
-      .insertInto("polls")
-      .values({
-        id: flowId,
-        guild_id: guild.id,
-        channel_id: voteChannel.id,
-        message_id: null,
-        kind: TIMEOUT_EXTEND_FLOW_KIND,
-        status: "open",
-        state: JSON.stringify(baseState) as unknown as Record<string, unknown>,
-        ends_at: null,
-        created_at: nowIso() as unknown as Date,
-        updated_at: nowIso() as unknown as Date,
-        state_revision: 0,
-      })
-      .execute();
+    await insertOpenPollFlow(ctx, {
+      flowId,
+      guildId: guild.id,
+      channelId: voteChannel.id,
+      kind: TIMEOUT_EXTEND_FLOW_KIND,
+      state: baseState,
+    });
   } catch (err) {
     releaseTimeoutExtendTarget(flowId);
-    ctx.log.error({ err, flowId, guildId: guild.id, phase: baseState.phase }, "timeoutExtend: create flow failed");
-    await interaction.editReply({ content: "フローの開始に失敗しました。" });
+    await replyPollFlowStartFailure(
+      interaction,
+      ctx,
+      { err, flowId, phase: baseState.phase, guildId: guild.id },
+      "timeoutExtend: create flow failed",
+    );
     return;
   }
 
@@ -129,9 +124,13 @@ export async function startTimeoutExtendFlow(
     }
   } catch (err) {
     releaseTimeoutExtendTarget(flowId);
-    await ctx.db.deleteFrom("polls").where("id", "=", flowId).execute().catch(() => undefined);
-    ctx.log.error({ err, flowId, phase: baseState.phase, guildId: guild.id }, "timeoutExtend: begin failed");
-    await interaction.editReply({ content: "フローの開始に失敗しました。" });
+    await deletePollFlowQuietly(ctx, flowId);
+    await replyPollFlowStartFailure(
+      interaction,
+      ctx,
+      { err, flowId, phase: baseState.phase, guildId: guild.id },
+      "timeoutExtend: begin failed",
+    );
     return;
   }
 

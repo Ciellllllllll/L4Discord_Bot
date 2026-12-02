@@ -1,3 +1,4 @@
+import type { Pool, PoolClient } from "pg";
 import type {
   GameDealNotifyChannel,
   GameDealPlatform,
@@ -100,4 +101,30 @@ export function toSteamFreeEvent(row: SteamFreeEventRow): SteamFreeEvent {
 export function clampLimit(limit: number): number {
   if (!Number.isFinite(limit)) return 1;
   return Math.max(1, Math.min(100, Math.trunc(limit)));
+}
+
+// ゲームセール通知: 同じ対象を同時に登録しないよう、ロックを取ってから1つのトランザクションで実行する。
+export async function withConflictKeyLock<T>(
+  pool: Pool,
+  namespace: number,
+  key: string,
+  run: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1, hashtext($2))", [namespace, key]);
+    const result = await run(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Ignore rollback failures and rethrow the original error.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }

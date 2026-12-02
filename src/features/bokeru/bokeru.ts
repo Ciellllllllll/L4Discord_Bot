@@ -13,7 +13,7 @@ import {
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { parseCustomId } from "../../core/parseCustomId.js";
-import { BOKETE_THREAD_ID } from "../bokete/bokete.slash.js";
+import { BOKETE_THREAD_ID } from "../bokete/boketeSlash.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import { judgeBokeruAnswer } from "./bokeruJudge.js";
 import { loadBokeruOdaiList, pickBokeruOdai, type BokeruOdai } from "./bokeruOdai.js";

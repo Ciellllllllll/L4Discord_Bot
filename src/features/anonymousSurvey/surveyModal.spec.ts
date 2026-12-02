@@ -9,8 +9,8 @@ import {
   buildAnonymousSurveyContinueMessage,
   buildAnonymousSurveyModal,
 } from "./surveyUi.js";
+import { ANONYMOUS_SURVEY_VIEW_PAGE_SIZE } from "./surveyViewRepo.js";
 import {
-  ANONYMOUS_SURVEY_VIEW_PAGE_SIZE,
   ANONYMOUS_SURVEY_VIEW_TEXT_PREVIEW_LENGTH,
   buildAnonymousSurveyViewMessage,
   formatAnonymousSurveyResponse,

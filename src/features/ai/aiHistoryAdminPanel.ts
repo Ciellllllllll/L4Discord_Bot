@@ -10,10 +10,11 @@ import {
   type MessageEditOptions,
   type StringSelectMenuInteraction,
 } from "discord.js";
-import { sql } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
+import { isOwner } from "../../core/permission.js";
 import { getPermanentUiVersion } from "../../core/releaseVersions.js";
+import { AiHistoryStore } from "./aiHistoryStore.js";
 import { PANEL_KIND_AI_QUERY_HISTORY } from "../panels/constants.js";
 import { buildContainerPanelPayload, messageComponentsHaveCustomId } from "../panels/componentPanelPayload.js";
 import { ensurePanelMessageRow, savePanelMessageRow } from "../panels/panelMessageStore.js";
@@ -87,71 +88,6 @@ function getConversationSegments(
   return segments;
 }
 
-async function listDistinctHistoryUserIds(ctx: Pick<CoreDeps, "aiHistoryDb">, guildId: string): Promise<string[]> {
-  const rows = await ctx.aiHistoryDb
-    .selectFrom("ai_history")
-    .select(["user_id", sql<string>`max(created_at)`.as("last_at")])
-    .where("guild_id", "=", guildId)
-    .groupBy("user_id")
-    .orderBy(sql`max(created_at)`, "desc")
-    .execute();
-  return rows.map((r) => r.user_id);
-}
-
-async function loadUserHistoryRows(
-  ctx: Pick<CoreDeps, "aiHistoryDb">,
-  guildId: string,
-  userId: string,
-): Promise<{ id: string; role: string; content: string }[]> {
-  return ctx.aiHistoryDb
-    .selectFrom("ai_history")
-    .select(["id", "role", "content"])
-    .where("guild_id", "=", guildId)
-    .where("user_id", "=", userId)
-    .orderBy("created_at", "asc")
-    .execute();
-}
-
-export async function deleteAiHistoryRanges(
-  ctx: Pick<CoreDeps, "aiHistoryDb">,
-  guildId: string,
-  userId: string,
-  ranges: { start: number; end: number }[],
-): Promise<number> {
-  const rows = await loadUserHistoryRows(ctx, guildId, userId);
-  if (!rows.length || !ranges.length) {
-    return 0;
-  }
-  const deleteIndexes = new Set<number>();
-  for (const range of ranges) {
-    for (let i = range.start; i <= range.end; i += 1) {
-      deleteIndexes.add(i);
-    }
-  }
-  const ids = [...deleteIndexes]
-    .filter((i) => i >= 0 && i < rows.length)
-    .map((i) => rows[i]!.id);
-  if (!ids.length) {
-    return 0;
-  }
-  const uniqueIds = [...new Set(ids)];
-  await ctx.aiHistoryDb.deleteFrom("ai_history").where("id", "in", uniqueIds).execute();
-  return uniqueIds.length;
-}
-
-export async function clearAllAiHistoryInGuild(ctx: Pick<CoreDeps, "aiHistoryDb">, guildId: string): Promise<number> {
-  const r = await ctx.aiHistoryDb.deleteFrom("ai_history").where("guild_id", "=", guildId).executeTakeFirst();
-  return Number(r.numDeletedRows ?? 0);
-}
-
-export async function clearUserAiHistory(ctx: Pick<CoreDeps, "aiHistoryDb">, guildId: string, userId: string): Promise<void> {
-  await ctx.aiHistoryDb
-    .deleteFrom("ai_history")
-    .where("guild_id", "=", guildId)
-    .where("user_id", "=", userId)
-    .execute();
-}
-
 function buildHistoryUserOptions(ctx: Pick<CoreDeps, "client">, userIds: string[]) {
   const ids = userIds.slice(0, 25);
   return ids.map((id) => {
@@ -168,7 +104,7 @@ function buildHistoryUserOptions(ctx: Pick<CoreDeps, "client">, userIds: string[
 }
 
 export async function buildAiHistoryAdminPanelPayload(ctx: Pick<CoreDeps, "aiHistoryDb" | "client">, guildId: string) {
-  const userIds = await listDistinctHistoryUserIds(ctx, guildId);
+  const userIds = await new AiHistoryStore(ctx.aiHistoryDb).listUserIds(guildId);
   const userOptions = buildHistoryUserOptions(ctx, userIds);
   const userRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
     new StringSelectMenuBuilder()
@@ -317,11 +253,6 @@ export async function sendOrReconnectAiHistoryAdminPanel(ctx: AiHistoryAdminDeps
   return reconcileAiHistoryAdminPanel(ctx, guild, channelId);
 }
 
-function isOwner(ctx: Pick<CoreDeps, "config">, userId: string): boolean {
-  const oid = ctx.config.OWNER_ID.trim();
-  return /^\d+$/.test(oid) && userId === oid;
-}
-
 async function buildConversationOptionsForUser(
   ctx: Pick<CoreDeps, "aiHistoryDb">,
   guildId: string,
@@ -330,7 +261,7 @@ async function buildConversationOptionsForUser(
   options: { label: string; value: string; description: string }[];
   historyCount: number;
 }> {
-  const rows = await loadUserHistoryRows(ctx, guildId, userId);
+  const rows = await new AiHistoryStore(ctx.aiHistoryDb).loadUserRows(guildId, userId);
   const history = rows.map((r) => ({ role: r.role, content: r.content }));
   const segments = getConversationSegments(history);
   const withIndex = segments.map((seg, idx) => ({ ...seg, idx })).reverse().slice(0, 24);
@@ -363,11 +294,11 @@ export async function handleAiHistoryAdminButton(
       await interaction.reply({ content: "このサーバーでは利用できません。", flags: MessageFlags.Ephemeral });
       return true;
     }
-    if (!isOwner(ctx, interaction.user.id)) {
+    if (!isOwner(interaction.user.id, ctx.config)) {
       await interaction.reply({ content: "OWNER 専用です。", flags: MessageFlags.Ephemeral });
       return true;
     }
-    const count = await clearAllAiHistoryInGuild(ctx, interaction.guildId);
+    const count = await new AiHistoryStore(ctx.aiHistoryDb).clearGuild(interaction.guildId);
     await refreshHistoryAdminPanelMessage(interaction.message, ctx);
     await interaction.reply({ content: `全履歴を削除しました。（${count} 行）`, flags: MessageFlags.Ephemeral });
     return true;
@@ -378,7 +309,7 @@ export async function handleAiHistoryAdminButton(
       await interaction.reply({ content: "このサーバーでは利用できません。", flags: MessageFlags.Ephemeral });
       return true;
     }
-    await clearUserAiHistory(ctx, interaction.guildId, interaction.user.id);
+    await new AiHistoryStore(ctx.aiHistoryDb).clear(interaction.guildId, interaction.user.id);
     await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
     await interaction.reply({ content: "あなたの履歴を削除しました。", flags: MessageFlags.Ephemeral });
     return true;
@@ -396,7 +327,7 @@ export async function handleAiHistoryAdminStringSelect(
   }
 
   if (interaction.customId === HISTORY_ADMIN_USER_SELECT_ID) {
-    if (!isOwner(ctx, interaction.user.id)) {
+    if (!isOwner(interaction.user.id, ctx.config)) {
       await interaction.reply({ content: "OWNER 専用です。", flags: MessageFlags.Ephemeral });
       return true;
     }
@@ -433,7 +364,7 @@ export async function handleAiHistoryAdminStringSelect(
   }
 
   if (interaction.customId.startsWith(HISTORY_ADMIN_CONVERSATION_SELECT_PREFIX)) {
-    if (!isOwner(ctx, interaction.user.id)) {
+    if (!isOwner(interaction.user.id, ctx.config)) {
       await interaction.reply({ content: "OWNER 専用です。", flags: MessageFlags.Ephemeral });
       return true;
     }
@@ -445,13 +376,13 @@ export async function handleAiHistoryAdminStringSelect(
     }
 
     if (interaction.values.includes("all")) {
-      await clearUserAiHistory(ctx, interaction.guildId, userId);
+      await new AiHistoryStore(ctx.aiHistoryDb).clear(interaction.guildId, userId);
       await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
       await interaction.reply({ content: `<@${userId}> の全履歴を削除しました。`, flags: MessageFlags.Ephemeral });
       return true;
     }
 
-    const rows = await loadUserHistoryRows(ctx, interaction.guildId, userId);
+    const rows = await new AiHistoryStore(ctx.aiHistoryDb).loadUserRows(interaction.guildId, userId);
     if (!rows.length) {
       await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
       await interaction.reply({ content: "履歴が見つかりませんでした。", flags: MessageFlags.Ephemeral });
@@ -464,7 +395,7 @@ export async function handleAiHistoryAdminStringSelect(
       return true;
     }
 
-    const removed = await deleteAiHistoryRanges(ctx, interaction.guildId, userId, ranges);
+    const removed = await new AiHistoryStore(ctx.aiHistoryDb).deleteRanges(interaction.guildId, userId, ranges);
     if (removed <= 0) {
       await interaction.reply({ content: "削除対象が見つかりませんでした。", flags: MessageFlags.Ephemeral });
       return true;

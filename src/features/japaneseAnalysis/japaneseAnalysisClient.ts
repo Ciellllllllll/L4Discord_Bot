@@ -5,7 +5,7 @@ import type {
   JapaneseMorphToken,
   JapaneseWorkerHealth,
   WorkerResult,
-} from "./japaneseAnalysis.types.js";
+} from "./japaneseAnalysisTypes.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object";

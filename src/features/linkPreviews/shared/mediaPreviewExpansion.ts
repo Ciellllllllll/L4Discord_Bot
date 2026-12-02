@@ -15,7 +15,7 @@ import {
   buildOriginalUrlReply, chunkUrlsForMessages, isRetryablePreview, mediaPreviewBuildQueue,
 } from "./previewMediaDownload.js";
 import type { PreviewPipelineState } from "./previewPipeline.js";
-import { savePreviewTranslationState } from "./previewState.repository.js";
+import { savePreviewTranslationState } from "./previewStateRepository.js";
 import { translatePreviewDocument, type PreviewDocumentTranslations } from "./previewTranslationGate.js";
 
 type LoggerLike = {

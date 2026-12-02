@@ -1,4 +1,4 @@
-import { type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import {
@@ -39,4 +39,18 @@ export async function promptAnonymousSurvey(
   );
   await interaction.showModal(buildAnonymousSurveyModal(sessionId));
   return true;
+}
+
+// 匿名アンケート: 開発用に、権限と間隔の制限を無視してアンケートを表示するコマンド。
+export async function handleDebugSurveyCommand(
+  interaction: ChatInputCommandInteraction,
+  ctx: SurveyGateDeps,
+  member: GuildMember | null,
+): Promise<void> {
+  if (ctx.config.BOT_PROFILE !== "debug") {
+    await interaction.reply({ content: "このコマンドはdebug profileでのみ利用できます。", flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (await promptAnonymousSurvey(interaction, ctx, member, { ignoreAdmin: true, ignoreCooldown: true })) return;
+  await interaction.reply({ content: "Anonymous Surveyを表示できませんでした。", flags: MessageFlags.Ephemeral });
 }

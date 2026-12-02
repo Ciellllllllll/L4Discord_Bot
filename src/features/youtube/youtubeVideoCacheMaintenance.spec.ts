@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { ComponentType } from "discord.js";
 import { createYouTubeVideoCacheMaintenanceService } from "./youtubeVideoCacheMaintenance.js";
-import type { YouTubeVideoCacheReference } from "./youtubeVideoCache.repository.js";
+import type { YouTubeVideoCacheReference } from "./youtubeVideoCacheRepository.js";
 
 const ref = (messageId: string, mediaMode: "vps" | "google" | "none" = "vps"): YouTubeVideoCacheReference => ({
   messageId,

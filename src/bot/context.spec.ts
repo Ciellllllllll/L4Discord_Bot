@@ -6,6 +6,8 @@ import { APPEAL_REVIEW_PREFIX } from "../features/appeals/appealConstants.js";
 import type { CancelPendingModmailReplies } from "../features/appeals/appealHandlers.js";
 import { handleAppealReviewButton } from "../features/appeals/appealHandlers.js";
 import { cancelPendingRepliesByAppeal } from "../features/modmail/modmailStaffFlow.js";
+import { linkAppealToDetecterIncident } from "../features/detecter/detecterIncidentRepo.js";
+import { botLinkAppealToDetecterIncident } from "./appealDetecterWiring.js";
 import { botCancelPendingModmailReplies } from "./appealModmailWiring.js";
 
 // appeals は modmail を直接 import せず、BotContext に組み立て時に modmail の実装が
@@ -13,6 +15,26 @@ import { botCancelPendingModmailReplies } from "./appealModmailWiring.js";
 
 test("bot layer wires the modmail implementation of cancelPendingModmailReplies", () => {
   assert.equal(botCancelPendingModmailReplies, cancelPendingRepliesByAppeal);
+});
+
+test("bot layer links an appeal to the detecter incident it was made for", async () => {
+  const updates: unknown[] = [];
+  const db = {
+    updateTable: (table: string) => ({
+      set: (patch: unknown) => ({
+        where: (...condition: unknown[]) => ({
+          execute: async () => { updates.push({ table, patch, condition }); },
+        }),
+      }),
+    }),
+  };
+  assert.equal(botLinkAppealToDetecterIncident, linkAppealToDetecterIncident);
+  await botLinkAppealToDetecterIncident({ db } as never, "incident-1", "appeal-1");
+  assert.deepEqual(updates, [{
+    table: "detecter_incidents",
+    patch: { appeal_ticket_id: "appeal-1" },
+    condition: ["id", "=", "incident-1"],
+  }]);
 });
 
 type ReviewDeps = Parameters<typeof handleAppealReviewButton>[1];

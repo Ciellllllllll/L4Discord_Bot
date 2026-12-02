@@ -9,8 +9,8 @@ import {
   isGoogleVideoMediaUrl as isGoogleVideoUrl,
   resolveYouTubeVideoMediaWithRetry,
 } from "./youtubeVideoMedia.js";
-import { cleanupYouTubeVideoCache } from "./youtubeWatcher.videoStore.js";
-import { PostgresYouTubeVideoCacheRepository, YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError, type YouTubeVideoCacheMediaMode, type YouTubeVideoCacheReference } from "./youtubeVideoCache.repository.js";
+import { cleanupYouTubeVideoCache } from "./youtubeWatcherVideoStore.js";
+import { PostgresYouTubeVideoCacheRepository, YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError, type YouTubeVideoCacheMediaMode, type YouTubeVideoCacheReference } from "./youtubeVideoCacheRepository.js";
 import type {
   CacheReferenceRepository,
   EditableMessage,

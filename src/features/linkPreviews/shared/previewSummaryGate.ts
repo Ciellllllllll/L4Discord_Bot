@@ -3,6 +3,7 @@ import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { ChatMessage } from "../../ai/chatTypes.js";
 import { deepseekChat, type DeepSeekResult } from "../../ai/deepseek.js";
 import { parsePreviewTranslationJsonResponse } from "./previewTranslationGate.js";
+import { asRecord } from "./urlUtils.js";
 
 /** AI に渡すページ本文の上限。長い記事は冒頭から使う */
 const MAX_SUMMARY_INPUT_CHARS = 8_000;
@@ -46,12 +47,6 @@ export type PreviewSummaryDeps = {
 };
 
 export class PreviewSummaryError extends Error {}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
 
 function compactSummary(text: string): string {
   const trimmed = text.trim().replace(/\n{3,}/g, "\n\n");
@@ -113,7 +108,7 @@ export async function summarizePreviewContent(
     deps.log?.warn({ reason: "request_error", err: String(err) }, "preview summary failed");
     throw new PreviewSummaryError("summary request failed", { cause: err });
   }
-  let parsed: Record<string, unknown> | undefined;
+  let parsed: Record<string, unknown> | null = null;
   try {
     parsed = asRecord(parsePreviewTranslationJsonResponse(result.content));
   } catch (err) {

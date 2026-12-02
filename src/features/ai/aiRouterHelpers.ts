@@ -1,6 +1,7 @@
 import type { ChatMessage } from "./chatTypes.js";
 import type { AiRequestError } from "./aiRequestError.js";
 import type { AppConfig } from "../../core/config.js";
+import type { AiProviderBudgetRepository } from "./aiProviderRepository.js";
 import type { AiFallbackReason, AiTask } from "./aiRouterTypes.js";
 
 // AI ルーターのタスク共通の純関数群。
@@ -53,4 +54,33 @@ export function releaseOnFailure(error: AiRequestError): boolean {
 
 export function shouldTryMiniAfterTerra(reason: AiFallbackReason): boolean {
   return reason === "openai_model_unavailable" || reason === "openai_unauthorized";
+}
+
+// AI タスクごとの、出力トークン数の上限。
+export const TASK_MAX_OUTPUT: Record<AiTask, number> = {
+  answer: 8_192,
+  prompt_generator: 4_096,
+  prompt_optimizer: 2_048,
+  judge: 512,
+  senryu_review: 512,
+  pacchi_final_check: 512,
+  vx_translation: 512,
+  preview_translation: 4_096,
+  preview_summary: 2_048,
+  ping: 1_024,
+};
+
+// AI の予算: 失敗した依頼の予約を、実使用量で確定・解放・見積もりで消費のいずれかにする。
+export async function settleFailedReservation(
+  budget: AiProviderBudgetRepository,
+  reservationId: string,
+  error: AiRequestError,
+): Promise<void> {
+  if (error.usageTotalTokens !== undefined) {
+    await budget.settle(reservationId, error.usageTotalTokens);
+  } else if (releaseOnFailure(error)) {
+    await budget.release(reservationId);
+  } else {
+    await budget.consumeEstimate(reservationId);
+  }
 }

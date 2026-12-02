@@ -1,4 +1,5 @@
 import { AttachmentBuilder, type Attachment, type Collection } from "discord.js";
+import { trimMax } from "./text.js";
 
 export type AttachmentMeta = {
   id: string | null;
@@ -11,12 +12,6 @@ export type AttachmentMeta = {
 const MAX_FORWARD = 8;
 const MAX_BYTES = 8 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 45_000;
-
-function trimMax(text: string, n: number): string {
-  const s = text.trim();
-  if (s.length <= n) return s;
-  return `${s.slice(0, n - 1)}…`;
-}
 
 export function sanitizeFilename(filename: string, fallback = "attachment.bin"): string {
   const safe = filename.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim();

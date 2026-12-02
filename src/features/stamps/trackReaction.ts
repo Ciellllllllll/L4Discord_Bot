@@ -1,15 +1,9 @@
 import type { Message, MessageReaction, PartialMessageReaction, User } from "discord.js";
-import { sql } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
-import { nowIso } from "../../core/db/nowIso.js";
+import { incrementStampUsage, type StampUsageItem } from "./stampUsageStore.js";
 
 // TrackReaction が使う依存。
 type TrackReactionDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
-
-type StampUsageItem = {
-  id: string;
-  name: string;
-};
 
 const CUSTOM_EMOJI_RE = /<a?:([A-Za-z0-9_]{2,32}):(\d{17,20})>/g;
 const EMOJI_PART = String.raw`\p{Extended_Pictographic}(?:\p{Emoji_Modifier})?(?:\uFE0F|\uFE0E)?`;
@@ -17,10 +11,6 @@ const UNICODE_EMOJI_RE = new RegExp(
   String.raw`\p{Regional_Indicator}{2}|${EMOJI_PART}(?:\u200D${EMOJI_PART})*|\p{Emoji_Presentation}(?:\p{Emoji_Modifier})?`,
   "gu",
 );
-
-function normalizeCount(count: number): bigint {
-  return BigInt(Math.max(1, Math.trunc(count)));
-}
 
 function countUsageItems(items: StampUsageItem[]): Array<StampUsageItem & { count: number }> {
   const byId = new Map<string, StampUsageItem & { count: number }>();
@@ -36,37 +26,6 @@ function countUsageItems(items: StampUsageItem[]): Array<StampUsageItem & { coun
   }
 
   return [...byId.values()];
-}
-
-async function incrementStampUsage(
-  ctx: TrackReactionDeps,
-  guildId: string,
-  userId: string,
-  item: StampUsageItem,
-  count = 1,
-): Promise<void> {
-  const now = nowIso() as unknown as Date;
-  const amount = normalizeCount(count);
-  const name = item.name.slice(0, 128);
-
-  await ctx.db
-    .insertInto("stamp_usage")
-    .values({
-      guild_id: guildId,
-      user_id: userId,
-      emoji_id: item.id,
-      emoji_name: name,
-      count: amount,
-      updated_at: now,
-    })
-    .onConflict((oc) =>
-      oc.columns(["guild_id", "user_id", "emoji_id"]).doUpdateSet({
-        count: sql`stamp_usage.count + ${amount}`,
-        emoji_name: name,
-        updated_at: now,
-      }),
-    )
-    .execute();
 }
 
 function extractEmojiUsageFromContent(content: string): StampUsageItem[] {

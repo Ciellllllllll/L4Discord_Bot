@@ -3,7 +3,7 @@ import { URL } from "node:url";
 import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
 import { cancelBody, type FetchLike } from "../shared/previewMediaDownload.js";
-import { ensureScheme, hostWithoutWww, safeHttpsUrl, stripUrlTail } from "../shared/urlUtils.js";
+import { asRecord, ensureScheme, hostWithoutWww, safeHttpsUrl, stripUrlTail } from "../shared/urlUtils.js";
 
 export type { FetchLike };
 
@@ -237,10 +237,6 @@ export async function fetchInstagramPreview(
   } catch (err) {
     return { status: "fallback", reason: err instanceof Error ? (err.name === "TimeoutError" ? "AbortError" : err.name) : "fetch_error" };
   }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
 /** `[{ url }, ...]` の形の候補から、Instagram の CDN を指す URL を順番どおり・重複なしで取り出す。 */

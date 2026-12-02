@@ -1,6 +1,9 @@
+import type { Pool } from "pg";
 import type { CoreDeps } from "../../core/deps.js";
 import { quotePgIdent, type PgQueryable } from "../../core/db/postgres.js";
+import { GameDealRepositoryChannels } from "./gameDealRepositoryChannels.js";
 import { GameDealRepositorySteamFree } from "./gameDealRepositorySteamFree.js";
+import { GameDealRepositorySubscriptions } from "./gameDealRepositorySubscriptions.js";
 
 // ゲームセール通知のスキーマ管理とリポジトリ入口。
 
@@ -170,4 +173,122 @@ export async function dropPostgresSteamAppListTables(pool: PgQueryable, schemaNa
   await pool.query(`DROP TABLE IF EXISTS ${schema}.steam_verify_queue; DROP TABLE IF EXISTS ${schema}.steam_app_catalog;`);
 }
 
-export class PostgresGameDealRepository extends GameDealRepositorySteamFree {}
+// ゲームセール通知のリポジトリ入口。処理は3つの担当に任せ、呼び出し側にはまとめて見せる。
+export class PostgresGameDealRepository {
+  private readonly channels: GameDealRepositoryChannels;
+  private readonly subscriptions: GameDealRepositorySubscriptions;
+  private readonly steamFree: GameDealRepositorySteamFree;
+
+  constructor(readonly pool: Pool) {
+    this.channels = new GameDealRepositoryChannels(pool);
+    this.subscriptions = new GameDealRepositorySubscriptions(pool);
+    this.steamFree = new GameDealRepositorySteamFree(pool);
+  }
+
+  // 通知先チャンネルとスキャン状態
+  getNotifyChannel(guildId: string): ReturnType<GameDealRepositoryChannels["getNotifyChannel"]> {
+    return this.channels.getNotifyChannel(guildId);
+  }
+
+  listEnabledNotifyChannels(): ReturnType<GameDealRepositoryChannels["listEnabledNotifyChannels"]> {
+    return this.channels.listEnabledNotifyChannels();
+  }
+
+  enableNotifyChannel(guildId: string, channelId: string): ReturnType<GameDealRepositoryChannels["enableNotifyChannel"]> {
+    return this.channels.enableNotifyChannel(guildId, channelId);
+  }
+
+  disableNotifyChannel(guildId: string): ReturnType<GameDealRepositoryChannels["disableNotifyChannel"]> {
+    return this.channels.disableNotifyChannel(guildId);
+  }
+
+  getStatus(): ReturnType<GameDealRepositoryChannels["getStatus"]> {
+    return this.channels.getStatus();
+  }
+
+  markScanStarted(now?: string): ReturnType<GameDealRepositoryChannels["markScanStarted"]> {
+    return this.channels.markScanStarted(now);
+  }
+
+  markScanSuccess(count: number, now?: string): ReturnType<GameDealRepositoryChannels["markScanSuccess"]> {
+    return this.channels.markScanSuccess(count, now);
+  }
+
+  markScanError(error: string, now?: string): ReturnType<GameDealRepositoryChannels["markScanError"]> {
+    return this.channels.markScanError(error, now);
+  }
+
+  getSteamSearchCooldownUntil(): ReturnType<GameDealRepositoryChannels["getSteamSearchCooldownUntil"]> {
+    return this.channels.getSteamSearchCooldownUntil();
+  }
+
+  updateSteamSearchStatus(input: Parameters<GameDealRepositoryChannels["updateSteamSearchStatus"]>[0]): ReturnType<GameDealRepositoryChannels["updateSteamSearchStatus"]> {
+    return this.channels.updateSteamSearchStatus(input);
+  }
+
+  // 購読と通知履歴
+  addSubscription(input: Parameters<GameDealRepositorySubscriptions["addSubscription"]>[0]): ReturnType<GameDealRepositorySubscriptions["addSubscription"]> {
+    return this.subscriptions.addSubscription(input);
+  }
+
+  listActiveSubscriptions(): ReturnType<GameDealRepositorySubscriptions["listActiveSubscriptions"]> {
+    return this.subscriptions.listActiveSubscriptions();
+  }
+
+  listActiveSubscriptionsForUser(guildId: string, userId: string): ReturnType<GameDealRepositorySubscriptions["listActiveSubscriptionsForUser"]> {
+    return this.subscriptions.listActiveSubscriptionsForUser(guildId, userId);
+  }
+
+  updateSubscriptionSeen(hit: Parameters<GameDealRepositorySubscriptions["updateSubscriptionSeen"]>[0]): ReturnType<GameDealRepositorySubscriptions["updateSubscriptionSeen"]> {
+    return this.subscriptions.updateSubscriptionSeen(hit);
+  }
+
+  createNotification(subscriptionId: string, userId: string): ReturnType<GameDealRepositorySubscriptions["createNotification"]> {
+    return this.subscriptions.createNotification(subscriptionId, userId);
+  }
+
+  createTargetNotification(input: Parameters<GameDealRepositorySubscriptions["createTargetNotification"]>[0]): ReturnType<GameDealRepositorySubscriptions["createTargetNotification"]> {
+    return this.subscriptions.createTargetNotification(input);
+  }
+
+  setNotificationMessage(notificationId: string, messageId: string): ReturnType<GameDealRepositorySubscriptions["setNotificationMessage"]> {
+    return this.subscriptions.setNotificationMessage(notificationId, messageId);
+  }
+
+  getNotification(notificationId: string): ReturnType<GameDealRepositorySubscriptions["getNotification"]> {
+    return this.subscriptions.getNotification(notificationId);
+  }
+
+  markNotificationPressed(notificationId: string, action: string): ReturnType<GameDealRepositorySubscriptions["markNotificationPressed"]> {
+    return this.subscriptions.markNotificationPressed(notificationId, action);
+  }
+
+  deactivateSubscription(subscriptionId: string): ReturnType<GameDealRepositorySubscriptions["deactivateSubscription"]> {
+    return this.subscriptions.deactivateSubscription(subscriptionId);
+  }
+
+  deactivateSubscriptionForTargetUser(input: Parameters<GameDealRepositorySubscriptions["deactivateSubscriptionForTargetUser"]>[0]): ReturnType<GameDealRepositorySubscriptions["deactivateSubscriptionForTargetUser"]> {
+    return this.subscriptions.deactivateSubscriptionForTargetUser(input);
+  }
+
+  // 無料配布の検出と Steam イベント
+  upsertFreeSeen(input: Parameters<GameDealRepositorySteamFree["upsertFreeSeen"]>[0], markNotified: boolean): ReturnType<GameDealRepositorySteamFree["upsertFreeSeen"]> {
+    return this.steamFree.upsertFreeSeen(input, markNotified);
+  }
+
+  markFreeNotified(dedupeKey: string): ReturnType<GameDealRepositorySteamFree["markFreeNotified"]> {
+    return this.steamFree.markFreeNotified(dedupeKey);
+  }
+
+  upsertSteamFreeEvent(input: Parameters<GameDealRepositorySteamFree["upsertSteamFreeEvent"]>[0]): ReturnType<GameDealRepositorySteamFree["upsertSteamFreeEvent"]> {
+    return this.steamFree.upsertSteamFreeEvent(input);
+  }
+
+  markSteamFreeEventNotified(stateKey: string): ReturnType<GameDealRepositorySteamFree["markSteamFreeEventNotified"]> {
+    return this.steamFree.markSteamFreeEventNotified(stateKey);
+  }
+
+  listActiveSteamFreeEvents(limit?: number): ReturnType<GameDealRepositorySteamFree["listActiveSteamFreeEvents"]> {
+    return this.steamFree.listActiveSteamFreeEvents(limit);
+  }
+}

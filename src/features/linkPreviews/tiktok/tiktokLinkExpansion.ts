@@ -28,7 +28,7 @@ import {
   type DownloadedMedia,
 } from "../shared/previewMediaDownload.js";
 import { buildTranslatedPreview } from "../shared/previewPipeline.js";
-import type { savePreviewTranslationState } from "../shared/previewState.repository.js";
+import type { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   fetchTikTokPreview,
   tiktokPreviewToDocument,

@@ -1,4 +1,5 @@
 import type { GithubPagePreview, GithubReplyTarget } from "./githubPreviewSource.js";
+import { asRecord } from "../shared/urlUtils.js";
 
 const API_BASE_URL = "https://api.github.com";
 const API_VERSION = "2022-11-28";
@@ -36,10 +37,6 @@ type ResponseBodyResult =
   | { status: "ok"; text: string }
   | { status: "error"; reason: "response_too_large" };
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
@@ -53,7 +50,7 @@ function booleanValue(value: unknown): boolean | undefined {
 }
 
 function authorValue(value: unknown): { name: string; avatarUrl?: string } | undefined {
-  const item = record(value);
+  const item = asRecord(value);
   const name = stringValue(item?.login) ?? stringValue(item?.name);
   if (!name) return undefined;
   const avatarUrl = stringValue(item?.avatar_url);
@@ -111,7 +108,7 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<R
 
 function normalizeRepository(target: GithubReplyTarget, value: Record<string, unknown>): GithubPagePreview {
   const owner = authorValue(value.owner) ?? { name: target.owner };
-  const license = record(value.license);
+  const license = asRecord(value.license);
   return {
     kind: "repository",
     canonicalUrl: target.canonicalUrl,
@@ -137,7 +134,7 @@ function normalizeRepository(target: GithubReplyTarget, value: Record<string, un
 function labelsValue(value: unknown): string[] {
   return Array.isArray(value)
     ? value.flatMap((item) => {
-      const label = record(item);
+      const label = asRecord(item);
       const name = stringValue(label?.name);
       return name ? [name] : [];
     })
@@ -195,15 +192,15 @@ function normalizeRelease(target: GithubReplyTarget, value: Record<string, unkno
 
 function normalizeCommit(target: GithubReplyTarget, value: Record<string, unknown>): GithubPagePreview | null {
   const sha = stringValue(value.sha) ?? target.sha;
-  const commit = record(value.commit);
+  const commit = asRecord(value.commit);
   const message = stringValue(commit?.message);
   if (!sha || !message) return null;
-  const stats = record(value.stats);
+  const stats = asRecord(value.stats);
   const author = authorValue(value.author) ?? authorValue(commit?.author);
-  const commitAuthor = record(commit?.author);
+  const commitAuthor = asRecord(commit?.author);
   const files = Array.isArray(value.files)
     ? value.files.flatMap((item) => {
-      const file = record(item);
+      const file = asRecord(item);
       const filename = stringValue(file?.filename);
       return filename ? [{
         filename,
@@ -313,7 +310,7 @@ export class GithubApiClient {
       } catch {
         return { status: "error", reason: "invalid_json", statusCode: response.status };
       }
-      const value = record(parsed);
+      const value = asRecord(parsed);
       return value ? { status: "ok", value } : { status: "error", reason: "invalid_response" };
     })();
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;

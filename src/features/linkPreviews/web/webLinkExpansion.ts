@@ -11,7 +11,7 @@ import type { CoreDeps } from "../../../core/deps.js";
 import type { AppConfig } from "../../../core/config.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
-import { savePreviewTranslationState } from "../shared/previewState.repository.js";
+import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
   type PreviewDocumentTranslations,

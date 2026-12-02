@@ -1,7 +1,5 @@
-import { randomUUID } from "node:crypto";
 import type { Guild } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { nowIso } from "../../core/db/nowIso.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
 import { reconcileReactionRoleEntriesOnly, reconcileReactionRoleAdminPanel } from "../reactionRoles/reactionRoleService.js";
 import { buildMessageLogPanelPayload, messageLogPanelMessageMatches } from "./adminPanelsPayload.js";
@@ -17,7 +15,14 @@ import {
   PANEL_KIND_VC_CREATOR,
 } from "../panels/constants.js";
 import { tryDeleteBotPanelMessage } from "../panels/panelDiscordOps.js";
-import { deletePanelMessageRow } from "../panels/panelMessageStore.js";
+import {
+  createPendingPanelState,
+  deletePanelMessageRow,
+  findPanelMessageRow,
+  insertPanelMessageRow,
+  listPanelMessageRows,
+  savePanelMessageRow,
+} from "../panels/panelMessageStore.js";
 import { reconcileStaticPanelMessage } from "../panels/panelReconcileStatic.js";
 import { reconcileAiHistoryAdminPanel } from "../ai/aiHistoryAdminPanel.js";
 import {
@@ -27,7 +32,6 @@ import {
 import { reconcileAutoModPanel } from "../moderation/autoModerationPanel.js";
 import { reconcileVcCreatorPanel } from "../vc/vcCreatorPanel.js";
 import { buildUserContactPanelPayload, userContactPanelMessageMatches } from "../panels/userPanelsPayload.js";
-import { serializePanelState, type PanelMessageState } from "../panels/panelState.js";
 
 // PanelHub が使う依存。
 type PanelHubDeps = Pick<CoreDeps, "config" | "db" | "log" | "client" | "aiHistoryDb" | "automodDb">;
@@ -62,32 +66,9 @@ function panelChannelIds(settings: Awaited<ReturnType<typeof getGuildSettingsDat
   };
 }
 
-// guild_settings の panel_channels から、pending 行に書き込む [kind, channelId] 一覧
-
-function buildPendingChannelPairs(settings: Awaited<ReturnType<typeof getGuildSettingsData>>): [string, string][] {
-  const { admin, vc, modmail } = panelChannelIds(settings);
-  const out: [string, string][] = [];
-  if (admin) {
-    out.push(
-      [PANEL_KIND_REACTION_ROLE_ADMIN, admin],
-      [PANEL_KIND_MESSAGE_LOG_PANEL, admin],
-      [PANEL_KIND_AI_QUERY_HISTORY, admin],
-      [PANEL_KIND_REMINDER_HUB, admin],
-      [PANEL_KIND_AUTOMOD, admin],
-    );
-  }
-  if (vc) {
-    out.push([PANEL_KIND_VC_CREATOR, vc]);
-  }
-  if (modmail) {
-    out.push([PANEL_KIND_USER_CONTACT_PANEL, modmail]);
-  }
-  return out;
-}
-
-async function buildExpectedPanelsAsync(ctx: PanelHubDeps, guildId: string): Promise<ExpectedPanel[]> {
+// guild_settings の panel_channels から、設置する常設パネルの種類と投稿先の一覧を作る。
+function buildExpectedPanels(settings: Awaited<ReturnType<typeof getGuildSettingsData>>): ExpectedPanel[] {
   const out: ExpectedPanel[] = [];
-  const settings = await getGuildSettingsData(ctx.db, guildId);
   const { admin, vc, modmail } = panelChannelIds(settings);
   if (admin) {
     out.push({ kind: PANEL_KIND_REACTION_ROLE_ADMIN, channelId: admin });
@@ -106,12 +87,7 @@ async function buildExpectedPanelsAsync(ctx: PanelHubDeps, guildId: string): Pro
 }
 
 async function cleanupLegacyHubRows(ctx: PanelHubDeps, guild: Guild): Promise<void> {
-  const legacy = await ctx.db
-    .selectFrom("panel_messages")
-    .selectAll()
-    .where("guild_id", "=", guild.id)
-    .where("panel_kind", "in", [...LEGACY_HUB_KINDS])
-    .execute();
+  const legacy = await listPanelMessageRows(ctx, guild.id, LEGACY_HUB_KINDS);
   for (const row of legacy) {
     if (row.message_id) {
       await tryDeleteBotPanelMessage(ctx, guild, row.channel_id, row.message_id);
@@ -126,15 +102,10 @@ export async function reconcilePanelsForGuild(ctx: PanelHubDeps, guildId: string
 
   await cleanupLegacyHubRows(ctx, guild);
 
-  const expected = await buildExpectedPanelsAsync(ctx, guildId);
+  const expected = buildExpectedPanels(await getGuildSettingsData(ctx.db, guildId));
   const expectedKinds = new Set(expected.map((e) => e.kind));
 
-  const tracked = await ctx.db
-    .selectFrom("panel_messages")
-    .selectAll()
-    .where("guild_id", "=", guildId)
-    .where("panel_kind", "in", [...MANAGED_PANEL_KINDS])
-    .execute();
+  const tracked = await listPanelMessageRows(ctx, guildId, MANAGED_PANEL_KINDS);
 
   for (const row of tracked) {
     if (expectedKinds.has(row.panel_kind)) continue;
@@ -209,57 +180,27 @@ export async function reconcilePanelsForGuild(ctx: PanelHubDeps, guildId: string
 export async function resetPanelMessagesAndReconcile(ctx: PanelHubDeps, guildId: string): Promise<void> {
   const guild = await ctx.client.guilds.fetch(guildId).catch(() => null);
   const settings = await getGuildSettingsData(ctx.db, guildId);
-  const pairMap = new Map(buildPendingChannelPairs(settings));
+  const pairMap = new Map(buildExpectedPanels(settings).map((panel) => [panel.kind, panel.channelId]));
 
   if (guild) {
     for (const kind of [...MANAGED_PANEL_KINDS]) {
-      const existing = await ctx.db
-        .selectFrom("panel_messages")
-        .selectAll()
-        .where("guild_id", "=", guildId)
-        .where("panel_kind", "=", kind)
-        .executeTakeFirst();
+      const existing = await findPanelMessageRow(ctx, guildId, kind);
       if (existing?.message_id) {
         await tryDeleteBotPanelMessage(ctx, guild, existing.channel_id, existing.message_id);
       }
     }
   }
 
-  const pending: PanelMessageState = { ui_version: "0.0.0", status: "pending" };
-  const pendingJson = JSON.stringify(serializePanelState(pending)) as unknown as Record<string, unknown>;
+  const pending = createPendingPanelState();
 
   for (const kind of [...MANAGED_PANEL_KINDS]) {
     const ch = pairMap.get(kind);
-    const existing = await ctx.db
-      .selectFrom("panel_messages")
-      .selectAll()
-      .where("guild_id", "=", guildId)
-      .where("panel_kind", "=", kind)
-      .executeTakeFirst();
+    const existing = await findPanelMessageRow(ctx, guildId, kind);
     if (ch) {
       if (existing) {
-        await ctx.db
-          .updateTable("panel_messages")
-          .set({
-            channel_id: ch,
-            message_id: "",
-            data: pendingJson,
-          })
-          .where("id", "=", existing.id)
-          .execute();
+        await savePanelMessageRow(ctx, existing.id, ch, "", pending);
       } else {
-        await ctx.db
-          .insertInto("panel_messages")
-          .values({
-            id: randomUUID(),
-            guild_id: guildId,
-            panel_kind: kind,
-            channel_id: ch,
-            message_id: "",
-            data: pendingJson,
-            created_at: nowIso() as unknown as Date,
-          })
-          .execute();
+        await insertPanelMessageRow(ctx, guildId, kind, ch, pending);
       }
     } else if (existing) {
       await deletePanelMessageRow(ctx, existing.id);

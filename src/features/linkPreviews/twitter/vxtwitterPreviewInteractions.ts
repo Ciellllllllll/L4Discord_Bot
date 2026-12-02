@@ -7,7 +7,7 @@ import {
   savePreviewTranslationState,
   type PreviewTranslationState,
   type PreviewTranslationStateV1,
-} from "../shared/previewState.repository.js";
+} from "../shared/previewStateRepository.js";
 import { buildTwitterReplyPayloads } from "./twitterLinkExpansion.js";
 import {
   parseXStatusUrl,
@@ -22,6 +22,7 @@ import {
 import {
   vxTwitterTranslationsToPreviewBundle,
 } from "./vxtwitterPreview.js";
+import { asRecord, stringValue } from "../shared/urlUtils.js";
 import type { TranslationDecision, VxTwitterTextTranslations } from "./vxtwitterTranslation.js";
 
 const LEGACY_SHOW_ORIGINAL_ID = "vxpreview:show-original";
@@ -41,14 +42,6 @@ function toggleMode(id: string): "original" | "translation" | null {
   return null;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
 function optionalNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -59,7 +52,7 @@ function legacyMedia(value: unknown): TweetMedia[] {
     const item = asRecord(candidate);
     if (!item) return [];
     const kind = item?.kind;
-    const url = optionalString(item?.url);
+    const url = stringValue(item?.url);
     if ((kind !== "photo" && kind !== "video" && kind !== "gif") || !url) return [];
     try {
       if (new URL(url).protocol !== "https:") return [];
@@ -69,8 +62,8 @@ function legacyMedia(value: unknown): TweetMedia[] {
     return [{
       kind,
       url,
-      ...(optionalString(item.thumbnailUrl) ? { thumbnailUrl: optionalString(item.thumbnailUrl) } : {}),
-      ...(optionalString(item.description) ? { description: optionalString(item.description) } : {}),
+      ...(stringValue(item.thumbnailUrl) ? { thumbnailUrl: stringValue(item.thumbnailUrl) } : {}),
+      ...(stringValue(item.description) ? { description: stringValue(item.description) } : {}),
       sensitive: item.sensitive === true,
     }];
   }).slice(0, 10);
@@ -79,22 +72,22 @@ function legacyMedia(value: unknown): TweetMedia[] {
 function legacyTweet(value: unknown): TweetPreview | null {
   const tweet = asRecord(value);
   const author = asRecord(tweet?.author);
-  const id = optionalString(tweet?.id);
-  const url = optionalString(tweet?.url);
+  const id = stringValue(tweet?.id);
+  const url = stringValue(tweet?.url);
   const text = typeof tweet?.text === "string" ? tweet.text : null;
-  const screenName = optionalString(author?.screenName);
+  const screenName = stringValue(author?.screenName);
   if (!tweet || !id || !url || text === null || !screenName || !parseXStatusUrl(url)) return null;
   const quoteValue = asRecord(tweet.quote);
   const quoteAuthor = asRecord(quoteValue?.author);
-  const quoteScreenName = optionalString(quoteAuthor?.screenName);
+  const quoteScreenName = stringValue(quoteAuthor?.screenName);
   const quote = quoteValue && quoteScreenName && typeof quoteValue.text === "string"
     ? {
-      ...(optionalString(quoteValue.id) ? { id: optionalString(quoteValue.id) } : {}),
-      ...(optionalString(quoteValue.url) ? { url: optionalString(quoteValue.url) } : {}),
+      ...(stringValue(quoteValue.id) ? { id: stringValue(quoteValue.id) } : {}),
+      ...(stringValue(quoteValue.url) ? { url: stringValue(quoteValue.url) } : {}),
       text: quoteValue.text,
       media: legacyMedia(quoteValue.media),
       author: {
-        ...(optionalString(quoteAuthor?.name) ? { name: optionalString(quoteAuthor?.name) } : {}),
+        ...(stringValue(quoteAuthor?.name) ? { name: stringValue(quoteAuthor?.name) } : {}),
         screenName: quoteScreenName,
       },
     }
@@ -105,9 +98,9 @@ function legacyTweet(value: unknown): TweetPreview | null {
     text,
     ...(optionalNumber(tweet.createdTimestamp) !== undefined ? { createdTimestamp: optionalNumber(tweet.createdTimestamp) } : {}),
     author: {
-      ...(optionalString(author?.name) ? { name: optionalString(author?.name) } : {}),
+      ...(stringValue(author?.name) ? { name: stringValue(author?.name) } : {}),
       screenName,
-      ...(optionalString(author?.avatarUrl) ? { avatarUrl: optionalString(author?.avatarUrl) } : {}),
+      ...(stringValue(author?.avatarUrl) ? { avatarUrl: stringValue(author?.avatarUrl) } : {}),
     },
     ...(optionalNumber(tweet.likes) !== undefined ? { likes: optionalNumber(tweet.likes) } : {}),
     ...(optionalNumber(tweet.retweets) !== undefined ? { retweets: optionalNumber(tweet.retweets) } : {}),
@@ -143,7 +136,7 @@ function legacyTranslations(value: unknown): VxTwitterTextTranslations {
   const main = legacyDecision(record?.main);
   const quote = legacyDecision(record?.quote);
   return {
-    ...(optionalString(record?.model) ? { model: optionalString(record?.model) } : {}),
+    ...(stringValue(record?.model) ? { model: stringValue(record?.model) } : {}),
     ...(main ? { main } : {}),
     ...(quote ? { quote } : {}),
   };

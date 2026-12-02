@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
-import { RATE_CONFIG } from "./pacchi.reply.js";
-import { ensurePostgresPacchiSchema } from "./pacchi.schema.js";
+import { RATE_CONFIG } from "./pacchiReply.js";
+import { ensurePostgresPacchiSchema } from "./pacchiSchema.js";
 import type {
   PacchiChannelSettings,
   PacchiCooccurrenceExportEntry,
@@ -21,7 +21,7 @@ import type {
   PacchiSettings,
   PacchiUserDictionaryExportEntry,
   PacchiWordRow,
-} from "./pacchi.types.js";
+} from "./pacchiTypes.js";
 
 type PgSettingsRow = {
   guild_id: string;

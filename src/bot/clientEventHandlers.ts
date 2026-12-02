@@ -12,9 +12,9 @@ import { cancelPendingRepliesBySource, routeModmailGuildThreadMessage } from "..
 import { handleModmailDmMessage } from "../features/modmail/modmailService.js";
 import { handleAutoModerationMessage } from "../features/moderation/autoModerationMessage.js";
 import { handleEmojiGuardMessage, handleEmojiGuardReaction } from "../features/moderation/emojiGuard.js";
-import { handlePacchiMessage } from "../features/pacchi/pacchi.message-handler.js";
-import { handleSenryuMessage } from "../features/senryu/senryu.message-handler.js";
-import { initKuromojiTokenizer } from "../features/senryu/senryu.kuromoji.js";
+import { handlePacchiMessage } from "../features/pacchi/pacchiMessageHandler.js";
+import { handleSenryuMessage } from "../features/senryu/senryuMessageHandler.js";
+import { initKuromojiTokenizer } from "../features/senryu/senryuKuromoji.js";
 import { trackStampMessage, trackStampReaction } from "../features/stamps/trackReaction.js";
 import { runUtilitiesMessageChain, runUtilitiesMessageUpdate } from "../features/utilities/utilitiesMessage.js";
 import { sendMemberLeaveEmbed } from "../features/utilities/leaveNotifier.js";

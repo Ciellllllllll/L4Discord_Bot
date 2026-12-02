@@ -20,25 +20,25 @@ import { ensurePostgresAiHistorySchema } from "../features/ai/aiHistorySchema.js
 import { ensurePostgresAiProviderSchema, migratePostgresAiProviderOpenRouterBudgetSchema, migratePostgresAiProviderOpenRouterSchema, PostgresAiProviderBudgetRepository, PostgresAiProviderSettingsRepository } from "../features/ai/postgresAiProviderRepository.js";
 import { AiProviderRouter } from "../features/ai/aiProviderRouter.js";
 import { dropPostgresSteamAppListTables, ensurePostgresGameDealSchema } from "../features/gameDeals/postgresGameDealRepository.js";
-import { ensurePostgresLolWatcherSchema } from "../features/lolWatcher/lolWatcher.repository.js";
+import { ensurePostgresLolWatcherSchema } from "../features/lolWatcher/lolWatcherRepository.js";
 import { migratePostgresAnonymousSurveyFeedback } from "../features/anonymousSurvey/surveySchema.js";
-import { migratePostgresGithubPreviewSupport, migratePostgresInstagramPreviewSupport, migratePostgresPreviewTranslationStates, migratePostgresSteamPreviewSupport, migratePostgresTikTokPreviewSupport, migratePostgresWebPreviewSupport } from "../features/linkPreviews/shared/previewState.repository.js";
-import { ensurePostgresPreviewSummarySchema } from "../features/linkPreviews/shared/previewSummary.repository.js";
+import { migratePostgresGithubPreviewSupport, migratePostgresInstagramPreviewSupport, migratePostgresPreviewTranslationStates, migratePostgresSteamPreviewSupport, migratePostgresTikTokPreviewSupport, migratePostgresWebPreviewSupport } from "../features/linkPreviews/shared/previewStateRepository.js";
+import { ensurePostgresPreviewSummarySchema } from "../features/linkPreviews/shared/previewSummaryRepository.js";
 import {
   ensurePostgresSteamExchangeRateSchema,
 } from "../features/steam/steamExchangeRateRepository.js";
 import { prepareMessageAttachmentStorePostgres } from "../features/messageLog/messageAttachmentArchive.js";
 import { ensurePostgresMessageLogsSchema } from "../features/messageLog/messageLogsSchema.js";
 import { ensurePostgresAutomoderationSchema } from "../features/moderation/automodSchema.js";
-import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchi.schema.js";
+import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchiSchema.js";
 import { destroyReminderDb } from "../features/reminders/reminderDb.js";
 import { ensurePostgresReminderSchema } from "../features/reminders/reminderDbSchema.js";
-import { ensurePostgresSenryuSchema } from "../features/senryu/senryu.repository.js";
+import { ensurePostgresSenryuSchema } from "../features/senryu/senryuRepository.js";
 import { ensurePostgresTicketDatabaseSchema } from "../features/tickets/ticketDbSchema.js";
 import { ensurePostgresVcTempSchema } from "../features/vc/vcTempPersistence.js";
 import { ensurePostgresVcTimeSchema } from "../features/vc/vcTimeSchema.js";
-import { ensurePostgresYouTubeWatcherSchema, migratePostgresYouTubeWatcherDurableMedia } from "../features/youtubeWatcher/youtubeWatcher.repository.js";
-import { migratePostgresYouTubeVideoCacheReferences } from "../features/youtube/youtubeVideoCache.repository.js";
+import { ensurePostgresYouTubeWatcherSchema, migratePostgresYouTubeWatcherDurableMedia } from "../features/youtubeWatcher/youtubeWatcherRepository.js";
+import { migratePostgresYouTubeVideoCacheReferences } from "../features/youtube/youtubeVideoCacheRepository.js";
 import { ensurePostgresBokeruSchema } from "../features/bokeru/bokeruRepository.js";
 
 export type DatabaseRuntime = {

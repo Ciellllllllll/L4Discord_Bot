@@ -12,6 +12,7 @@ import {
   type ButtonInteraction,
   type ChannelSelectMenuInteraction,
   type Guild,
+  type ModalSubmitInteraction,
   
   
 } from "discord.js";
@@ -38,6 +39,18 @@ export type ReminderHubHandlerDeps = Pick<CoreDeps, "config" | "db" | "log" | "c
 
 export function makeInfoEmbed(title: string, description: string): ComponentCardBuilder {
   return new ComponentCardBuilder().setTitle(title).setDescription(description);
+}
+
+// 操作した本人だけに見える、短いお知らせを返信する。
+export async function replyReminderInfo(
+  interaction: ButtonInteraction | ModalSubmitInteraction,
+  title: string,
+  description: string,
+): Promise<void> {
+  await interaction.reply({
+    ...componentCardsPayload([makeInfoEmbed(title, description)]),
+    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
+  });
 }
 
 export type ChannelSendabilityResult =

@@ -1,9 +1,9 @@
 import type { Pool } from "pg";
 import { vcRankingPeriodStartIso } from "../../core/vcRankingPeriod.js";
-import type { IVcRankingRepository, VcRankEntry, VcRankPeriod } from "./vcRankingRepository.js";
+import type { VcRankingRepository, VcRankEntry, VcRankPeriod } from "./vcRankingRepository.js";
 import { mergedIntervalSeconds, type VcRankingInterval } from "./vcRankingIntervals.js";
 
-export class PostgresVcRankingRepository implements IVcRankingRepository {
+export class PostgresVcRankingRepository implements VcRankingRepository {
   constructor(
     private readonly pool: Pool,
     private readonly rankingTimeZone: string,

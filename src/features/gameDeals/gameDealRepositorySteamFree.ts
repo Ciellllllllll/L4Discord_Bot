@@ -1,3 +1,4 @@
+import type { Pool } from "pg";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { GameDealPlatform, SteamFreeEvent } from "./gameDealTypes.js";
 import {
@@ -5,18 +6,20 @@ import {
   STEAM_FREE_EVENT_LOCK_NAMESPACE,
   clampLimit,
   toSteamFreeEvent,
+  withConflictKeyLock,
   type SteamFreeEventRow,
 } from "./gameDealRepositoryShared.js";
-import { GameDealRepositorySubscriptions } from "./gameDealRepositorySubscriptions.js";
 
 // ゲームセール通知の無料配布検出と Steam イベント。
 
-export class GameDealRepositorySteamFree extends GameDealRepositorySubscriptions {
+export class GameDealRepositorySteamFree {
+  constructor(private readonly pool: Pool) {}
+
   async upsertFreeSeen(
     input: { platform: GameDealPlatform; title: string; dedupeKey: string },
     markNotified: boolean,
   ): Promise<{ shouldNotify: boolean }> {
-    return this.withConflictKeyLock(FREE_SEEN_LOCK_NAMESPACE, input.dedupeKey, async (client) => {
+    return withConflictKeyLock(this.pool, FREE_SEEN_LOCK_NAMESPACE, input.dedupeKey, async (client) => {
       const now = nowIso();
       const existing = await client.query<{ notified_at: string | null }>(
         "SELECT notified_at FROM game_deal_detected_items WHERE dedupe_key = $1",
@@ -60,7 +63,7 @@ export class GameDealRepositorySteamFree extends GameDealRepositorySubscriptions
   }
 
   async upsertSteamFreeEvent(input: SteamFreeEvent): Promise<{ shouldNotify: boolean }> {
-    return this.withConflictKeyLock(STEAM_FREE_EVENT_LOCK_NAMESPACE, input.stateKey, async (client) => {
+    return withConflictKeyLock(this.pool, STEAM_FREE_EVENT_LOCK_NAMESPACE, input.stateKey, async (client) => {
       const now = nowIso();
       const existing = await client.query<{ notified_at: string | null }>(
         "SELECT notified_at FROM steam_free_events WHERE state_key = $1",

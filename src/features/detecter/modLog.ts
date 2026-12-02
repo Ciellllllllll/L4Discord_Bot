@@ -1,10 +1,5 @@
 import type { AppConfig } from "../../core/config.js";
-
-function normalizeSnowflake(value: unknown): string {
-  const text = String(value ?? "").trim();
-  if (!/^\d+$/.test(text)) return "";
-  return text;
-}
+import { normalizeSnowflake } from "../../core/snowflake.js";
 
 // Detecter がモデレーターへ「理由入力」ボタン付きメッセージを送るチャンネル（新規メッセージ＝ログ末尾に相当）。
 // MOD_LOG_CHANNEL_ID が最優先（Modmail 親・leaveNotifier と揃える）。未設定時は LOGGER → LOG → DETECTER_FALLBACK。

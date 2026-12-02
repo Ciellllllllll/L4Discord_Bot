@@ -1,5 +1,6 @@
 import type { PreviewDocument, PreviewTextLine, PreviewTextPart } from "../shared/previewDocument.js";
 import {
+  compactText,
   ensureScheme,
   hasBareUrlBoundary as hasBoundary,
   QUOTED_TRIM_TAIL_CHARS,
@@ -219,13 +220,6 @@ export function collectGithubReplyTargets(links: readonly string[]): GithubReply
     if (targets.length >= 5) break;
   }
   return targets;
-}
-
-function compactText(value: string, maxLength: number): string {
-  const normalized = String(value || "").replace(/\s+/gu, " ").trim();
-  return normalized.length <= maxLength
-    ? normalized
-    : `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
 function safeAvatarUrl(value: string | undefined): string | undefined {

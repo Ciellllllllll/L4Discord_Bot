@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Kysely } from "kysely";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { TicketDatabase } from "../../core/db/types.js";
+import { trimMax } from "../../core/text.js";
 
 export type ModmailThreadRow = {
   id: string;
@@ -19,11 +20,6 @@ const INTAKE_CONSUMED = "Consumed";
 const INTAKE_CANCELLED = "Cancelled";
 export const MM_OPEN = "open";
 export const MM_CLOSED = "closed";
-
-function trimMax(text: string, n: number): string {
-  const s = text.trim();
-  return s.length <= n ? s : `${s.slice(0, n - 1)}…`;
-}
 
 export function ticketDisplayCode(id: unknown): string {
   return String(id).replace(/-/g, "").slice(0, 8).toUpperCase();

@@ -2,10 +2,13 @@ import {
   MessageFlags,
   type ActionRowBuilder,
   type ButtonBuilder,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
   type Message,
   type TextChannel,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { nowIso } from "../../core/db/nowIso.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import { flowTargetLocks, normalizePollStateRevision } from "./flowLifecycle.js";
 import { parsePersistedFlowState } from "./twoStagePollTally.js";
@@ -82,6 +85,45 @@ export async function findOpenPollFlowById<TState>(
   const state = parsePersistedFlowState(row.state, parse);
   if (!state) return null;
   return { row: { ...row, state_revision: stateRevision }, state };
+}
+
+// 処刑・タイムアウト延長フロー: 開始時の状態を polls に登録する。
+export async function insertOpenPollFlow(
+  ctx: Pick<CoreDeps, "db">,
+  flow: { flowId: string; guildId: string; channelId: string; kind: string; state: object },
+): Promise<void> {
+  await ctx.db
+    .insertInto("polls")
+    .values({
+      id: flow.flowId,
+      guild_id: flow.guildId,
+      channel_id: flow.channelId,
+      message_id: null,
+      kind: flow.kind,
+      status: "open",
+      state: JSON.stringify(flow.state) as unknown as Record<string, unknown>,
+      ends_at: null,
+      created_at: nowIso() as unknown as Date,
+      updated_at: nowIso() as unknown as Date,
+      state_revision: 0,
+    })
+    .execute();
+}
+
+// 処刑・タイムアウト延長フロー: 開始に失敗したときに、記録を残して実行者へ知らせる。
+export async function replyPollFlowStartFailure(
+  interaction: ChatInputCommandInteraction,
+  ctx: Pick<CoreDeps, "log">,
+  details: { err: unknown; flowId: string; phase: string; guildId: string },
+  logMessage: string,
+): Promise<void> {
+  ctx.log.error(details, logMessage);
+  await interaction.editReply({ content: "フローの開始に失敗しました。" });
+}
+
+// 処刑・タイムアウト延長フロー: 最初の投票を始められなかったフローを、polls から削除する。
+export async function deletePollFlowQuietly(ctx: Pick<CoreDeps, "db">, flowId: string): Promise<void> {
+  await ctx.db.deleteFrom("polls").where("id", "=", flowId).execute().catch(() => undefined);
 }
 
 export async function deletePollFlowMessagesQuietly(
@@ -182,4 +224,18 @@ export function buildApprovedAuditReason(
   if (full.length <= max) return full;
   const keep = max - suffix.length;
   return `${text.slice(0, Math.max(0, keep))}${suffix}`;
+}
+
+// 投票フロー: ボタンの customId から、フローの ID と選ばれた値を取り出す。
+export function parsePollFlowButtonId(customId: string, prefix: string): { flowId: string; value: string } | null {
+  if (!customId.startsWith(prefix)) return null;
+  const rest = customId.slice(prefix.length);
+  const separator = rest.lastIndexOf(":");
+  if (separator <= 0) return null;
+  return { flowId: rest.slice(0, separator), value: rest.slice(separator + 1) };
+}
+
+// 投票フロー: 操作した本人だけに見える返信を送る。
+export async function replyPollFlowEphemeral(interaction: ButtonInteraction, content: string): Promise<void> {
+  await interaction.reply({ content, flags: MessageFlags.Ephemeral });
 }

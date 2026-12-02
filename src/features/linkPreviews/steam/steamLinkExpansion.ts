@@ -12,7 +12,7 @@ import { SteamExchangeRateRepository } from "../../steam/steamExchangeRateReposi
 import { SteamStoreClient, type SteamPagePreview, type SteamStoreFetchOptions } from "../../steam/steamStoreClient.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, markRetryablePreview } from "../shared/previewMediaDownload.js";
-import { savePreviewTranslationState } from "../shared/previewState.repository.js";
+import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   collectPreviewTranslationSegments,
   translatePreviewDocument,

@@ -3,7 +3,7 @@ import type { TextChannel } from "discord.js";
 import { FlowDeadlineTimers } from "./flowLifecycle.js";
 import { createFlowTargetTracker, deletePollFlowMessagesQuietly, findOpenPollFlowById, formatDurationLabelJa, adminWaitDeadlineMs, buildApprovedAuditReason, type OpenPollFlowRow } from "./pollFlowHelpers.js";
 import { TIMEOUT_EXTEND_FLOW_KIND } from "./timeoutExtendConstants.js";
-import { parseTimeoutExtendFlowState, type TimeoutExtendFlowState } from "./timeoutExtendFlow.types.js";
+import { parseTimeoutExtendFlowState, type TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 
 // タイムアウト延長フローが使う依存。各分割ファイルで共有する。
 export type TimeoutExtendFlowDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;

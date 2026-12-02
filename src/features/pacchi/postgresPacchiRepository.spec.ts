@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import { PostgresPacchiRepository } from "./postgresPacchiRepository.js";
-import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "./pacchi.schema.js";
+import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "./pacchiSchema.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 
 type CapturingPool = { queries: string[]; query: (sql: string) => Promise<{ rows: unknown[] }> };

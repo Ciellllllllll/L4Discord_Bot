@@ -5,7 +5,7 @@ import {
   persistTerminalState,
   saveOpenPollState,
 } from "./flowLifecycle.js";
-import type { FlowRuntimeRow, TwoStagePollRuntimeSpec, TwoStagePollState, TwoStagePollContext, PublishedPollMessage } from "./twoStagePollRuntime.types.js";
+import type { FlowRuntimeRow, TwoStagePollRuntimeSpec, TwoStagePollState, TwoStagePollContext, PublishedPollMessage } from "./twoStagePollRuntimeTypes.js";
 import { pickSingleWinner, tallyChoices } from "./twoStagePollTally.js";
 
 // 二段階投票ランタイムの状態保存・公開まわり。

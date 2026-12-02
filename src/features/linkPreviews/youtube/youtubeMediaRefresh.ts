@@ -6,7 +6,7 @@ import {
   type ButtonInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../../core/deps.js";
-import { PostgresYouTubeVideoCacheRepository } from "../../youtube/youtubeVideoCache.repository.js";
+import { PostgresYouTubeVideoCacheRepository } from "../../youtube/youtubeVideoCacheRepository.js";
 import {
   isGoogleVideoMediaUrl,
   resolveYouTubeVideoMediaWithRetry,

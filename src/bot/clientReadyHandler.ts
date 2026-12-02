@@ -21,12 +21,12 @@ import { finalizeDueBokeruRounds } from "../features/bokeru/bokeru.js";
 import { startGameDealWatcher } from "../features/gameDeals/gameDealWatcher.js";
 import { startSteamExchangeRateUpdater } from "../features/steam/steamExchangeRateUpdater.js";
 import { SteamExchangeRateRepository } from "../features/steam/steamExchangeRateRepository.js";
-import { startLolWatcher } from "../features/lolWatcher/lolWatcher.watcher.js";
-import { startYouTubeWatcher } from "../features/youtubeWatcher/youtubeWatcher.watcher.js";
+import { startLolWatcher } from "../features/lolWatcher/lolWatcherWatcher.js";
+import { startYouTubeWatcher } from "../features/youtubeWatcher/youtubeWatcherWatcher.js";
 import { createYouTubeVideoCacheMaintenanceForContext } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import { deleteExpiredVxTwitterPreviewStates } from "../features/linkPreviews/twitter/vxtwitterPreviewState.js";
-import { deleteExpiredPreviewTranslationStates } from "../features/linkPreviews/shared/previewState.repository.js";
-import { deleteExpiredPreviewSummaries } from "../features/linkPreviews/shared/previewSummary.repository.js";
+import { deleteExpiredPreviewTranslationStates } from "../features/linkPreviews/shared/previewStateRepository.js";
+import { deleteExpiredPreviewSummaries } from "../features/linkPreviews/shared/previewSummaryRepository.js";
 
 // clientReady での初期同期とバックグラウンドサービス起動。
 

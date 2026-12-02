@@ -9,13 +9,14 @@ import {
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
-import { getAppealById, getAppealHoldByThreadId } from "../appeals/appealService.js";
+import { getAppealById, getAppealHoldByThreadId } from "../appeals/appealRepo.js";
 import {
   attachmentMetaToJson,
   buildForwardDmFiles,
   parseAttachmentMetadata,
   serializeAttachmentsFromMessage,
 } from "../../core/discordAttachments.js";
+import { trimMax } from "../../core/text.js";
 import { logModmailEvent } from "./modmailEventsLog.js";
 import { MODMAIL_REPLY_COMMAND } from "./modmailIds.js";
 import {
@@ -39,12 +40,6 @@ import {
 } from "./modmailService.js";
 import { buildModmailConfirmRow, buildModmailUserReplyRow } from "./modmailUi.js";
 import { randomUUID } from "node:crypto";
-
-function trimMax(text: string, n: number): string {
-  const s = text.trim();
-  if (s.length <= n) return s;
-  return `${s.slice(0, n - 1)}…`;
-}
 
 export function extractModmailReplyBody(content: string): string | null {
   if (!content.startsWith(MODMAIL_REPLY_COMMAND)) return null;

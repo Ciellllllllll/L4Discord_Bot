@@ -3,7 +3,7 @@ import type { GuildMember, TextChannel } from "discord.js";
 import { FlowDeadlineTimers, PollFlowStateStore, saveOpenPollState } from "./flowLifecycle.js";
 import { deletePollFlowMessagesQuietly, type OpenPollFlowRow } from "./pollFlowHelpers.js";
 import { EXECUTION_FLOW_KIND } from "./executionConstants.js";
-import { parseExecutionFlowState, type ExecutionFlowState } from "./executionFlow.types.js";
+import { parseExecutionFlowState, type ExecutionFlowState } from "./executionFlowTypes.js";
 import { parsePersistedFlowState } from "./twoStagePollTally.js";
 
 // 処刑フローが使う依存。各分割ファイルで共有する。

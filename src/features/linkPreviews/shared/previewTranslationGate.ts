@@ -3,6 +3,7 @@ import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { ChatMessage } from "../../ai/chatTypes.js";
 import { deepseekChat, type DeepSeekResult } from "../../ai/deepseek.js";
 import type { PreviewDocument } from "./previewDocument.js";
+import { asRecord } from "./urlUtils.js";
 
 export type TranslationDecision = {
   shouldTranslate: boolean;
@@ -44,12 +45,6 @@ function normalizeConfidence(value: unknown): number {
   if (value < 0) return 0;
   if (value > 1) return 1;
   return value;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
 }
 
 function stringValue(value: unknown): string {

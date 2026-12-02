@@ -1,5 +1,5 @@
 import { nowIso } from "../../core/db/nowIso.js";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 import type {
   GameDealNotifyChannel,
   GameDealStatus,
@@ -9,31 +9,7 @@ import { type ChannelRow, type StatusRow, toChannel } from "./gameDealRepository
 // ゲームセール通知の通知先チャンネルとスキャン状態。
 
 export class GameDealRepositoryChannels {
-  constructor(readonly pool: Pool) {}
-
-  protected async withConflictKeyLock<T>(
-    namespace: number,
-    key: string,
-    run: (client: PoolClient) => Promise<T>,
-  ): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock($1, hashtext($2))", [namespace, key]);
-      const result = await run(client);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        await client.query("ROLLBACK");
-      } catch {
-        // Ignore rollback failures and rethrow the original error.
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
+  constructor(private readonly pool: Pool) {}
 
   async getNotifyChannel(guildId: string): Promise<GameDealNotifyChannel | null> {
     const result = await this.pool.query<ChannelRow>(
