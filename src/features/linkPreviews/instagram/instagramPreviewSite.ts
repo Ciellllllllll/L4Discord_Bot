@@ -28,6 +28,7 @@ export function createInstagramPreviewSite(
           run.backgroundTasks.push(expand(message, targets, {
             db: ctx.db,
             replyExpansion: reply.replyExpansion,
+            replyInitial: reply.replyInitial,
             log: ctx.log,
             config: ctx.config,
             aiRouter: ctx.aiRouter,

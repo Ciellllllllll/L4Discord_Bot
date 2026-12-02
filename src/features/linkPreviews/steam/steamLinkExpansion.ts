@@ -12,6 +12,8 @@ import { SteamExchangeRateRepository } from "../../steam/steamExchangeRateReposi
 import { SteamStoreClient, type SteamPagePreview, type SteamStoreFetchOptions } from "../../steam/steamStoreClient.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, markRetryablePreview } from "../shared/previewMediaDownload.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
+import { startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   collectPreviewTranslationSegments,
@@ -53,6 +55,8 @@ export type SteamPreviewBuildOptions = SteamStoreFetchOptions & {
   log?: LoggerLike;
   aiRouter?: AiProviderRouter;
   guildId?: string;
+  /** ページを取得できた時点で、翻訳前のカードを渡す */
+  onInitial?: (payloads: SteamPreviewPayload[]) => void;
   translate?: (document: ReturnType<typeof steamPreviewToDocument>) => Promise<PreviewDocumentTranslations>;
 };
 
@@ -122,7 +126,7 @@ export async function buildSteamReplyPayloads(
 ): Promise<SteamPreviewPayload[]> {
   const client = options.client ?? new SteamStoreClient(options.log);
   const exchangeRate = await resolveExchangeRate(options);
-  return await Promise.all(targets.slice(0, 5).map(async (target) => {
+  const prepared = await Promise.all(targets.slice(0, 5).map(async (target) => {
     let preview: SteamPagePreview;
     let fetchFailed = false;
     try {
@@ -136,23 +140,36 @@ export async function buildSteamReplyPayloads(
       fetchFailed = true;
     }
     const document = steamPreviewToDocument(preview, exchangeRate);
-    const built = await buildTranslatedPreview(document, {
-      translate: async () => await translateDocument(document, options),
-    });
-    const payload = {
-      embeds: [],
-      flags: MessageFlags.IsComponentsV2,
-      components: built.components,
-      allowedMentions: { parse: [], repliedUser: false },
-      ...(built.state ? { previewState: built.state } : {}),
-    } satisfies SteamPreviewPayload;
-    // 取得に失敗した仮のカードは、追跡中の展開では定期確認で作り直す。
-    return fetchFailed ? markRetryablePreview(payload) : payload;
+    const payload = (components: APIMessageTopLevelComponent[], state?: PreviewPipelineState): SteamPreviewPayload => {
+      const value: SteamPreviewPayload = {
+        embeds: [],
+        flags: MessageFlags.IsComponentsV2,
+        components,
+        allowedMentions: { parse: [], repliedUser: false },
+        ...(state ? { previewState: state } : {}),
+      };
+      // 取得に失敗した仮のカードは、追跡中の展開では定期確認で作り直す。
+      return fetchFailed ? markRetryablePreview(value) : value;
+    };
+    return {
+      initial: payload(buildPreviewComponents(document, { translations: {} })),
+      finish: async () => {
+        const built = await buildTranslatedPreview(document, {
+          translate: async () => await translateDocument(document, options),
+        });
+        return payload(built.components, built.state);
+      },
+    };
   }));
+  const finals = Promise.all(prepared.map(({ finish }) => finish()));
+  options.onInitial?.(prepared.map(({ initial }) => initial));
+  return await finals;
 }
 
 export type SendSteamExpansionDeps = {
   replyExpansion?: ExpansionReply;
+  replyInitial?: ExpansionInitialReply;
+  onInitialSent?: () => void;
   db: CoreDeps["db"];
   mainPgPool?: CoreDeps["mainPgPool"];
   config: AppConfig;
@@ -168,13 +185,24 @@ export async function sendSteamLinkExpansion(
   deps: SendSteamExpansionDeps,
 ): Promise<void> {
   const build = deps.buildReplyPayloads ?? buildSteamReplyPayloads;
-  const payloads = await build(targets, {
+  const { replyInitial } = deps;
+  const staged = startStagedBuild<SteamPreviewPayload[]>((onInitial) => build(targets, {
+    ...(replyInitial ? { onInitial } : {}),
     mainPgPool: deps.mainPgPool,
     config: deps.config,
     log: deps.log,
     aiRouter: deps.aiRouter,
     guildId: message.guildId ?? deps.config.GUILD_ID,
-  });
+  }));
+  const initialPayloads = await staged.initial;
+  if (initialPayloads && replyInitial) {
+    for (const [index, payload] of initialPayloads.entries()) {
+      if (staged.settled()) break;
+      await replyInitial(message, `steam:${index}`, payload);
+    }
+    deps.onInitialSent?.();
+  }
+  const payloads = await staged.final;
   for (const [index, payload] of payloads.entries()) {
     try {
       const previewState = payload.previewState;

@@ -3,6 +3,7 @@ import { ComponentType, MessageFlags, type Message, type MessageCreateOptions } 
 import type { CoreDeps } from "../../../core/deps.js";
 import { isDiscordMissingResourceError } from "../../../core/discordErrors.js";
 import { LinkExpansionRepository, type ExpansionRecord, type ExpansionSource } from "./linkExpansionRepository.js";
+import { payloadSignature, type ExpansionInitialReply } from "./stagedPreview.js";
 
 /** retry: 一時的な失敗による代替表示。送信後も未完了として扱い、定期確認で再構築する。 */
 export type ExpansionReplyOptions = { retry?: boolean };
@@ -43,6 +44,10 @@ type RenderSession = {
   deleted: Set<string>;
   references: Set<string>;
   failures: Set<string>;
+  /** この描画で先出しした、完成前のカード */
+  drafts: Map<string, { signature: string; response: Message }>;
+  /** 先出しに失敗したキー。実際には届いていて、同じ nonce の完成形の送信で古い内容が返ることがある */
+  failedDrafts: Set<string>;
 };
 
 function nonceGenerationKey(sourceId: string, key: string): string {
@@ -109,6 +114,25 @@ export class LinkExpansionTracker {
     ? this.serial("quoted-replies", () => this.sendReply(message, key, payload, quoted, options))
     : this.sendReply(message, key, payload, undefined, options);
 
+  /**
+   * 翻訳や動画を待たずに、完成前のカードを送る。完成形は同じキーの reply で差し替える。
+   * 完成するまでは未完了として扱うので、途中で止まっても定期確認で作り直される。
+   * すでにカードがある投稿の作り直しでは、完成済みの表示を戻さないよう何もしない。
+   */
+  readonly replyInitial: ExpansionInitialReply = async (message, key, payload) => {
+    const session = this.sessions.get(message.id);
+    if (!session || session.records.some((record) => record.expansion_key === key)) return false;
+    try {
+      const response = await this.sendReply(message, key, payload, undefined, { retry: true });
+      session.drafts.set(key, { signature: payloadSignature(payload), response });
+      return true;
+    } catch (error) {
+      session.failedDrafts.add(key);
+      this.ctx.log.warn({ err: String(error), messageId: message.id, key }, "initial expansion reply failed");
+      return false;
+    }
+  };
+
   /** 送信はせず未完了として扱う。失敗カードを出さない投稿も、定期確認で再試行できるようにする。 */
   readonly defer = async (message: Message, key: string): Promise<void> => {
     const session = this.sessions.get(message.id);
@@ -125,6 +149,12 @@ export class LinkExpansionTracker {
     session.seen.add(key);
     if (quoted) session.references.add(quoted.id);
     let written: Message | undefined;
+    const draft = session.drafts.get(key);
+    if (draft && !payload.files?.length && draft.signature === payloadSignature(payload)) {
+      // 先出しした内容のまま完成したので、編集しない
+      if (!options?.retry) session.failures.delete(key);
+      return draft.response;
+    }
     try {
       if (this.stopped || session.deleted.has(message.id) || (quoted && session.deleted.has(quoted.id))) {
         throw new Error("Expansion source was deleted");
@@ -151,18 +181,26 @@ export class LinkExpansionTracker {
       if (existing) {
         try { response = await this.fetchMessage(message.channelId, existing.response_message_id); }
         catch (error) { if (!missingMessage(error)) throw error; }
+        if (!response && draft) {
+          // 先出しのカードを利用者が消したので、完成形を出し直さない
+          session.failures.delete(key);
+          return draft.response;
+        }
       }
-      if (response) {
-        const components = payload.components ?? (response.flags.has(MessageFlags.IsComponentsV2) && payload.content
+      const edit = async (target: Message): Promise<Message> => {
+        const components = payload.components ?? (target.flags.has(MessageFlags.IsComponentsV2) && payload.content
           ? [{ type: ComponentType.TextDisplay as const, content: payload.content }] : []);
         const v2 = components.length > 0;
-        response = await response.edit({
+        return target.edit({
           content: v2 ? null : payload.content ?? null,
           embeds: [], components,
           files: payload.files, attachments: [],
           flags: v2 ? MessageFlags.IsComponentsV2 : undefined,
           allowedMentions: { parse: [], repliedUser: false },
         });
+      };
+      if (response) {
+        response = await edit(response);
       } else {
         const generation = this.nonceGenerations.get(nonceGenerationKey(message.id, key)) ?? 0;
         const nonce = expansionNonce(message.id, key, session.hash, generation);
@@ -172,13 +210,22 @@ export class LinkExpansionTracker {
           if (!channel.isTextBased() || channel.isDMBased()) throw new Error("Expansion destination unavailable");
           response = await channel.send(createPayload);
         } else response = await message.reply(createPayload);
+        if (session.failedDrafts.has(key)) {
+          written = response;
+          response = await edit(response);
+        }
       }
       written = response;
-      await this.repository.save({
+      const record: ExpansionRecord = {
         source_message_id: message.id, expansion_key: key, response_message_id: response.id,
         quoted_channel_id: quoted?.channelId ?? null, quoted_message_id: quoted?.id ?? null,
         quoted_hash: quoted ? quotedHash(quoted) : null,
-      });
+      };
+      await this.repository.save(record);
+      // 送信中に元投稿が消されたカードは残さない（下の catch で消す）
+      if (session.deleted.has(message.id)) throw new Error("Expansion source was deleted");
+      // 同じ描画での次の reply（完成形）が、新しいカードを作らずこのカードを編集するようにする
+      session.records = [...session.records.filter((item) => item.expansion_key !== key), record];
       if (options?.retry) session.failures.add(key);
       else session.failures.delete(key);
       return response;
@@ -186,6 +233,7 @@ export class LinkExpansionTracker {
       if (error instanceof CyclicQuoteError) { session.seen.delete(key); throw error; }
       session.failures.add(key);
       if (written) {
+        session.drafts.delete(key);
         // 削除した返信が同じ nonce で返されないよう、次の送信では別の nonce を使う
         const generationKey = nonceGenerationKey(message.id, key);
         this.nonceGenerations.set(generationKey, (this.nonceGenerations.get(generationKey) ?? 0) + 1);
@@ -210,7 +258,7 @@ export class LinkExpansionTracker {
     const records = source ? await this.repository.records(message.id) : [];
     const session: RenderSession = {
       source, hash: sourceHash(message), records,
-      seen: new Set(), deleted: new Set(), failures: new Set(),
+      seen: new Set(), deleted: new Set(), failures: new Set(), drafts: new Map(), failedDrafts: new Set(),
       references: new Set(records.flatMap((record) => record.quoted_message_id ? [record.quoted_message_id] : [])),
     };
     this.sessions.set(message.id, session);
@@ -293,6 +341,17 @@ export class LinkExpansionTracker {
     });
   }
 
+  /** 描画中に元投稿が消されたら、完成（動画の順番待ちなど）を待たずに、出ているカードを消す。 */
+  private async removeCardsOfDeletedSource(sourceId: string): Promise<void> {
+    const session = this.sessions.get(sourceId);
+    const channelId = session?.source?.channel_id;
+    if (!session || !channelId) return;
+    await Promise.all(session.records.map((record) => this.remove(record, channelId).catch((error: unknown) => {
+      // 消せなかった分は、描画の完了後にもう一度消す
+      this.ctx.log.warn({ err: String(error), messageId: record.response_message_id }, "expansion removal failed");
+    })));
+  }
+
   async onDelete(message: { id: string }): Promise<void> {
     if (this.stopped) return;
     const inFlight = new Set<string>();
@@ -303,6 +362,7 @@ export class LinkExpansionTracker {
         inFlight.add(sourceId);
       }
     }
+    await this.removeCardsOfDeletedSource(message.id);
     const affected = await this.repository.affected(message.id, true);
     // register()/save() の完了前に届いた削除も、進行中の処理を待ってから探し直す。
     const ids = new Set([...affected.map((source) => source.message_id), ...inFlight]);

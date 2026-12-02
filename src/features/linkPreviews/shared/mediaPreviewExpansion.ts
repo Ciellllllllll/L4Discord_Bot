@@ -15,6 +15,7 @@ import {
   buildOriginalUrlReply, chunkUrlsForMessages, isRetryablePreview, mediaPreviewBuildQueue,
 } from "./previewMediaDownload.js";
 import type { PreviewPipelineState } from "./previewPipeline.js";
+import type { ExpansionInitialReply } from "./stagedPreview.js";
 import { savePreviewTranslationState } from "./previewStateRepository.js";
 import { translatePreviewDocument, type PreviewDocumentTranslations } from "./previewTranslationGate.js";
 
@@ -61,12 +62,21 @@ export async function translateMediaPreview(
   }
 }
 
-export type MediaPreviewExpansionOptions<T extends { url: string }> = {
+/** 動画の取得より先に済ませた結果。共有キューの外で取得する */
+export type MediaPreviewPreparation<R> = {
+  result: R;
+  translations?: Promise<PreviewDocumentTranslations>;
+};
+
+export type MediaPreviewExpansionOptions<T extends { url: string }, R = unknown> = {
   /** ログとキューの識別に使う名前（"tiktok" など） */
   source: string;
   /** 1メッセージで展開する件数の上限。動画をメモリに保持するため絞る */
   maxTargets: number;
-  build: (target: T) => Promise<MediaPreviewPayload | MessageCreateOptions | undefined>;
+  build: (target: T, prepared?: MediaPreviewPreparation<R>) => Promise<MediaPreviewPayload | MessageCreateOptions | undefined>;
+  /** 投稿の情報だけを先に取得し、動画を待たずに出すカードを作る。混雑して取得できないときは undefined */
+  prepare?: (target: T) => Promise<{ prepared: MediaPreviewPreparation<R>; initial?: MessageCreateOptions } | undefined>;
+  replyInitial?: ExpansionInitialReply;
   replyExpansion?: ExpansionReply;
   db: CoreDeps["db"];
   log: LoggerLike;
@@ -79,14 +89,14 @@ export type MediaPreviewExpansionOptions<T extends { url: string }> = {
  * 構築→返信を共有キューで1件ずつ行い、返信済みの動画バッファを次の構築前に手放す。
  * 上限件数を超えた分とキューに入れられなかった分は元URLを返信する。
  */
-export async function expandQueuedMediaPreviews<T extends { url: string }>(
+export async function expandQueuedMediaPreviews<T extends { url: string }, R = unknown>(
   message: Message,
   targets: readonly T[],
-  options: MediaPreviewExpansionOptions<T>,
+  options: MediaPreviewExpansionOptions<T, R>,
 ): Promise<void> {
   const { source, log } = options;
-  const buildAndReply = async (target: T, index: number): Promise<void> => {
-    const payload = await options.build(target);
+  const buildAndReply = async (target: T, index: number, prepared?: MediaPreviewPreparation<R>): Promise<void> => {
+    const payload = await options.build(target, prepared);
     if (!payload) return;
     const { previewState, ...replyPayload } = payload as MediaPreviewPayload;
     const reply = await (options.replyExpansion?.(
@@ -107,15 +117,40 @@ export async function expandQueuedMediaPreviews<T extends { url: string }>(
     }
   };
   const queue = options.queue ?? mediaPreviewBuildQueue;
+  const { prepare, replyInitial } = options;
+  type Draft = { prepared?: MediaPreviewPreparation<R>; sent: boolean; busy?: boolean };
+  // 取得は同時に始め、カードは投稿内のリンクの順に先出しする
+  let previous: Promise<unknown> = Promise.resolve();
+  const drafts = targets.slice(0, options.maxTargets).map((target, index): Promise<Draft> => {
+    if (!prepare || !replyInitial) return Promise.resolve({ sent: false });
+    const loading = prepare(target);
+    loading.catch(() => undefined);
+    const draft = previous.then(async (): Promise<Draft> => {
+      try {
+        const loaded = await loading;
+        if (!loaded) return { sent: false, busy: true };
+        const { prepared, initial } = loaded;
+        return { prepared, sent: initial ? await replyInitial(message, `${source}:${index}`, initial) : false };
+      } catch (err) {
+        log.warn({ err: String(err) }, `${source} preview preparation failed`);
+        return { sent: false };
+      }
+    });
+    previous = draft;
+    return draft;
+  });
   for (const [index, target] of targets.slice(0, options.maxTargets).entries()) {
     try {
+      const draft = await drafts[index]!;
       // 同じメッセージに複数サービスのリンクがあっても重複扱いにならないよう、サービス名で区別する
-      const ticket = queue.enqueue({ userId: `${source}:${message.id}:${index}`, run: () => buildAndReply(target, index) });
+      const ticket = draft.busy ? { ok: false as const, reason: "preparation_busy" } : queue.enqueue({ userId: `${source}:${message.id}:${index}`, run: () => buildAndReply(target, index, draft.prepared) });
       if (ticket.ok) {
         await ticket.promise;
         continue;
       }
       log.warn({ reason: ticket.reason, messageId: message.id }, `${source} preview queue full; replying original url`);
+      // 先出ししたカードは残す。未完了として記録済みなので、定期確認で動画付きに作り直す
+      if (draft.sent) continue;
       const fallback = buildOriginalUrlReply(target.url);
       // キューの混雑は一時的なので、追跡中の展開は定期確認で構築し直す。
       await (options.replyExpansion?.(message, `${source}:${index}`, fallback, undefined, { retry: true }) ?? message.reply(fallback));

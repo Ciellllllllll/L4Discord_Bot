@@ -2,6 +2,7 @@ import type { Message } from "discord.js";
 import type { CoreDeps } from "../../../core/deps.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { ExpansionReply } from "./linkExpansionTracker.js";
+import type { ExpansionInitialReply } from "./stagedPreview.js";
 
 // リンクプレビュー: サイトごとの処理を、同じ手順で扱うための型。
 
@@ -13,6 +14,8 @@ export type LinkPreviewHandlerDeps =
 // カードの送り先。どのサイトも共通で使う。
 export type LinkPreviewReplyDeps = {
   replyExpansion: ExpansionReply;
+  /** 完成前のカードを先に出す。無ければ完成形だけを送る */
+  replyInitial?: ExpansionInitialReply;
   /** カードを送らない一時的な失敗を、追跡中の投稿の再試行対象として記録する */
   deferExpansion: (message: Message, key: string) => Promise<void>;
 };
@@ -25,6 +28,8 @@ export type LinkPreviewRun = {
   nestedSteamLinks: string[];
   /** 完了を待たずに進める展開 */
   backgroundTasks: Promise<void>[];
+  /** 先出ししたカードを完成形へ差し替える処理。onMessage の終わりに待つ */
+  finalTasks: Promise<void>[];
   recheckLateEmbeds(): Promise<void>;
 };
 

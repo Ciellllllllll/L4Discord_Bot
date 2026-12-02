@@ -11,6 +11,8 @@ import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
+import { startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -51,6 +53,8 @@ export type TwitterReplyBuildOptions = {
   aiRouter?: AiProviderRouter;
   guildId?: string;
   translate?: (document: PreviewDocument) => Promise<PreviewDocumentTranslations>;
+  /** 投稿を取得できた時点で、翻訳前のカードを渡す */
+  onInitial?: (payloads: TwitterReplyPayload[]) => void;
   translateTweet?: (tweet: TweetPreview) => Promise<PreviewDocumentTranslations>;
 };
 
@@ -102,37 +106,52 @@ export async function buildTwitterReplyPayloads(
   const targets = typeof targetsOrLinks[0] === "string"
     ? collectTwitterReplyTargets(targetsOrLinks as readonly string[])
     : targetsOrLinks as readonly TwitterReplyTarget[];
-  return await Promise.all(targets.map(async (target) => {
-    if (!target.statusId || !target.screenName) return buildTwitterFallbackReply([target.vxUrl]);
+  const prepared = await Promise.all(targets.map(async (target): Promise<{
+    initial: TwitterReplyPayload;
+    finish?: () => Promise<TwitterPreviewPayload>;
+  }> => {
+    if (!target.statusId || !target.screenName) return { initial: buildTwitterFallbackReply([target.vxUrl]) };
     const result = await fetchFixTweetPreview(
       { id: target.statusId, screenName: target.screenName },
       options.fetcher,
     );
     if (result.status !== "ok") {
       const fallback = buildTwitterFallbackReply([target.vxUrl]);
-      return isTransientPreviewFailure(result.reason) ? markRetryablePreview(fallback) : fallback;
+      return { initial: isTransientPreviewFailure(result.reason) ? markRetryablePreview(fallback) : fallback };
     }
     const document = tweetPreviewToDocument(result.tweet);
-    const built = await buildTranslatedPreview(document, {
-      translate: async () => await translateForTwitter(document, result.tweet, options),
-    });
     const detectedSteamLinks = extractSteamLinks([
       result.tweet.text,
       result.tweet.quote?.text ?? "",
     ].join("\n"));
-    return {
+    const payload = (components: APIMessageTopLevelComponent[], state?: PreviewPipelineState): TwitterPreviewPayload => ({
       embeds: [],
       flags: MessageFlags.IsComponentsV2,
-      components: built.components,
+      components,
       allowedMentions: { parse: [], repliedUser: false },
-      ...(built.state ? { previewState: built.state } : {}),
+      ...(state ? { previewState: state } : {}),
       ...(detectedSteamLinks.length > 0 ? { detectedSteamLinks } : {}),
-    } satisfies TwitterPreviewPayload;
+    });
+    return {
+      initial: payload(buildPreviewComponents(document, { translations: {} })),
+      finish: async () => {
+        const built = await buildTranslatedPreview(document, {
+          translate: async () => await translateForTwitter(document, result.tweet, options),
+        });
+        return payload(built.components, built.state);
+      },
+    };
   }));
+  const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
+  options.onInitial?.(prepared.map(({ initial }) => initial));
+  return await finals;
 }
 
 type TwitterExpansionDeps = {
   replyExpansion?: ExpansionReply;
+  replyInitial?: ExpansionInitialReply;
+  /** 先出しが済んだ時点で、見つかった Steam リンクを渡す */
+  onInitialSent?: (steamLinks: string[]) => void;
   db: CoreDeps["db"];
   log: LoggerLike;
   config?: AppConfig;
@@ -147,12 +166,24 @@ export async function expandTwitterLinks(
   deps: TwitterExpansionDeps,
 ): Promise<string[]> {
   const build = deps.buildReplyPayloads ?? buildTwitterReplyPayloads;
-  const payloads = await build(targets, {
+  const { replyInitial } = deps;
+  const staged = startStagedBuild<TwitterReplyPayload[]>((onInitial) => build(targets, {
+    ...(replyInitial ? { onInitial } : {}),
     ...(deps.config ? { config: deps.config } : {}),
     log: deps.log,
     aiRouter: deps.aiRouter,
     guildId: message.guildId ?? deps.config?.GUILD_ID,
-  });
+  }));
+  const initialPayloads = await staged.initial;
+  if (initialPayloads && replyInitial) {
+    for (const [index, payload] of initialPayloads.entries()) {
+      if (staged.settled()) break;
+      const { detectedSteamLinks: _links, ...replyPayload } = payload as TwitterPreviewPayload;
+      await replyInitial(message, `twitter:${index}`, replyPayload);
+    }
+    deps.onInitialSent?.(initialPayloads.flatMap((payload) => (payload as TwitterPreviewPayload).detectedSteamLinks ?? []));
+  }
+  const payloads = await staged.final;
   const detectedSteamLinks: string[] = [];
   for (const [index, payload] of payloads.entries()) {
     try {

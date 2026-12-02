@@ -6,6 +6,7 @@ import { resolveYouTubeVideoMedia } from "../../youtube/youtubeVideoMedia.js";
 import { extractYouTubeLinks } from "../shared/linkExtraction.js";
 import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
 import { attachmentSizeLimitForMessage } from "../shared/messageAttachmentLimit.js";
+import { runStaged } from "../shared/stagedPreview.js";
 import {
   buildYouTubeReplyPayloads,
   prepareYouTubeLinkExpansion,
@@ -48,6 +49,7 @@ export function createYouTubePreviewSite(
             return;
           }
           plan = await prepareYouTubeLinkExpansion(message, targets, {
+            deferCache: reply.replyInitial !== undefined,
             production: ctx.config.BOT_PROFILE === "production",
             cache: async (target) => await cacheVideo(ctx, {
               videoId: target.id!,
@@ -66,20 +68,28 @@ export function createYouTubePreviewSite(
           if (!plan) {
             return false;
           }
-          const steamLinks = await sendYouTubeLinkExpansion(message, plan, {
-            db: ctx.db,
-            replyExpansion: reply.replyExpansion,
-            mainPgPool: ctx.mainPgPool,
-            config: ctx.config,
-            log: ctx.log,
-            aiRouter: ctx.aiRouter,
-            buildReplyPayloads,
-            attachmentSizeLimitBytes: attachmentSizeLimitForMessage(message),
-            saveReference,
-            mediaResolver,
-            fetcher,
+          const ready = plan;
+          await runStaged(run, async (initialSent) => {
+            const steamLinks = await sendYouTubeLinkExpansion(message, ready, {
+              db: ctx.db,
+              replyExpansion: reply.replyExpansion,
+              replyInitial: reply.replyInitial,
+              onInitialSent: (links) => {
+                run.nestedSteamLinks.push(...links);
+                initialSent();
+              },
+              mainPgPool: ctx.mainPgPool,
+              config: ctx.config,
+              log: ctx.log,
+              aiRouter: ctx.aiRouter,
+              buildReplyPayloads,
+              attachmentSizeLimitBytes: attachmentSizeLimitForMessage(message),
+              saveReference,
+              mediaResolver,
+              fetcher,
+            });
+            run.nestedSteamLinks.push(...steamLinks);
           });
-          run.nestedSteamLinks.push(...steamLinks);
           return true;
         },
       };

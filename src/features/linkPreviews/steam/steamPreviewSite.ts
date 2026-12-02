@@ -1,5 +1,6 @@
 import { extractSteamLinksFromMessage } from "../shared/linkExtraction.js";
 import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
+import { runStaged } from "../shared/stagedPreview.js";
 import { buildSteamReplyPayloads, sendSteamLinkExpansion } from "./steamLinkExpansion.js";
 import { collectSteamReplyTargets } from "./steamPreviewSource.js";
 
@@ -24,15 +25,17 @@ export function createSteamPreviewSite(
           if (targets.length === 0) {
             return false;
           }
-          await sendSteamLinkExpansion(message, targets, {
+          await runStaged(run, (initialSent) => sendSteamLinkExpansion(message, targets, {
             db: ctx.db,
+            replyInitial: reply.replyInitial,
+            onInitialSent: initialSent,
             replyExpansion: reply.replyExpansion,
             mainPgPool: ctx.mainPgPool,
             config: ctx.config,
             log: ctx.log,
             aiRouter: ctx.aiRouter,
             buildReplyPayloads,
-          });
+          }));
           return true;
         },
       };

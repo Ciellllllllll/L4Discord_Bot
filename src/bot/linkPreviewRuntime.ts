@@ -18,7 +18,7 @@ export function createLinkPreviewRuntime(ctx: BotContext): UtilitiesMessageBundl
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   }, (message) => utilitiesBundle.linkPreview.releaseEmbeds(message));
-  const linkPreviewHandler = new LinkPreviewMessageHandler(ctx, { replyExpansion: linkExpansions.reply, deferExpansion: linkExpansions.defer });
+  const linkPreviewHandler = new LinkPreviewMessageHandler(ctx, { replyExpansion: linkExpansions.reply, replyInitial: linkExpansions.replyInitial, deferExpansion: linkExpansions.defer });
   const utilitiesBundle = createUtilitiesMessageHandlers(ctx, { expansions: linkExpansions, linkPreview: linkPreviewHandler });
   return utilitiesBundle;
 }

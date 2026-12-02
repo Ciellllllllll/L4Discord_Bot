@@ -1,3 +1,4 @@
+import Bottleneck from "bottleneck";
 import type { ExpansionReply } from "../shared/linkExpansionTracker.js";
 import {
   AttachmentBuilder,
@@ -14,6 +15,7 @@ import {
   expandQueuedMediaPreviews,
   translateMediaPreview,
   type MediaPreviewPayload,
+  type MediaPreviewPreparation,
   type MediaPreviewTranslationOptions,
 } from "../shared/mediaPreviewExpansion.js";
 import {
@@ -21,6 +23,7 @@ import {
   isTransientPreviewFailure,
   markRetryablePreview,
   downloadMedia,
+  createBoundedPreviewFetch,
   IMAGE_EXTENSIONS,
   IMAGE_MAX_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
@@ -28,10 +31,13 @@ import {
   type DownloadedMedia,
 } from "../shared/previewMediaDownload.js";
 import { buildTranslatedPreview } from "../shared/previewPipeline.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
+import type { ExpansionInitialReply } from "../shared/stagedPreview.js";
 import type { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   fetchInstagramPageMedia,
   fetchInstagramPreview,
+  type InstagramPreviewResult,
   instagramPreviewToDocument,
   MAX_INSTAGRAM_MEDIA_ITEMS,
   resolveInstagramMirrorMedia,
@@ -43,6 +49,9 @@ import {
 
 /** 1メッセージで展開する Instagram リンクの上限。動画をメモリに保持するため TikTok と同じく絞る */
 export const MAX_INSTAGRAM_TARGETS_PER_MESSAGE = 3;
+/** 1投稿分の同時取得は保ちつつ、複数の投稿が重なっても Instagram への同時アクセスを増やさない */
+const instagramPreviewLimiter = new Bottleneck({ maxConcurrent: MAX_INSTAGRAM_TARGETS_PER_MESSAGE });
+const fetchBounded = createBoundedPreviewFetch(instagramPreviewLimiter);
 
 type LoggerLike = {
   warn: (obj: unknown, msg?: string) => void;
@@ -51,6 +60,8 @@ type LoggerLike = {
 export type InstagramPreviewPayload = MediaPreviewPayload;
 
 export type InstagramReplyBuildOptions = MediaPreviewTranslationOptions & {
+  /** 先に取得した投稿の情報と翻訳（対象が1件のときだけ渡す）。省略時はここで取得する */
+  prepared?: MediaPreviewPreparation<InstagramPreviewResult>;
   fetcher?: FetchLike;
   /** 動画・画像を添付できる合計サイズ（サーバーのブーストレベルに依存）。0 ならミラーにもアクセスしない */
   attachmentSizeLimitBytes: number;
@@ -187,18 +198,20 @@ async function buildInstagramReplyPayload(
   target: InstagramReplyTarget,
   options: InstagramReplyBuildOptions,
 ): Promise<InstagramPreviewPayload | MessageCreateOptions> {
-  const result = await fetchInstagramPreview(target, options.fetcher);
+  const result = options.prepared?.result ?? await fetchInstagramPreview(target, options.fetcher);
   if (result.status !== "ok") {
     options.log?.warn({ reason: result.reason, url: target.url }, "instagram preview fallback");
     const fallback = buildOriginalUrlReply(target.url);
     return isTransientPreviewFailure(result.reason) ? markRetryablePreview(fallback) : fallback;
   }
-  // 翻訳はメディアに依存しないため先に行い、ダウンロードしたバッファを保持する時間を短くする。
+  // 翻訳とメディアの取得は互いに依存しないので、同時に進める。
   // 保存スキーマは https URL のみ許可するため、状態には attachment:// を含まないこの文書を保存する
   // （表示切り替えは本文テキストのみ差し替えるので、メディア部分の違いは影響しない）。
   const sourceDocument = instagramPreviewToDocument(result.post);
-  const translations = await translateMediaPreview(sourceDocument, options, "instagram");
-  const media = await attachInstagramMedia(result.post, options);
+  const [translations, media] = await Promise.all([
+    options.prepared?.translations ?? translateMediaPreview(sourceDocument, options, "instagram"),
+    attachInstagramMedia(result.post, options),
+  ]);
   const built = await buildTranslatedPreview(
     instagramPreviewToDocument(result.post, media.mediaUrls ? { mediaUrls: media.mediaUrls } : {}),
     { translate: async () => translations },
@@ -211,6 +224,23 @@ async function buildInstagramReplyPayload(
     allowedMentions: { parse: [], repliedUser: false },
     ...(built.state ? { previewState: { ...built.state, document: sourceDocument } } : {}),
   } satisfies InstagramPreviewPayload;
+}
+
+/** 動画を待たずに出すカード（画像は元の URL のまま）と、投稿の情報・翻訳を用意する。 */
+async function prepareInstagramPreview(target: InstagramReplyTarget, options: InstagramReplyBuildOptions) {
+  const result = await fetchBounded(() => fetchInstagramPreview(target, options.fetcher));
+  if (!result) return undefined;
+  if (result.status !== "ok") return { prepared: { result } };
+  const document = instagramPreviewToDocument(result.post);
+  return {
+    prepared: { result, translations: translateMediaPreview(document, options, "instagram") },
+    initial: {
+      embeds: [],
+      flags: MessageFlags.IsComponentsV2 as const,
+      components: buildPreviewComponents(document, { translations: {} }),
+      allowedMentions: { parse: [] as [], repliedUser: false as const },
+    },
+  };
 }
 
 /** 渡された対象を1件ずつ順番に構築する（ダウンロードを同時に走らせない）。 */
@@ -227,6 +257,7 @@ export async function buildInstagramReplyPayloads(
 
 type InstagramExpansionDeps = {
   replyExpansion?: ExpansionReply;
+  replyInitial?: ExpansionInitialReply;
   db: CoreDeps["db"];
   log: LoggerLike;
   attachmentSizeLimitBytes: number;
@@ -251,10 +282,11 @@ export async function expandInstagramLinks(
     aiRouter: deps.aiRouter,
     guildId: message.guildId ?? deps.config?.GUILD_ID,
   };
-  await expandQueuedMediaPreviews(message, targets, {
+  await expandQueuedMediaPreviews<InstagramReplyTarget, InstagramPreviewResult>(message, targets, {
     source: "instagram",
     maxTargets: MAX_INSTAGRAM_TARGETS_PER_MESSAGE,
-    build: async (target) => (await build([target], options))[0],
+    build: async (target, prepared) => (await build([target], prepared ? { ...options, prepared } : options))[0],
+    ...(deps.replyInitial ? { prepare: (target: InstagramReplyTarget) => prepareInstagramPreview(target, options), replyInitial: deps.replyInitial } : {}),
     db: deps.db,
     replyExpansion: deps.replyExpansion,
     log: deps.log,

@@ -1,5 +1,6 @@
 import { extractGithubEmbedImageUrls, extractGithubLinksFromMessage } from "../shared/linkExtraction.js";
 import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
+import { runStaged, startStagedBuild, type StagedBuild } from "../shared/stagedPreview.js";
 import {
   buildGithubReplyPayloads,
   isTransientGithubFailure,
@@ -23,13 +24,15 @@ export function createGithubPreviewSite(
       const targets = collectGithubReplyTargets(extractGithubLinksFromMessage(message));
       const imageUrlByCanonicalUrl = extractGithubEmbedImageUrls(message);
       let results: GithubPreviewBuildResult[] = [];
+      let staged: StagedBuild<GithubPreviewBuildResult[]> | undefined;
       return {
         hasTargets: targets.length > 0,
         async build() {
           if (targets.length === 0) {
             return;
           }
-          results = await buildReplyPayloads(targets, {
+          staged = startStagedBuild<GithubPreviewBuildResult[]>((onInitial) => buildReplyPayloads(targets, {
+            ...(reply.replyInitial ? { onInitial } : {}),
             token: ctx.config.GITHUB_API_TOKEN,
             config: ctx.config,
             log: ctx.log,
@@ -39,18 +42,28 @@ export function createGithubPreviewSite(
           }).catch((error: unknown): GithubPreviewBuildResult[] => {
             ctx.log.warn({ error: String(error) }, "github preview build failed");
             return [];
-          });
+          }));
+          results = await staged.initial ?? await staged.final;
         },
         shouldSuppress: () => results.some((result) => result.status === "success"),
         async expand(run) {
           if (results.length > 0 && run.showCards) {
-            await sendGithubLinkExpansion(message, results, {
-              db: ctx.db,
-              replyExpansion: reply.replyExpansion,
-              config: ctx.config,
-              log: ctx.log,
-              aiRouter: ctx.aiRouter,
-            }, { includeFailures: true });
+            await runStaged(run, async (initialSent) => {
+              if (reply.replyInitial) {
+                for (const [index, result] of results.entries()) {
+                  if (staged?.settled()) break;
+                  await reply.replyInitial(message, `github:${index}`, result.payload);
+                }
+                initialSent();
+              }
+              await sendGithubLinkExpansion(message, await staged?.final ?? results, {
+                db: ctx.db,
+                replyExpansion: reply.replyExpansion,
+                config: ctx.config,
+                log: ctx.log,
+                aiRouter: ctx.aiRouter,
+              }, { includeFailures: true });
+            });
           } else if (results.some((result) => result.status === "error" && isTransientGithubFailure(result.reason))) {
             await reply.deferExpansion(message, "github:retry");
           }

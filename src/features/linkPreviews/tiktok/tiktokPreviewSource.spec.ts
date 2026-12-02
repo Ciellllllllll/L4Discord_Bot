@@ -409,3 +409,56 @@ assert.equal(normalizeTikwmResponse({ code: -1, msg: "not found" }).status, "fal
   });
   assert.deepEqual(events, ["translate", "download:https://cdn.example/video.mp4"]);
 }
+
+// 先に取得した URL が失効していたら取り直す。容量超過では取り直さない
+for (const { status, size, expectedLookups, attached } of [
+  { status: 403, size: 1, expectedLookups: 1, attached: true },
+  { status: 200, size: 2_048, expectedLookups: 0, attached: false },
+]) {
+  let lookups = 0;
+  const normalized = normalizeTikwmResponse(apiData);
+  assert.equal(normalized.status, "ok");
+  const [built] = await buildTikTokReplyPayloads([{ url: "https://www.tiktok.com/@user/video/123" }], {
+    fetcher: async (url) => {
+      if (url.startsWith("https://www.tikwm.com/")) {
+        lookups += 1;
+        return new Response(JSON.stringify({ ...apiData, data: { ...apiData.data, play: "https://cdn.example/fresh.mp4" } }), { status: 200 });
+      }
+      if (url.endsWith("/fresh.mp4")) return new Response(new Uint8Array([1]), { status: 200, headers: { "content-type": "video/mp4" } });
+      return new Response(new Uint8Array(size), { status, headers: { "content-type": url.endsWith(".mp4") ? "video/mp4" : "image/jpeg" } });
+    },
+    attachmentSizeLimitBytes: 1_024,
+    prepared: { result: normalized },
+    translate: async () => ({ translations: {} }),
+  });
+  assert.equal(lookups, expectedLookups);
+  assert.equal((built as TikTokPreviewPayload).files.some((file) => file.name === "tiktok-preview.mp4"), attached);
+}
+
+// 動画は取れてアイコンだけ失効していたら、アイコンだけ取り直す（動画は取り直さない）
+for (const videoSize of [1, 2_048]) {
+  const requests: string[] = [];
+  const normalized = normalizeTikwmResponse(apiData);
+  assert.equal(normalized.status, "ok");
+  if (normalized.status !== "ok") throw new Error("unreachable");
+  const prepared = { ...normalized, video: { ...normalized.video, author: { ...normalized.video.author, avatarUrl: "https://cdn.example/old-avatar.jpg" } } };
+  const [built] = await buildTikTokReplyPayloads([{ url: "https://www.tiktok.com/@user/video/123" }], {
+    fetcher: async (url) => {
+      requests.push(url);
+      if (url.startsWith("https://www.tikwm.com/")) {
+        return new Response(JSON.stringify({ ...apiData, data: { ...apiData.data, author: { ...apiData.data.author, avatar: "https://cdn.example/new-avatar.jpg" } } }), { status: 200 });
+      }
+      if (url.endsWith("/old-avatar.jpg")) return new Response(null, { status: 403 });
+      const video = url === prepared.video.playUrl;
+      return new Response(new Uint8Array(video ? videoSize : 1), { status: 200, headers: { "content-type": video ? "video/mp4" : "image/jpeg" } });
+    },
+    attachmentSizeLimitBytes: 1_024,
+    prepared: { result: prepared },
+    translate: async () => ({ translations: {} }),
+  });
+  const payload = built as TikTokPreviewPayload;
+  assert.ok(payload.files.some((file) => file.name === "tiktok-avatar.jpg"));
+  assert.ok(requests.includes("https://cdn.example/new-avatar.jpg"));
+  assert.equal(requests.filter((url) => url === prepared.video.playUrl).length, 1);
+  assert.equal(requests.filter((url) => url.startsWith("https://www.tikwm.com/")).length, 1);
+}
