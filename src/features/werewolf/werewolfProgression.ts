@@ -248,6 +248,13 @@ function clearDeadline(sessionId: string): void {
   timers.delete(sessionId);
 }
 
+// 人狼ゲーム: 終了時に、全セッションの締め切りタイマーを止める。進行状態は DB に残り、次回起動時に復元する。
+function stopWerewolfTimers(): void {
+  for (const sessionId of [...timers.keys()]) {
+    clearDeadline(sessionId);
+  }
+}
+
 export {
   createRoleThreads,
   postNightUis,
@@ -256,4 +263,5 @@ export {
   finalizeVoting,
   finishGame,
   scheduleDeadline,
+  stopWerewolfTimers,
 };

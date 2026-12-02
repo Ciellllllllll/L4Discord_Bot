@@ -3,15 +3,15 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import kuromoji from "kuromoji";
 import type { IpadicToken } from "kuromoji";
-import { buildSentencePattern } from "../features/pacchi/pacchi.japaneseLearning.js";
+import { buildSentencePattern } from "../features/pacchi/pacchiJapaneseLearning.js";
 import type {
   PacchiCooccurrenceExportEntry,
   PacchiExportData,
   PacchiLexiconExportEntry,
   PacchiSentencePatternExportEntry,
   PacchiUserDictionaryExportEntry,
-} from "../features/pacchi/pacchi.types.js";
-import type { AnalyzeMorphResponse, JapaneseMorphToken } from "../features/japaneseAnalysis/japaneseAnalysis.types.js";
+} from "../features/pacchi/pacchiTypes.js";
+import type { AnalyzeMorphResponse, JapaneseMorphToken } from "../features/japaneseAnalysis/japaneseAnalysisTypes.js";
 
 const require = createRequire(import.meta.url);
 const COUNT_MAX = 100_000_000;

@@ -1,6 +1,6 @@
 import { DiscordAPIError, MessageFlags, type ButtonInteraction, type Guild, type GuildMember, type TextChannel } from "discord.js";
 import { buildExecutionAuditReason, clampTimeoutMs } from "./executionConstants.js";
-import type { ExecutionAction, ExecutionFlowState } from "./executionFlow.types.js";
+import type { ExecutionAction, ExecutionFlowState } from "./executionFlowTypes.js";
 import type { OpenPollFlow } from "./flowLifecycle.js";
 import { formatDurationLabelJa } from "./pollFlowHelpers.js";
 import { deleteFlowMessagesQuietly, executionTimers, timerKey, saveFullState, type ExecutionFlowDeps, type OpenExecutionFlowRow } from "./executionFlowCore.js";

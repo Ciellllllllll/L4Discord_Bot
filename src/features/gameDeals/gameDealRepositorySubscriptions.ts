@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
 import { nowIso } from "../../core/db/nowIso.js";
 import type {
   GameDealPlatform,
@@ -6,11 +7,12 @@ import type {
   GameDealSubscriptionHit,
 } from "./gameDealTypes.js";
 import { type NotificationRow, type SubRow, toSub } from "./gameDealRepositoryShared.js";
-import { GameDealRepositoryChannels } from "./gameDealRepositoryChannels.js";
 
 // ゲームセール通知の購読と通知履歴。
 
-export class GameDealRepositorySubscriptions extends GameDealRepositoryChannels {
+export class GameDealRepositorySubscriptions {
+  constructor(private readonly pool: Pool) {}
+
   async addSubscription(input: {
     guildId: string;
     channelId: string;

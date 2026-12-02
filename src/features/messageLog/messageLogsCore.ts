@@ -1,7 +1,7 @@
 import { extname } from "node:path";
 import type { Message, PartialMessage } from "discord.js";
 import type { Pool } from "pg";
-import { snowflakeToBigInt } from "../../core/snowflake.js";
+import { normalizeSnowflake, snowflakeToBigInt } from "../../core/snowflake.js";
 
 const IMAGE_EXTENSIONS = new Set([
   ".png",
@@ -26,11 +26,6 @@ export type MessageLogIngestOptions = {
 function utcNowIso(): string {
   return new Date().toISOString();
 }
-function normalizeSnowflake(value: unknown): string | null {
-  const s = String(value ?? "").trim();
-  return /^\d+$/.test(s) ? s : null;
-}
-
 function snowflakeToBigIntOrNull(id: string | null | undefined): bigint | null {
   if (!id) return null;
   try {

@@ -1,0 +1,53 @@
+import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
+import { buildWebReplyPayloads, sendWebLinkExpansion, type WebPreviewBuildResult } from "./webLinkExpansion.js";
+import { collectWebReplyTargets, extractWebLinks, MAX_WEB_PREVIEWS } from "./webPreviewSource.js";
+
+export type WebPreviewSiteDeps = { buildWebReplyPayloads?: typeof buildWebReplyPayloads };
+
+// リンクプレビュー: 汎用のリンク。取得できたときだけ公式 Embed を抑制するので、抑制の前にカードを作る。
+export function createWebPreviewSite(
+  ctx: LinkPreviewHandlerDeps,
+  reply: LinkPreviewReplyDeps,
+  deps: WebPreviewSiteDeps,
+): LinkPreviewSite {
+  const buildReplyPayloads = deps.buildWebReplyPayloads ?? buildWebReplyPayloads;
+  return {
+    hasLinks: (message) => collectWebReplyTargets(extractWebLinks(message.content)).length > 0,
+    open(message) {
+      const allTargets = collectWebReplyTargets(extractWebLinks(String(message.content || "")));
+      const targets = allTargets.slice(0, MAX_WEB_PREVIEWS);
+      const overflow = allTargets.slice(MAX_WEB_PREVIEWS);
+      let results: WebPreviewBuildResult[] = [];
+      return {
+        hasTargets: targets.length > 0,
+        async build() {
+          if (targets.length === 0) {
+            return;
+          }
+          results = await buildReplyPayloads(targets, {
+            config: ctx.config,
+            log: ctx.log,
+            aiRouter: ctx.aiRouter,
+            guildId: message.guildId ?? ctx.config.GUILD_ID,
+          }).catch((error: unknown): WebPreviewBuildResult[] => {
+            ctx.log.warn({ error: String(error) }, "web preview build failed");
+            return [];
+          });
+        },
+        shouldSuppress: () => results.some((result) => result.status === "success"),
+        async expand(run) {
+          // 抑制した投稿では、取得できなかったリンクも Embed の代わりのカードを出す
+          // （抑制していなければカードを出さず、公式の Embed を残す）
+          if (results.length > 0 && run.showCards) {
+            await sendWebLinkExpansion(message, results, {
+              db: ctx.db,
+              replyExpansion: reply.replyExpansion,
+              log: ctx.log,
+            }, { includeFailures: true, overflow });
+          }
+          return results.length > 0;
+        },
+      };
+    },
+  };
+}

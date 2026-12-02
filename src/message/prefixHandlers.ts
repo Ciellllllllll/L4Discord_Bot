@@ -7,8 +7,8 @@ import { isVersionAllowed, versionBlockedMessage } from "../core/semverGate.js";
 import { buildSetupEntryButtonRow } from "../features/panelHub/setupWizard.js";
 import { reloadPanelsFromGuildSettings } from "../features/panelHub/panelService.js";
 import { runNologToggleAndBuildEmbed } from "../features/messageLog/messageLogNolog.js";
-import { handlePacchiPrefixMessage } from "../features/pacchi/pacchi.prefix.js";
-import { createLolWatcherRepository } from "../features/lolWatcher/lolWatcher.repository.js";
+import { handlePacchiPrefixMessage } from "../features/pacchi/pacchiPrefix.js";
+import { createLolWatcherRepository } from "../features/lolWatcher/lolWatcherRepository.js";
 
 const PREFIX = "!";
 

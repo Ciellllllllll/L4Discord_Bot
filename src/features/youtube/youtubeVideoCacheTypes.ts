@@ -1,4 +1,4 @@
-import type { YouTubeVideoCacheMediaMode, YouTubeVideoCacheReference } from "./youtubeVideoCache.repository.js";
+import type { YouTubeVideoCacheMediaMode, YouTubeVideoCacheReference } from "./youtubeVideoCacheRepository.js";
 
 // YouTube 動画キャッシュで共有する型。
 

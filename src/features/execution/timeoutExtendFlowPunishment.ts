@@ -1,7 +1,7 @@
 import { DiscordAPIError, type ButtonInteraction, type Guild, type GuildMember, type TextChannel } from "discord.js";
 import { clampTimeoutMs } from "./executionConstants.js";
 import { buildTimeoutExtendAuditReason, durationLabelJa, deleteTeFlowMessagesQuietly, type TimeoutExtendFlowDeps } from "./timeoutExtendFlowCore.js";
-import type { TimeoutExtendFlowState } from "./timeoutExtendFlow.types.js";
+import type { TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 import type { OpenPollFlow } from "./flowLifecycle.js";
 
 // タイムアウト延長の実行まわり。

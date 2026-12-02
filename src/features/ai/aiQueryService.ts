@@ -13,7 +13,7 @@ import {
 } from "discord.js";
 import type { AppConfig } from "../../core/config.js";
 import type { CoreDeps } from "../../core/deps.js";
-import type { IVcRankingRepository } from "../../adapters/legacyDb/vcRankingRepository.js";
+import type { VcRankingRepository } from "../../adapters/legacyDb/vcRankingRepository.js";
 import type { ChatMessage } from "./chatTypes.js";
 import type { VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 import type { AiProviderRouter } from "./aiProviderRouter.js";
@@ -106,7 +106,7 @@ function localLlmQueueForConfig(config: AppConfig): LocalLlmQueue {
 // 履歴管理パネル) が vcTemp / vcRanking / db も必要とするため、クラス全体ではこの統合セットを受け取る。
 export type AiQueryServiceDeps =
   & Pick<CoreDeps, "config" | "db" | "aiHistoryDb" | "log" | "client">
-  & { aiRouter: AiProviderRouter; vcTemp: VcTemporaryChannelManager; vcRanking: IVcRankingRepository };
+  & { aiRouter: AiProviderRouter; vcTemp: VcTemporaryChannelManager; vcRanking: VcRankingRepository };
 
 export class AiQueryService {
   private readonly promptStore: UserPromptStore;
@@ -168,7 +168,10 @@ export class AiQueryService {
   }
 
   private touchHistoryAdminPanel(): void {
-    void sendOrReconnectAiHistoryAdminPanel(this.ctx);
+    // 管理パネルの更新は補助処理なので、AI の回答を待たせない。失敗しても回答は成立するため、ログだけ残す。
+    void sendOrReconnectAiHistoryAdminPanel(this.ctx).catch((err) => {
+      this.ctx.log.warn({ err }, "ai history admin panel update failed");
+    });
   }
 
   private async buildQuestionMessages(

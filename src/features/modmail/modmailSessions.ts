@@ -35,9 +35,25 @@ function cleanupPendingModmailTicketContexts(): void {
   }
 }
 
-setInterval(() => {
-  cleanupPendingModmailTicketContexts();
-}, CLEAN_MS).unref?.();
+let cleanupTimer: NodeJS.Timeout | null = null;
+
+// Modmail: 期限切れデータの定期削除を始める。すでに動いているときは何もしない。
+export function startPendingModmailTicketCleanup(): void {
+  if (cleanupTimer) {
+    return;
+  }
+  cleanupTimer = setInterval(cleanupPendingModmailTicketContexts, CLEAN_MS);
+  cleanupTimer.unref();
+}
+
+// Modmail: 期限切れデータの定期削除を止める。
+export function stopPendingModmailTicketCleanup(): void {
+  if (!cleanupTimer) {
+    return;
+  }
+  clearInterval(cleanupTimer);
+  cleanupTimer = null;
+}
 
 export function markCloseButtonFired(key: string): boolean {
   if (closeButtonFired.has(key)) return false;

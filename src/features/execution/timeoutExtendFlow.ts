@@ -14,7 +14,7 @@ import {
   TE_POLL2_SECONDS,
   TIMEOUT_EXTEND_FLOW_KIND,
 } from "./timeoutExtendConstants.js";
-import { parseTimeoutExtendFlowState, type TimeoutExtendFlowState } from "./timeoutExtendFlow.types.js";
+import { parseTimeoutExtendFlowState, type TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 import {
   disablePollMessage,
   postPollAdminRequest,

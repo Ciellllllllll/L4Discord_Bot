@@ -1,3 +1,6 @@
+import type { AiProvider, AiRoutePreference, OpenAiModelPreference } from "./providerTypes.js";
+import type { ChatMessage } from "./chatTypes.js";
+
 // AI ルータのタスク・フォールバック理由の型。
 // aiProviderRouter.ts と aiRouterHelpers.ts の循環 import を避けるため、両方がここを参照する。
 
@@ -31,3 +34,48 @@ export type AiFallbackReason =
   | "openai_timeout"
   | "openai_invalid_response"
   | "openai_model_fallback";
+
+export type AiChatResult = {
+  content: string;
+  ms: number;
+  model: string;
+  provider: AiProvider;
+  usageTotalTokens?: number;
+  fallbackReason?: AiFallbackReason;
+};
+
+export type AiRouterStatus = {
+  preferredProvider: AiProvider;
+  preferredOpenAiModel: OpenAiModelPreference;
+  effectiveProvider: AiProvider;
+  effectiveModel?: string;
+  fallbackReason?: AiFallbackReason;
+  effectiveTokens?: number;
+  resetAtUtc: string;
+};
+
+export type AiRouterChatOptions = {
+  imageDataUrl?: string;
+  signal?: AbortSignal;
+  thinking: boolean;
+  sanitizeOutput?: boolean;
+  temperature?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+};
+
+// 提供元に依頼した結果。失敗したときは、代わりに DeepSeek を使う理由を返す。
+export type AiAttemptOutcome =
+  | { ok: true; result: AiChatResult }
+  | { ok: false; reason: AiFallbackReason };
+
+// AI の提供元1つ分の処理。
+export type AiProviderModule = {
+  getStatus(preference: AiRoutePreference): Promise<Omit<AiRouterStatus, "preferredProvider" | "preferredOpenAiModel">>;
+  attempt(
+    task: AiTask,
+    messages: ChatMessage[],
+    options: AiRouterChatOptions,
+    preference: AiRoutePreference,
+  ): Promise<AiAttemptOutcome>;
+};

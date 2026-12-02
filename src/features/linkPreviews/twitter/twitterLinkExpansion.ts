@@ -11,7 +11,7 @@ import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
-import { savePreviewTranslationState } from "../shared/previewState.repository.js";
+import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
   type PreviewDocumentTranslations,
@@ -24,6 +24,7 @@ import {
   type TweetPreview,
   type TwitterReplyTarget,
 } from "./twitterPreviewSource.js";
+import { compactText } from "../shared/urlUtils.js";
 import { extractSteamLinks } from "../steam/steamPreviewSource.js";
 
 type LoggerLike = {
@@ -59,13 +60,6 @@ export function buildTwitterFallbackReply(vxUrls: readonly string[]): MessageCre
     flags: MessageFlags.SuppressEmbeds,
     allowedMentions: { parse: [], repliedUser: false },
   };
-}
-
-function compactText(text: string, maxLength: number): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  return normalized.length <= maxLength
-    ? normalized
-    : `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
 function compactQuoteTranslation(bundle: PreviewDocumentTranslations): PreviewDocumentTranslations {

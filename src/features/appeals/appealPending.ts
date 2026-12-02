@@ -23,7 +23,25 @@ function cleanupPendingAppealStartContexts(): void {
   }
 }
 
-setInterval(cleanupPendingAppealStartContexts, CLEANUP_MS).unref?.();
+let cleanupTimer: NodeJS.Timeout | null = null;
+
+// 異議申し立て: 期限切れデータの定期削除を始める。すでに動いているときは何もしない。
+export function startPendingAppealCleanup(): void {
+  if (cleanupTimer) {
+    return;
+  }
+  cleanupTimer = setInterval(cleanupPendingAppealStartContexts, CLEANUP_MS);
+  cleanupTimer.unref();
+}
+
+// 異議申し立て: 期限切れデータの定期削除を止める。
+export function stopPendingAppealCleanup(): void {
+  if (!cleanupTimer) {
+    return;
+  }
+  clearInterval(cleanupTimer);
+  cleanupTimer = null;
+}
 
 export function createPendingAppealStartContext(input: {
   guildId: string;

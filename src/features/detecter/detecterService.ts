@@ -13,14 +13,13 @@ import {
   type TextChannel,
   type User,
 } from "discord.js";
-import { randomUUID } from "node:crypto";
 import type { CoreDeps } from "../../core/deps.js";
-import { nowIso } from "../../core/db/nowIso.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { normalizeSnowflake } from "../../core/snowflake.js";
 import { TtlStore } from "../../core/ttlStore.js";
 import { createPendingAppealStartContext } from "../appeals/appealPending.js";
 import { buildAppealStartRows } from "../appeals/appealUi.js";
+import { insertDetecterIncident } from "./detecterIncidentRepo.js";
 import { resolveModLogChannelId } from "./modLog.js";
 import {
   extractPublicExecutionApprover,
@@ -256,21 +255,14 @@ export class DetecterService {
 
     let row: { id: string } | undefined;
     try {
-      row = await this.ctx.db
-        .insertInto("detecter_incidents")
-        .values({
-          id: randomUUID(),
-          guild_id: event.guildId,
-          audit_entry_id: auditKey,
-          executor_id: event.actorUserId || normalizeSnowflake(cfg.OWNER_ID) || "unknown",
-          target_id: event.targetUserId,
-          action_type: event.punishmentType,
-          reason,
-          appeal_ticket_id: null,
-          created_at: nowIso() as unknown as Date,
-        })
-        .returning("id")
-        .executeTakeFirst();
+      row = await insertDetecterIncident(this.ctx, {
+        guildId: event.guildId,
+        auditEntryId: auditKey,
+        executorId: event.actorUserId || normalizeSnowflake(cfg.OWNER_ID) || "unknown",
+        targetId: event.targetUserId,
+        actionType: event.punishmentType,
+        reason,
+      });
     } catch (err) {
       this.ctx.log.warn({ err, auditKey }, "detecter: insert incident failed");
     }

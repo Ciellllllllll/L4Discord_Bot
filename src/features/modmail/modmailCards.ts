@@ -1,10 +1,6 @@
 import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload } from "../../core/componentCard.js";
+import { trimMax } from "../../core/text.js";
 import { MM_OPEN, ticketDisplayCode, type ModmailThreadRow } from "./modmailRepository.js";
-
-export function trimMax(text: string, n: number): string {
-  const s = text.trim();
-  return s.length <= n ? s : `${s.slice(0, n - 1)}…`;
-}
 
 export function formatDiscordTime(isoOrDate: string | Date): string {
   const ms = new Date(isoOrDate).getTime();

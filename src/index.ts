@@ -7,6 +7,7 @@ if (process.platform === "win32") {
 }
 
 import { PostgresVcRankingRepository } from "./adapters/legacyDb/postgresVcRankingRepository.js";
+import { botLinkAppealToDetecterIncident } from "./bot/appealDetecterWiring.js";
 import { botCancelPendingModmailReplies } from "./bot/appealModmailWiring.js";
 import { CLIENT_INTENT_NAMES, createDiscordClient } from "./bot/createClient.js";
 import type { BotContext } from "./bot/context.js";
@@ -19,7 +20,7 @@ import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
 import { getReleaseBundleForLog } from "./core/releaseVersions.js";
 import { copyAutomodFromGuildSettingsIfMissing } from "./features/moderation/copyAutomodFromGuildSettings.js";
-import { bindPostgresSenryuRepository } from "./features/senryu/senryu.message-handler.js";
+import { bindPostgresSenryuRepository } from "./features/senryu/senryuMessageHandler.js";
 import { VcTemporaryChannelManager } from "./features/vc/vcTemporaryChannelManager.js";
 import { createPostgresVcTempPersistence } from "./features/vc/vcTempPersistence.js";
 
@@ -90,6 +91,7 @@ async function main(): Promise<void> {
     vcRanking: new PostgresVcRankingRepository(vcTimePgPool, config.VC_TIME_RANKING_TIMEZONE),
     vcTemp,
     cancelPendingModmailReplies: botCancelPendingModmailReplies,
+    linkAppealToDetecterIncident: botLinkAppealToDetecterIncident,
   };
   log.debug("repositories: PostgreSQL schemas selected for tickets, message log, attachments, VC, AI history, automoderation, reminders");
 

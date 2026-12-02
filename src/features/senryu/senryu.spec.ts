@@ -8,21 +8,21 @@ import {
   normalizeSenryuText,
   replySenryu,
   stripSpoilerMarkers,
-} from "./senryu.text.js";
+} from "./senryuText.js";
 import {
   buildSenryuAiReviewUserBlock,
   formatKuromojiSpanForAiReview,
   parseSenryuAiReviewVerdict,
-} from "./senryu.aiReview.js";
+} from "./senryuAiReview.js";
 import {
   detectFirst575,
   extractAll575,
   pickSenryuCandidate,
   senryuCandidate575MismatchScore,
-} from "./senryu.detector.js";
-import { senryuCandidateMatchesJsHaiku575 } from "./senryu.jsHaikuVerify.js";
-import { buildSenryuReviewContextExcerpt } from "./senryu.reviewContext.js";
-import type { KuromojiToken } from "./senryu.types.js";
+} from "./senryuDetector.js";
+import { senryuCandidateMatchesJsHaiku575 } from "./senryuJsHaikuVerify.js";
+import { buildSenryuReviewContextExcerpt } from "./senryuReviewContext.js";
+import type { KuromojiToken } from "./senryuTypes.js";
 
 function tok(
   surface: string,

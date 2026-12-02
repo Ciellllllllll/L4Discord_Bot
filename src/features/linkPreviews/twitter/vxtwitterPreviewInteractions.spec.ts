@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { ComponentType } from "discord.js";
-import type { PreviewTranslationState } from "../shared/previewState.repository.js";
+import type { PreviewTranslationState } from "../shared/previewStateRepository.js";
 import { handleVxTwitterPreviewButton } from "./vxtwitterPreviewInteractions.js";
 
 const legacyTweet = {

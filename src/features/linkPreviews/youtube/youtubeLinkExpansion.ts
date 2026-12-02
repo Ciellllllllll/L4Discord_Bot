@@ -10,11 +10,11 @@ import {
 import type { CoreDeps } from "../../../core/deps.js";
 import type { AppConfig } from "../../../core/config.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
-import { PostgresYouTubeVideoCacheRepository, YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError } from "../../youtube/youtubeVideoCache.repository.js";
+import { PostgresYouTubeVideoCacheRepository, YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError } from "../../youtube/youtubeVideoCacheRepository.js";
 import type {
   saveYouTubeVideoCacheReferenceForPost,
   YouTubeVideoCachePostMedia,
-} from "../../youtube/youtubeVideoCache.service.js";
+} from "../../youtube/youtubeVideoCacheService.js";
 import {
   isGoogleVideoMediaUrl,
   resolveYouTubeVideoMedia,
@@ -26,7 +26,7 @@ import { buildPreviewComponents } from "../shared/previewRenderer.js";
 import { replacePreviewMedia } from "../../../core/previewMedia.js";
 import { waitForNativeYouTubeEmbed } from "./youtubeNativeEmbedWait.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
-import { savePreviewTranslationState } from "../shared/previewState.repository.js";
+import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
   type PreviewDocumentTranslations,

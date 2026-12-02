@@ -5,6 +5,6 @@ export type VcRankEntry = {
   seconds: number;
 };
 
-export interface IVcRankingRepository {
+export interface VcRankingRepository {
   getRanking(guildId: string, period: VcRankPeriod): Promise<VcRankEntry[]>;
 }

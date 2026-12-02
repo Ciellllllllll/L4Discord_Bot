@@ -10,7 +10,7 @@ import {
   POLL2_LABEL,
 } from "./executionConstants.js";
 import { tallyChoices } from "./twoStagePollTally.js";
-import type { ExecutionAction, ExecutionFlowState } from "./executionFlow.types.js";
+import type { ExecutionAction, ExecutionFlowState } from "./executionFlowTypes.js";
 import { editPollMessagesStopped } from "./pollFlowHelpers.js";
 import type { ExecutionFlowDeps } from "./executionFlowCore.js";
 

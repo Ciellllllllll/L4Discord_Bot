@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type TextChannel } from "discord.js";
-import { nowIso } from "../../core/db/nowIso.js";
 import { isAdmin } from "../../core/permission.js";
 import { EXECUTION_FLOW_KIND, EXEC_APPROVAL_PREFIX, EXEC_VOTE_PREFIX } from "./executionConstants.js";
-import type { ExecutionFlowState } from "./executionFlow.types.js";
+import type { ExecutionFlowState } from "./executionFlowTypes.js";
 import { memberHasRoleId, type ExecutionFlowDeps } from "./executionFlowCore.js";
 import {
   beginInitialPrecheck,
@@ -12,6 +11,7 @@ import {
   scheduleAdminWait,
   executionOrchestrator,
 } from "./executionFlow.js";
+import { deletePollFlowQuietly, insertOpenPollFlow, replyPollFlowStartFailure } from "./pollFlowHelpers.js";
 
 // 処刑フローの入口。
 
@@ -90,26 +90,21 @@ export async function startExecutionFlow(
   };
 
   try {
-    await ctx.db
-      .insertInto("polls")
-      .values({
-        id: flowId,
-        guild_id: guild.id,
-        channel_id: textChannel.id,
-        message_id: null,
-        kind: EXECUTION_FLOW_KIND,
-        status: "open",
-        state: JSON.stringify(baseState) as unknown as Record<string, unknown>,
-        ends_at: null,
-        created_at: nowIso() as unknown as Date,
-        updated_at: nowIso() as unknown as Date,
-        state_revision: 0,
-      })
-      .execute();
+    await insertOpenPollFlow(ctx, {
+      flowId,
+      guildId: guild.id,
+      channelId: textChannel.id,
+      kind: EXECUTION_FLOW_KIND,
+      state: baseState,
+    });
   } catch (err) {
     releaseExecutionTarget(flowId);
-    ctx.log.error({ err, flowId, phase: baseState.phase, guildId: guild.id }, "execution: create flow failed");
-    await interaction.editReply({ content: "フローの開始に失敗しました。" });
+    await replyPollFlowStartFailure(
+      interaction,
+      ctx,
+      { err, flowId, phase: baseState.phase, guildId: guild.id },
+      "execution: create flow failed",
+    );
     return;
   }
 
@@ -133,9 +128,13 @@ export async function startExecutionFlow(
     }
   } catch (err) {
     releaseExecutionTarget(flowId);
-    await ctx.db.deleteFrom("polls").where("id", "=", flowId).execute().catch(() => undefined);
-    ctx.log.error({ err, flowId, phase: baseState.phase, guildId: guild.id }, "execution: begin failed");
-    await interaction.editReply({ content: "フローの開始に失敗しました。" });
+    await deletePollFlowQuietly(ctx, flowId);
+    await replyPollFlowStartFailure(
+      interaction,
+      ctx,
+      { err, flowId, phase: baseState.phase, guildId: guild.id },
+      "execution: begin failed",
+    );
     return;
   }
   await interaction.editReply({ content: "処刑投票を開始しました。" });

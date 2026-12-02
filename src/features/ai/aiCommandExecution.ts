@@ -5,7 +5,7 @@ import {
   type TextBasedChannel,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import type { IVcRankingRepository, VcRankPeriod } from "../../adapters/legacyDb/vcRankingRepository.js";
+import type { VcRankingRepository, VcRankPeriod } from "../../adapters/legacyDb/vcRankingRepository.js";
 import { vcCreatorErrText, type VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 
 const ALLOWED_ACTIONS = new Set(["create_vc", "vc_ranking"]);
@@ -84,7 +84,7 @@ export type AiCommandExecResult = {
 // AI コマンド実行が使う依存。aiRouter は使わない。
 type AiCommandExecutionDeps =
   & Pick<CoreDeps, "config" | "log">
-  & { vcTemp: VcTemporaryChannelManager; vcRanking: IVcRankingRepository };
+  & { vcTemp: VcTemporaryChannelManager; vcRanking: VcRankingRepository };
 
 export async function runAiSlashCommand(ctx: AiCommandExecutionDeps, params: {
   guild: Guild | null;

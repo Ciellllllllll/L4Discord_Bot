@@ -1,5 +1,5 @@
 import { Innertube } from "youtubei.js";
-import { toUnnotifiedEntries } from "./youtubeWatcher.repository.js";
+import { toUnnotifiedEntries } from "./youtubeWatcherRepository.js";
 import type { YouTubeFeedEntry } from "./youtubeRss.js";
 
 /**

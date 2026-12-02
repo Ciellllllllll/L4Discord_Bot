@@ -2,7 +2,7 @@ import type { Message } from "discord.js";
 import type { CoreDeps } from "../../../core/deps.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { PreviewDocument } from "./previewDocument.js";
-import type { PreviewTranslationStateV1 } from "./previewState.repository.js";
+import type { PreviewTranslationStateV1 } from "./previewStateRepository.js";
 import type { PreviewDocumentTranslations } from "./previewTranslationGate.js";
 import { buildGithubReplyPayloads } from "../github/githubLinkExpansion.js";
 import { parseGithubUrl } from "../github/githubPreviewSource.js";

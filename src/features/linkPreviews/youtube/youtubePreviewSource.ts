@@ -4,6 +4,7 @@ import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLi
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
 import {
   asRecord,
+  compactText,
   ensureScheme,
   numberValue,
   safeHttpsUrl as sharedSafeHttpsUrl,
@@ -262,10 +263,6 @@ export async function fetchYouTubePreview(target: YouTubeReplyTarget, options: Y
   return result;
 }
 
-function compactText(value: string, max: number): string {
-  const text = value.replace(/\s+/g, " ").trim();
-  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
-}
 function publishedAt(value: string | undefined): string | null {
   const timestamp = value ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) ? `<t:${Math.floor(timestamp / 1_000)}:D>` : null;

@@ -1,7 +1,15 @@
 import { URL } from "node:url";
 import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
-import { ensureScheme, hostWithoutWww, safeHttpsUrl as sharedSafeHttpsUrl, stripUrlTail } from "../shared/urlUtils.js";
+import {
+  asRecord,
+  compactText,
+  ensureScheme,
+  hostWithoutWww,
+  safeHttpsUrl as sharedSafeHttpsUrl,
+  stringValue,
+  stripUrlTail,
+} from "../shared/urlUtils.js";
 
 const VX_DOMAIN = "vxtwitter.com";
 const X_DOMAINS = new Set([
@@ -128,14 +136,6 @@ export function collectTwitterReplyTargets(links: readonly string[]): TwitterRep
     targets.push({ vxUrl, screenName: parsed?.screenName, statusId: parsed?.id });
   }
   return targets;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
 function numberValue(value: unknown): number | undefined {
@@ -328,13 +328,6 @@ export async function fetchFixTweetPreview(
   } catch (err) {
     return { status: "fallback", reason: err instanceof Error ? (err.name === "TimeoutError" ? "AbortError" : err.name) : "fetch_error" };
   }
-}
-
-function compactText(text: string, maxLength: number): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  return normalized.length <= maxLength
-    ? normalized
-    : `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
 }
 
 function formatDate(timestamp: number | undefined): string | null {

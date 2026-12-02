@@ -1,4 +1,5 @@
 import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload } from "../../core/componentCard.js";
+import { trimMax } from "../../core/text.js";
 import {
   ChannelType,
   type Guild,
@@ -44,7 +45,6 @@ import {
   buildParentTicketCard,
   formatDiscordTime,
   splitDiscordText,
-  trimMax,
 } from "./modmailCards.js";
 
 export type { ModmailThreadRow };

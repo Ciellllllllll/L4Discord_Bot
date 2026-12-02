@@ -218,4 +218,56 @@ export class AiHistoryStore {
       .where("user_id", "=", userId)
       .execute();
   }
+
+  // 履歴管理パネル: 履歴があるユーザーを、最近使った順に並べる。
+  async listUserIds(guildId: string): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom("ai_history")
+      .select(["user_id", sql<string>`max(created_at)`.as("last_at")])
+      .where("guild_id", "=", guildId)
+      .groupBy("user_id")
+      .orderBy(sql`max(created_at)`, "desc")
+      .execute();
+    return rows.map((row) => row.user_id);
+  }
+
+  // 履歴管理パネル: ユーザーの全履歴を古い順に読み込む。
+  async loadUserRows(guildId: string, userId: string): Promise<{ id: string; role: string; content: string }[]> {
+    return this.db
+      .selectFrom("ai_history")
+      .select(["id", "role", "content"])
+      .where("guild_id", "=", guildId)
+      .where("user_id", "=", userId)
+      .orderBy("created_at", "asc")
+      .execute();
+  }
+
+  // 履歴管理パネル: 古い順に並べた履歴のうち、指定した範囲を削除し、削除した件数を返す。
+  async deleteRanges(guildId: string, userId: string, ranges: { start: number; end: number }[]): Promise<number> {
+    const rows = await this.loadUserRows(guildId, userId);
+    if (!rows.length || !ranges.length) {
+      return 0;
+    }
+    const deleteIndexes = new Set<number>();
+    for (const range of ranges) {
+      for (let i = range.start; i <= range.end; i += 1) {
+        deleteIndexes.add(i);
+      }
+    }
+    const ids = [...deleteIndexes]
+      .filter((i) => i >= 0 && i < rows.length)
+      .map((i) => rows[i]!.id);
+    if (!ids.length) {
+      return 0;
+    }
+    const uniqueIds = [...new Set(ids)];
+    await this.db.deleteFrom("ai_history").where("id", "in", uniqueIds).execute();
+    return uniqueIds.length;
+  }
+
+  // 履歴管理パネル: サーバー内の全履歴を削除し、削除した件数を返す。
+  async clearGuild(guildId: string): Promise<number> {
+    const result = await this.db.deleteFrom("ai_history").where("guild_id", "=", guildId).executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0);
+  }
 }

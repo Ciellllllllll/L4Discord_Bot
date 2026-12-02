@@ -1,5 +1,6 @@
 import { type Guild, type GuildEmoji } from "discord.js";
 import type { AppConfig } from "../../core/config.js";
+import { normalizeSnowflake } from "../../core/snowflake.js";
 
 // リアクションロールの値オブジェクトと文字列パース。
 
@@ -17,11 +18,6 @@ export type ReactionRoleEntry = {
 export function getReactionRoleUiChannelId(config: AppConfig): string | undefined {
   const raw = (config.REACTION_ROLE_UI_CHANNEL_ID || config.REACTION_ROLE_OUTPUT_CHANNEL_ID)?.trim();
   return raw && /^\d+$/.test(raw) ? raw : undefined;
-}
-
-export function normalizeSnowflake(value: unknown): string | null {
-  const id = String(value ?? "").trim();
-  return /^\d+$/.test(id) ? id : null;
 }
 
 export function truncateText(value: unknown, max = 100): string {

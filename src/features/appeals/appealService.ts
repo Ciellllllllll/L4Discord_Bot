@@ -1,215 +1,33 @@
-import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
   type ButtonInteraction,
   type Guild,
   type Message,
   type NewsChannel,
   type TextChannel,
   type ThreadChannel,
-  type User,
 } from "discord.js";
-import { randomUUID } from "node:crypto";
+import { componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { nowIso } from "../../core/db/nowIso.js";
 import type { AppealsRow } from "../../core/db/types.js";
 import {
   attachmentMetaToJson,
   buildForwardDmFiles,
   type AttachmentMeta,
 } from "../../core/discordAttachments.js";
-import {
-  APPEAL_REVIEW_PREFIX,
-  APPEAL_REVIEW_THREAD_PREFIX,
-  resolveAppealReviewChannelId,
-} from "./appealConstants.js";
+import { trimMax } from "../../core/text.js";
+import { resolveAppealReviewChannelId } from "./appealConstants.js";
 import type { PendingAppealStartCtx } from "./appealPending.js";
+import {
+  buildAppealHoldCard,
+  buildAppealRelayCard,
+  buildAppealResultCard,
+  buildAppealReviewEmbed,
+  buildAppealReviewRows,
+  buildAppealThreadReviewRows,
+} from "./appealReviewUi.js";
+import { safeText } from "./appealText.js";
 
-function safeText(value: unknown, fallback = "-"): string {
-  const t = value === null || value === undefined ? "" : String(value).trim();
-  return t || fallback;
-}
-
-/** 審査メッセージ・モーダル周りの表示用（承認・却下後は更新しない） */
-export function appealStatusLabel(status: string): string {
-  if (status === "pending") return "審査待ち";
-  if (status === "hold") return "保留中";
-  if (status === "approved") return "承認済み";
-  if (status === "rejected") return "却下";
-  return safeText(status, "-");
-}
-
-export function buildAppealReviewEmbed(
-  appeal: AppealsRow,
-  requester: { tag: string; displayName: string; userId: string; guildId: string },
-): ComponentCardBuilder {
-  return new ComponentCardBuilder()
-    .setTitle(`異議申し立て ${appeal.code}`)
-    .setDescription("以下の内容を確認し、ボタンで審査してください。")
-    .addFields(
-      { name: "申請者", value: `${requester.displayName} (${requester.tag})`, inline: false },
-      { name: "状態", value: appealStatusLabel(appeal.status), inline: true },
-      { name: "処罰タイプ", value: safeText(appeal.punishment_type, "-"), inline: true },
-      {
-        name: "終了時刻",
-        value: appeal.timeout_end ? `<t:${appeal.timeout_end}:F>` : "-",
-        inline: true,
-      },
-      {
-        name: "処罰理由",
-        value: safeText(appeal.punishment_reason, "-").slice(0, 1000),
-        inline: false,
-      },
-      {
-        name: "申請理由",
-        value: safeText(appeal.appeal_reason, "-").slice(0, 1000),
-        inline: false,
-      },
-    )
-    .setFooter({
-      text: `appeal_id=${appeal.id} user_id=${requester.userId} guild_id=${requester.guildId}`,
-    })
-    .setTimestamp(new Date());
-}
-
-export function parseAppealReviewCustomId(customId: string): {
-  appealId: string;
-  action: string;
-  isThreadPanel: boolean;
-} | null {
-  if (customId.startsWith(APPEAL_REVIEW_THREAD_PREFIX)) {
-    const rest = customId.slice(APPEAL_REVIEW_THREAD_PREFIX.length);
-    const lastPipe = rest.lastIndexOf("|");
-    if (lastPipe <= 0) return null;
-    const appealId = rest.slice(0, lastPipe);
-    const action = rest.slice(lastPipe + 1);
-    if (!appealId || !action) return null;
-    return { appealId, action, isThreadPanel: true };
-  }
-  if (customId.startsWith(APPEAL_REVIEW_PREFIX)) {
-    const rest = customId.slice(APPEAL_REVIEW_PREFIX.length);
-    const lastPipe = rest.lastIndexOf("|");
-    if (lastPipe <= 0) return null;
-    const appealId = rest.slice(0, lastPipe);
-    const action = rest.slice(lastPipe + 1);
-    if (!appealId || !action) return null;
-    return { appealId, action, isThreadPanel: false };
-  }
-  return null;
-}
-
-export function buildAppealReviewRows(appealId: string): ActionRowBuilder<ButtonBuilder>[] {
-  return [
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`${APPEAL_REVIEW_PREFIX}${appealId}|hold`)
-        .setLabel("保留")
-        .setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder()
-        .setCustomId(`${APPEAL_REVIEW_PREFIX}${appealId}|reject`)
-        .setLabel("却下")
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId(`${APPEAL_REVIEW_PREFIX}${appealId}|approve`)
-        .setLabel("承認")
-        .setStyle(ButtonStyle.Success),
-    ),
-  ];
-}
-
-export function buildAppealThreadReviewRows(appealId: string): ActionRowBuilder<ButtonBuilder>[] {
-  return [
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`${APPEAL_REVIEW_THREAD_PREFIX}${appealId}|reject`)
-        .setLabel("却下")
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId(`${APPEAL_REVIEW_THREAD_PREFIX}${appealId}|approve`)
-        .setLabel("承認")
-        .setStyle(ButtonStyle.Success),
-    ),
-  ];
-}
-
-export function buildThreadJumpRows(guildId: string, threadId: string): ActionRowBuilder<ButtonBuilder>[] {
-  const url = `https://discord.com/channels/${guildId}/${threadId}`;
-  return [
-    new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setStyle(ButtonStyle.Link)
-        .setLabel("対応する（スレッドに移動する）")
-        .setURL(url),
-    ),
-  ];
-}
-
-export async function createAppealRecord(
-  ctx: Pick<CoreDeps, "ticketDb">,
-  pending: PendingAppealStartCtx,
-  appealReason: string,
-): Promise<{ id: string; code: string }> {
-  const id = randomUUID();
-  const code = `AP-${id.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
-  await ctx.ticketDb
-    .insertInto("appeals")
-    .values({
-      id,
-      code,
-      guild_id: pending.guildId,
-      user_id: pending.userId,
-      punishment_type: safeText(pending.punishmentType, "unknown"),
-      punishment_reason: safeText(pending.punishmentReason, "-"),
-      timeout_start: pending.timeoutStart,
-      timeout_end: pending.timeoutEnd,
-      status: "pending",
-      appeal_reason: safeText(appealReason, "-"),
-      detecter_incident_id: pending.detecterIncidentId,
-      created_at: nowIso() as unknown as Date,
-      updated_at: nowIso() as unknown as Date,
-      reviewer_id: null,
-      review_note: null,
-      review_message_id: null,
-    })
-    .execute();
-  return { id, code };
-}
-
-export async function getAppealById(ctx: Pick<CoreDeps, "ticketDb">, appealId: string): Promise<AppealsRow | undefined> {
-  const row = await ctx.ticketDb.selectFrom("appeals").selectAll().where("id", "=", appealId).executeTakeFirst();
-  return row;
-}
-
-/** 保留審査スレッド内で !reply するためのルックアップ */
-export async function getAppealHoldByThreadId(ctx: Pick<CoreDeps, "ticketDb">, threadId: string): Promise<AppealsRow | undefined> {
-  const row = await ctx.ticketDb
-    .selectFrom("appeals")
-    .selectAll()
-    .where("hold_thread_id", "=", threadId)
-    .where("status", "=", "hold")
-    .executeTakeFirst();
-  return row;
-}
-
-export async function patchAppeal(
-  ctx: Pick<CoreDeps, "ticketDb">,
-  appealId: string,
-  patch: Partial<{
-    status: string;
-    reviewer_id: string | null;
-    review_note: string | null;
-    review_message_id: string | null;
-    hold_thread_id: string | null;
-  }>,
-): Promise<void> {
-  await ctx.ticketDb
-    .updateTable("appeals")
-    .set({ ...patch, updated_at: nowIso() as unknown as Date })
-    .where("id", "=", appealId)
-    .execute();
-}
+// 異議申し立ての Discord への送信と操作。
 
 export async function clearAppealStartButton(ctx: Pick<CoreDeps, "client">, pending: PendingAppealStartCtx): Promise<void> {
   if (!pending.sourceChannelId || !pending.sourceMessageId) return;
@@ -224,7 +42,7 @@ export async function clearAppealStartButton(ctx: Pick<CoreDeps, "client">, pend
 }
 
 export async function sendAppealReviewMessage(
-  ctx: Pick<CoreDeps, "config" | "log" | "client" | "ticketDb">,
+  ctx: Pick<CoreDeps, "config" | "log" | "client">,
   appeal: AppealsRow,
   requester: { tag: string; displayName: string; userId: string; guildId: string },
 ): Promise<Message | null> {
@@ -246,16 +64,7 @@ export async function sendAppealReviewMessage(
   const embed = buildAppealReviewEmbed(appeal, requester);
 
   const rows = buildAppealReviewRows(appeal.id);
-  const sent = await (channel as TextChannel).send(componentCardsPayload([embed], rows));
-  await ctx.ticketDb
-    .updateTable("appeals")
-    .set({
-      review_message_id: sent.id,
-      updated_at: nowIso() as unknown as Date,
-    })
-    .where("id", "=", appeal.id)
-    .execute();
-  return sent;
+  return (channel as TextChannel).send(componentCardsPayload([embed], rows));
 }
 
 export async function notifyAppealUserResult(
@@ -267,33 +76,8 @@ export async function notifyAppealUserResult(
   const user = await ctx.client.users.fetch(appeal.user_id).catch(() => null);
   if (!user) return;
 
-  const embed = new ComponentCardBuilder()
-    .setTitle(`異議申し立て ${appeal.code}`)
-    .addFields(
-      { name: "結果", value: result, inline: true },
-      { name: "コメント", value: safeText(note, "-"), inline: false },
-    )
-    .setTimestamp(new Date());
-
+  const embed = buildAppealResultCard(appeal, result, note);
   await user.send({ ...componentCardsPayload([embed]) }).catch(() => undefined);
-}
-
-export function extractAppealReviewContextFromMessage(message: Message | null): {
-  userId: string;
-  guildId: string;
-} {
-  const embed = message?.embeds?.[0];
-  const footerText = safeText(embed?.footer?.text, "");
-  const userMatch = /user_id=(\d+)/.exec(footerText);
-  const guildMatch = /guild_id=(\d+)/.exec(footerText);
-  let userId = userMatch?.[1]?.trim() ?? "";
-  const guildId = guildMatch?.[1]?.trim() ?? "";
-  if (!userId) {
-    const applicantField = safeText(embed?.fields?.[0]?.value, "");
-    const mentionMatch = /<@!?(\d+)>/.exec(applicantField);
-    userId = mentionMatch?.[1]?.trim() ?? "";
-  }
-  return { userId, guildId };
 }
 
 async function forceAddRoleMembersToThread(guild: Guild, thread: ThreadChannel, roleId: string): Promise<void> {
@@ -379,34 +163,7 @@ export async function createAppealHoldThread(
     await forceAddRoleMembersToThread(guild, thread, adminRoleId);
   }
 
-  const holdEmbed = new ComponentCardBuilder()
-    .setTitle(`異議申し立て ${appeal.code}（保留審査）`)
-    .setDescription("保留審査スレッドです。内容を確認して却下または承認を選択してください。")
-    .addFields(
-      { name: "申請者", value: `<@${reviewContext.userId || appeal.user_id}>`, inline: false },
-      { name: "状態", value: appealStatusLabel("hold"), inline: true },
-      { name: "処罰タイプ", value: safeText(appeal.punishment_type, "-"), inline: true },
-      {
-        name: "終了時刻",
-        value: appeal.timeout_end ? `<t:${appeal.timeout_end}:F>` : "-",
-        inline: true,
-      },
-      {
-        name: "処罰理由",
-        value: safeText(appeal.punishment_reason, "-").slice(0, 1000),
-        inline: false,
-      },
-      {
-        name: "申請理由",
-        value: safeText(appeal.appeal_reason, "-").slice(0, 1000),
-        inline: false,
-      },
-    )
-    .setFooter({
-      text: `appeal_id=${appeal.id} user_id=${reviewContext.userId || appeal.user_id} guild_id=${reviewContext.guildId || guild.id}`,
-    })
-    .setTimestamp(new Date());
-
+  const holdEmbed = buildAppealHoldCard(appeal, reviewContext, guild.id);
   const panel = await thread
     .send({
       ...componentCardsPayload([holdEmbed], buildAppealThreadReviewRows(appeal.id)),
@@ -424,26 +181,6 @@ export async function closeAppealReviewThread(channel: ThreadChannel, reason: st
   await channel.setLocked(true, closeReason).catch(() => undefined);
 }
 
-export function formatUserRequesterInfo(user: User, guildId: string): {
-  tag: string;
-  displayName: string;
-  userId: string;
-  guildId: string;
-} {
-  return {
-    tag: user.username,
-    displayName: safeText(user.globalName ?? user.username, user.username),
-    userId: user.id,
-    guildId,
-  };
-}
-
-function trimMaxLocal(text: string, n: number): string {
-  const s = text.trim();
-  if (s.length <= n) return s;
-  return `${s.slice(0, n - 1)}…`;
-}
-
 /** 保留スレッドへユーザー返信を転送（Modmail の relay と同様） */
 export async function relayUserPayloadToAppealHoldThread(
   ctx: Pick<CoreDeps, "log" | "client">,
@@ -459,11 +196,8 @@ export async function relayUserPayloadToAppealHoldThread(
   const thread = await guild.channels.fetch(threadId).catch(() => null);
   if (!thread || !thread.isTextBased()) return;
   const relayCh = thread as TextChannel | NewsChannel | ThreadChannel;
-  const cleaned = trimMaxLocal(body.trim() || "(本文なし)", 4000);
-  const embed = new ComponentCardBuilder()
-    .setTitle(kind)
-    .setDescription(cleaned)
-    .setTimestamp(new Date());
+  const cleaned = trimMax(body.trim() || "(本文なし)", 4000);
+  const embed = buildAppealRelayCard(kind, cleaned);
   try {
     await relayCh.send({ ...componentCardsPayload([embed]), allowedMentions: { parse: [] } });
   } catch (e) {

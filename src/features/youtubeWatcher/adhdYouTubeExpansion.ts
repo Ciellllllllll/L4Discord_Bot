@@ -9,8 +9,8 @@ import {
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import type { YouTubeFeedEntry } from "./youtubeRss.js";
-import { youtubeVideoThumbnailUrl, type YouTubeVideoCachePostMedia } from "../youtube/youtubeVideoCache.service.js";
-import { YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError } from "../youtube/youtubeVideoCache.repository.js";
+import { youtubeVideoThumbnailUrl, type YouTubeVideoCachePostMedia } from "../youtube/youtubeVideoCacheService.js";
+import { YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX, youtubeGoogleVideoPendingError } from "../youtube/youtubeVideoCacheRepository.js";
 import {
   isGoogleVideoMediaUrl,
   resolveYouTubeVideoMedia,
@@ -20,7 +20,7 @@ import type { PreviewDocument } from "../linkPreviews/shared/previewDocument.js"
 import { buildTranslatedPreview, type PreviewPipelineState } from "../linkPreviews/shared/previewPipeline.js";
 import { buildPreviewComponents } from "../linkPreviews/shared/previewRenderer.js";
 import { replacePreviewMedia } from "../../core/previewMedia.js";
-import { savePreviewTranslationState } from "../linkPreviews/shared/previewState.repository.js";
+import { savePreviewTranslationState } from "../linkPreviews/shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
   type PreviewDocumentTranslations,

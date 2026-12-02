@@ -11,7 +11,7 @@ import {
   savePreviewTranslationState,
   type PreviewTranslationState,
   type PreviewTranslationStateV1,
-} from "./previewState.repository.js";
+} from "./previewStateRepository.js";
 
 const LEGACY_SHOW_ORIGINAL_ID = "vxpreview:show-original";
 const LEGACY_SHOW_TRANSLATION_ID = "vxpreview:show-translation";
