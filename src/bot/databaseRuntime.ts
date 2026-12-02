@@ -19,6 +19,7 @@ import { ensurePostgresRuntimeUptimeSchema } from "./runtimeUptime.js";
 import { ensurePostgresAiHistorySchema } from "../features/ai/aiHistorySchema.js";
 import { ensurePostgresAiProviderSchema, migratePostgresAiProviderOpenRouterBudgetSchema, migratePostgresAiProviderOpenRouterSchema, PostgresAiProviderBudgetRepository, PostgresAiProviderSettingsRepository } from "../features/ai/postgresAiProviderRepository.js";
 import { AiProviderRouter } from "../features/ai/aiProviderRouter.js";
+import { ensurePostgresDetecterTimeoutRecordSchema } from "../features/detecter/detecterTimeoutRecordRepo.js";
 import { dropPostgresSteamAppListTables, ensurePostgresGameDealSchema } from "../features/gameDeals/postgresGameDealRepository.js";
 import { ensurePostgresLolWatcherSchema } from "../features/lolWatcher/lolWatcherRepository.js";
 import { migratePostgresAnonymousSurveyFeedback } from "../features/anonymousSurvey/surveySchema.js";
@@ -155,6 +156,7 @@ async function createDatabaseRuntimeUnsafe(
     { version: 26, name: "ai_provider_openrouter_budget", apply: (pool) => migratePostgresAiProviderOpenRouterBudgetSchema(pool, config.POSTGRES_MAIN_SCHEMA) },
     // version 11 で漏れていた、SQLite 由来の bigint フラグ列を boolean に直す。
     { version: 27, name: "legacy_flag_columns", apply: (pool) => migrateLegacyBooleanColumns(pool, LEGACY_FLAG_COLUMNS) },
+    { version: 28, name: "detecter_timeout_records", apply: ensurePostgresDetecterTimeoutRecordSchema },
   ]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }]);

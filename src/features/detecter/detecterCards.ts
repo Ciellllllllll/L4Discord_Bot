@@ -1,5 +1,6 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { ComponentCardBuilder } from "../../core/componentCard.js";
-import { safeText } from "./detecterAudit.js";
+import type { DetecterTimeoutRecordsRow, TimeoutRecordStatus } from "../../core/db/types.js";
 
 export type PunishmentType = "ban" | "kick" | "timeout";
 
@@ -7,11 +8,8 @@ export type PunishmentEvent = {
   eventId: string;
   punishmentType: PunishmentType;
   guildId: string;
-  guildName: string;
   targetUserId: string;
-  targetDisplay: string;
   actorUserId: string;
-  actorDisplay: string;
   detectedReason: string;
   timeoutStart: number;
   timeoutEnd: number;
@@ -22,107 +20,120 @@ export type PunishmentEvent = {
   auditId: string;
 };
 
-export function formatPunishmentType(punishmentType: string): string {
-  if (punishmentType === "timeout") return "タイムアウト";
-  if (punishmentType === "kick") return "キック";
-  if (punishmentType === "ban") return "BAN";
-  return safeText(punishmentType, "不明");
+// 処罰の記録: カードに表示する内容。reason が null のときは理由が未入力。
+export type PunishmentCardView = {
+  punishmentType: PunishmentType;
+  targetUserId: string;
+  actorUserId: string;
+  reason: string | null;
+  status: TimeoutRecordStatus;
+  timeoutEnd: Date;
+  endedAt: Date | null;
+};
+
+// 投票で決まった処罰の理由の末尾に付く、承認者を表す機械用の文字。
+const APPROVER_SUFFIX_PATTERN = /\s*approved_by=\d+\s*$/;
+
+export function viewFromEvent(event: PunishmentEvent, reason: string | null): PunishmentCardView {
+  return {
+    punishmentType: event.punishmentType,
+    targetUserId: event.targetUserId,
+    actorUserId: event.actorUserId,
+    reason,
+    status: "active",
+    timeoutEnd: new Date(event.timeoutEnd * 1000),
+    endedAt: null,
+  };
 }
 
-function fmtDt(dt: Date | null | undefined): string {
-  if (!dt) return "-";
-  return `<t:${Math.floor(dt.getTime() / 1000)}:F>`;
+export function viewFromTimeoutRecord(record: DetecterTimeoutRecordsRow): PunishmentCardView {
+  return {
+    punishmentType: "timeout",
+    targetUserId: record.target_id,
+    actorUserId: record.actor_id,
+    reason: record.reason,
+    status: record.status,
+    timeoutEnd: record.timeout_end,
+    endedAt: record.ended_at,
+  };
 }
 
-export function buildDetecterStatusDisplayText(
-  event: PunishmentEvent,
-  cfg: { DETECTER_DEFAULT_REASON_TEXT: string },
-): string {
-  const r = safeText(event.detectedReason, cfg.DETECTER_DEFAULT_REASON_TEXT);
-  const auditLine = r === cfg.DETECTER_DEFAULT_REASON_TEXT
-    ? "未入力（下の「理由」欄に入力してください）"
-    : `参照: ${r.slice(0, 500)}`;
-  return ["審査待ち：モデレーターによる理由入力待ち", `監査ログの理由：${auditLine}`].join("\n");
+function titleOf(view: PunishmentCardView): string {
+  if (view.punishmentType === "ban") {
+    return "🔨 BAN";
+  }
+  if (view.punishmentType === "kick") {
+    return "👢 キック";
+  }
+  switch (view.status) {
+    case "active":
+      return "🔴 タイムアウト中";
+    case "released":
+      return "🔓 タイムアウト解除済み";
+    case "expired":
+      return "✅ タイムアウト終了";
+  }
 }
 
-function buildPunishmentCommonFields(
-  event: PunishmentEvent,
-  reasonText: string,
-  defaultReasonText: string,
-) {
-  const fields = [
-    { name: "実行者", value: `${event.actorDisplay} (\`${event.actorUserId}\`)`, inline: false },
-    { name: "サーバー", value: `${event.guildName} (${event.guildId})`, inline: false },
-    { name: "対象ユーザー", value: `${event.targetDisplay} (\`${event.targetUserId}\`)`, inline: false },
-    { name: "処罰種別", value: formatPunishmentType(event.punishmentType), inline: false },
-    { name: "監査ログ上の理由", value: safeText(reasonText, defaultReasonText), inline: false },
-    {
-      name: "状態",
-      value: buildDetecterStatusDisplayText(event, { DETECTER_DEFAULT_REASON_TEXT: defaultReasonText }).slice(0, 1024),
-      inline: false,
-    },
+// 残り時間（<t:...:R>）は、Discord の画面が自動で更新する。
+function timeoutTimeLine(view: PunishmentCardView): string {
+  const endSeconds = Math.floor(view.timeoutEnd.getTime() / 1000);
+  if (view.status === "active") {
+    return `**終了予定** <t:${endSeconds}:f>（<t:${endSeconds}:R>）`;
+  }
+  const endedSeconds = Math.floor((view.endedAt ?? view.timeoutEnd).getTime() / 1000);
+  const label = view.status === "released" ? "解除を確認" : "終了";
+  return `**${label}** <t:${endedSeconds}:f>`;
+}
+
+function readableReason(reason: string): string {
+  return reason.replace(APPROVER_SUFFIX_PATTERN, "");
+}
+
+// 処罰の記録: モデレーター用のログカードを作る。理由の入力待ちのときだけ、依頼文を足す。
+export function buildPunishmentLogCard(
+  view: PunishmentCardView,
+  isWaitingForReason: boolean,
+): ComponentCardBuilder {
+  const lines = [
+    `**対象** <@${view.targetUserId}>`,
+    `**実行者** <@${view.actorUserId}>`,
+    `**理由** ${view.reason === null ? "未入力" : readableReason(view.reason)}`,
   ];
-  if (event.punishmentType === "timeout") {
-    fields.push({
-      name: "タイムアウト終了日時",
-      value: fmtDt(new Date(event.timeoutEnd * 1000)),
-      inline: false,
-    });
+  if (view.punishmentType === "timeout") {
+    lines.push(timeoutTimeLine(view));
   }
-  return fields;
+  if (isWaitingForReason) {
+    lines.push("", `<@${view.actorUserId}> 理由を入力すると、本人に通知されます。`);
+  }
+  return new ComponentCardBuilder().setTitle(titleOf(view)).setDescription(lines.join("\n"));
 }
 
-export function buildReasonPromptCard(
-  event: PunishmentEvent,
-  reasonText: string,
-  defaultReasonText: string,
-  leadingNotice?: string,
-): ComponentCardBuilder {
-  const baseDesc = "下のボタンからモーダルを開き、処罰理由を入力してください。";
-  return new ComponentCardBuilder()
-    .setTitle("処罰理由の入力が必要です")
-    .setDescription(leadingNotice ? `${leadingNotice}\n\n${baseDesc}` : baseDesc)
-    .setTimestamp(new Date())
-    .addFields(buildPunishmentCommonFields(event, reasonText, defaultReasonText))
-    .setFooter({ text: `event_id=${event.eventId}` });
+// 処罰の記録: 理由を入力するボタン。customId は投稿済みのボタンと同じ形式を保つ。
+export function buildReasonButtonRow(eventId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`detecter:reasonPrompt:${eventId}`)
+      .setLabel("理由を入力")
+      .setStyle(ButtonStyle.Primary),
+  );
 }
 
-export function buildAuditReasonLoggedCard(
-  event: PunishmentEvent,
-  defaultReasonText: string,
-): ComponentCardBuilder {
-  const notice = `<@${event.actorUserId}>さん。<@${event.targetUserId}> への処罰について、監査ログに理由が記録されています。`;
-  const detail = "監査ログに理由が入力されているため、理由入力ボタンは表示していません。対象ユーザーへ異議申し立て案内を送信しました。";
-  return new ComponentCardBuilder()
-    .setTitle("処罰の記録（監査ログに理由あり）")
-    .setDescription(`${notice}\n\n${detail}`)
-    .setTimestamp(new Date())
-    .addFields(buildPunishmentCommonFields(event, event.detectedReason, defaultReasonText))
-    .setFooter({ text: `event_id=${event.eventId}` });
-}
-
+// 処罰の記録: 本人に DM で送るカードを作る。異議申し立てのボタンがあるときだけ、案内文を足す。
 export function buildTargetPunishmentDmCard(
-  event: PunishmentEvent,
-  reason: string,
-  defaultReasonText: string,
-  appealUrl?: string,
+  view: PunishmentCardView,
+  options: { guildName: string; defaultReasonText: string; canAppeal: boolean; appealUrl?: string },
 ): ComponentCardBuilder {
-  const card = new ComponentCardBuilder()
-    .setTitle("処罰通知")
-    .setDescription("下のボタンから異議申し立てを送信できます。")
-    .setTimestamp(new Date())
-    .addFields(
-      { name: "サーバー", value: `${event.guildName} (${event.guildId})`, inline: false },
-      { name: "処罰種別", value: formatPunishmentType(event.punishmentType), inline: false },
-      { name: "理由", value: safeText(reason, defaultReasonText), inline: false },
-    );
-  if (appealUrl) {
-    card.addFields({ name: "案内", value: appealUrl.slice(0, 1000), inline: false });
+  const reason = view.reason === null ? options.defaultReasonText : readableReason(view.reason);
+  const lines = [`**サーバー** ${options.guildName}`, `**理由** ${reason}`];
+  if (view.punishmentType === "timeout") {
+    lines.push(timeoutTimeLine(view));
   }
-  card.addFields({
-    name: event.punishmentType === "timeout" ? "タイムアウト終了日時" : "異議申し立て期限",
-    value: fmtDt(new Date(event.timeoutEnd * 1000)),
-    inline: false,
-  });
-  return card;
+  if (options.canAppeal) {
+    lines.push("", "納得できない場合は、下のボタンから異議を送れます。");
+    if (options.appealUrl) {
+      lines.push(options.appealUrl.slice(0, 1000));
+    }
+  }
+  return new ComponentCardBuilder().setTitle(titleOf(view)).setDescription(lines.join("\n"));
 }

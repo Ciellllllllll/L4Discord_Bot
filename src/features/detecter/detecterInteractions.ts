@@ -47,7 +47,7 @@ export async function handleDetecterButton(
             .setStyle(TextInputStyle.Paragraph)
             .setRequired(true)
             .setMaxLength(1000)
-            .setPlaceholder("対象ユーザーに送信する理由を入力してください。"),
+            .setPlaceholder("本人に届きます"),
         ),
       );
     try {

@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, test } from "node:test";
+import { Pool } from "pg";
+import { createPostgresMainKysely } from "../../core/db/kysely.js";
+import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
+import { createPendingAppealStartContext } from "../appeals/appealPending.js";
+import { DetecterService } from "./detecterService.js";
+import {
+  ensurePostgresDetecterTimeoutRecordSchema,
+  findActiveTimeoutRecord,
+  getTimeoutRecord,
+  insertTimeoutRecord,
+  updateTimeoutRecord,
+} from "./detecterTimeoutRecordRepo.js";
+import { DetecterTimeoutSync, resolveTimeoutChange } from "./detecterTimeoutSync.js";
+
+const now = new Date("2026-12-02T00:00:00.000Z");
+const past = new Date("2026-12-01T23:00:00.000Z");
+const future = new Date("2026-12-02T01:00:00.000Z");
+const later = new Date("2026-12-02T02:00:00.000Z");
+
+test("a timeout that still has the recorded end is unchanged", () => {
+  assert.equal(resolveTimeoutChange({ timeout_end: future }, new Date(future), now), null);
+});
+
+test("extension and shortening keep the record active with the actual end", () => {
+  assert.equal(resolveTimeoutChange({ timeout_end: future }, later, now)?.timeout_end, later);
+  assert.equal(resolveTimeoutChange({ timeout_end: later }, future, now)?.status, "active");
+});
+
+test("an end that disappears early is a release, and a passed end is an expiry", () => {
+  assert.deepEqual(
+    resolveTimeoutChange({ timeout_end: future }, null, now),
+    { status: "released", timeout_end: future, ended_at: now },
+  );
+  assert.deepEqual(
+    resolveTimeoutChange({ timeout_end: past }, null, now),
+    { status: "expired", timeout_end: past, ended_at: past },
+  );
+  // 停止中に期限が短縮され、そのまま終わった場合は、実際の終了日時を使う。
+  assert.equal(resolveTimeoutChange({ timeout_end: future }, past, now)?.ended_at, past);
+});
+
+const connectionString = getOptionalPostgresTestUrl(
+  "TEST_DATABASE_URL",
+  "detecterTimeoutSync.postgres.spec.ts",
+);
+
+if (connectionString) {
+  const schema = `detecter_timeout_${process.pid}_${Date.now()}`;
+  const adminPool = new Pool({ connectionString });
+  const schemaPool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+  const db = createPostgresMainKysely({ connectionString, schema });
+  const guildId = "100000000000000001";
+  const targetId = "200000000000000002";
+  const actorId = "300000000000000003";
+
+  let actualEnd: Date | null = null;
+  let fetchError: Error | null = null;
+  let auditCount = 1n;
+  let sends: string[] = [];
+  let edits: Record<string, string> = {};
+
+  const recordEdit = async (id: string, payload: unknown) => {
+    edits[id] = JSON.stringify(payload);
+  };
+  const recordSend = (id: string) => async (payload: unknown) => {
+    sends.push(JSON.stringify(payload));
+    return { id };
+  };
+  const logChannel = {
+    id: "log-channel",
+    isTextBased: () => true,
+    messages: { edit: recordEdit },
+    send: recordSend("log"),
+  };
+  const guild = {
+    id: guildId,
+    name: "テストサーバー",
+    ownerId: actorId,
+    channels: { cache: new Map([["400000000000000004", logChannel]]) },
+    members: {
+      me: { permissions: { has: () => true } },
+      fetch: async () => {
+        if (fetchError) {
+          throw fetchError;
+        }
+        return { communicationDisabledUntil: actualEnd };
+      },
+    },
+    fetchAuditLogs: async () => ({
+      entries: new Map([["1", {
+        id: String(500000000000000000n + auditCount++),
+        target: { id: targetId },
+        executor: { id: actorId, username: "mod" },
+        reason: "荒らし",
+        createdAt: new Date(),
+        changes: [{ key: "communication_disabled_until", new: actualEnd?.toISOString() }],
+      }]]),
+    }),
+  };
+  const user = {
+    id: targetId,
+    bot: false,
+    username: "user",
+    createDM: async () => ({ messages: { edit: recordEdit } }),
+    send: recordSend("dm"),
+  };
+  const ctx = {
+    db,
+    config: {
+      GUILD_ID: guildId,
+      MOD_LOG_CHANNEL_ID: "400000000000000004",
+      DETECTER_PROMPT_TIMEOUT_SEC: 60,
+      DETECTER_AUDIT_WINDOW_SEC: 45,
+      DETECTER_DEFAULT_APPEAL_WINDOW_SEC: 60,
+      DETECTER_DEFAULT_REASON_TEXT: "理由なし",
+    },
+    log: { warn: () => undefined, error: console.error, debug: () => undefined },
+    client: {
+      guilds: { cache: new Map([[guildId, guild]]) },
+      channels: { cache: new Map(), fetch: async () => logChannel },
+      users: { cache: new Map(), fetch: async () => user },
+    },
+  } as never;
+
+  async function insertActive(timeoutEnd: Date): Promise<void> {
+    await insertTimeoutRecord(ctx, {
+      eventId: "event", guildId, targetId, actorId, reason: "荒らし", timeoutEnd,
+    });
+    const appealContextId = createPendingAppealStartContext({
+      guildId, userId: targetId, timeoutStart: 0, timeoutEnd: 0,
+      punishmentType: "timeout", punishmentReason: "荒らし", detecterIncidentId: null,
+    });
+    await updateTimeoutRecord(ctx, "event", {
+      log_channel_id: "log-channel",
+      log_message_id: "log",
+      dm_message_id: "dm",
+      appeal_context_id: appealContextId,
+    });
+  }
+
+  async function runStartupSync(): Promise<void> {
+    const sync = new DetecterTimeoutSync(ctx, () => false);
+    await sync.start();
+    sync.stop();
+  }
+
+  function memberWith(end: Date | null) {
+    return { id: targetId, guild, user, communicationDisabledUntil: end } as never;
+  }
+
+  before(async () => {
+    await adminPool.query(`CREATE SCHEMA "${schema}"`);
+    await ensurePostgresDetecterTimeoutRecordSchema(schemaPool);
+    await schemaPool.query(`
+      CREATE TABLE guild_settings (
+        guild_id text PRIMARY KEY, data jsonb NOT NULL, revision integer NOT NULL DEFAULT 0,
+        updated_at timestamptz DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE detecter_incidents (
+        id text, guild_id text, audit_entry_id text, executor_id text, target_id text,
+        action_type text, reason text, appeal_ticket_id text, created_at timestamptz
+      );
+    `);
+  });
+
+  beforeEach(async () => {
+    await schemaPool.query("TRUNCATE detecter_timeout_records");
+    actualEnd = null;
+    fetchError = null;
+    sends = [];
+    edits = {};
+  });
+
+  after(async () => {
+    await db.destroy();
+    await schemaPool.end();
+    await adminPool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await adminPool.end();
+  });
+
+  test("startup sync marks a natural expiry and removes the appeal button", async () => {
+    const end = new Date(Date.now() - 60_000);
+    await insertActive(end);
+    await runStartupSync();
+
+    const record = await getTimeoutRecord(ctx, "event");
+    assert.equal(record?.status, "expired");
+    assert.equal(record?.ended_at?.getTime(), end.getTime());
+    assert.match(edits.log ?? "", /タイムアウト終了/);
+    assert.match(edits.dm ?? "", /タイムアウト終了/);
+    assert.doesNotMatch(edits.dm ?? "", /異議/);
+  });
+
+  test("startup sync picks up an extension made while the bot was stopped", async () => {
+    await insertActive(new Date(Date.now() - 60_000));
+    actualEnd = new Date(Date.now() + 60_000);
+    await runStartupSync();
+
+    const record = await getTimeoutRecord(ctx, "event");
+    assert.equal(record?.status, "active");
+    assert.equal(record?.timeout_end.getTime(), actualEnd.getTime());
+    assert.match(edits.dm ?? "", /異議申し立て/);
+  });
+
+  test("a temporary API failure leaves the record active, and a departed member expires", async () => {
+    await insertActive(new Date(Date.now() - 60_000));
+    fetchError = new Error("503");
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "active");
+
+    fetchError = Object.assign(new Error("Unknown Member"), { code: 10_007 });
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "expired");
+  });
+
+  test("timeout, immediate release, and re-timeout through member updates", async () => {
+    const service = new DetecterService(ctx);
+    const firstEnd = new Date(Date.now() + 600_000);
+    actualEnd = firstEnd;
+    const applied = service.onGuildMemberUpdate(memberWith(null), memberWith(firstEnd));
+
+    // 監査ログの確認が終わる前に解除された場合も、記録の保存後に解除が反映される。
+    const released = service.onGuildMemberUpdate(memberWith(firstEnd), memberWith(null));
+    await applied;
+    actualEnd = null;
+    await released;
+    assert.equal(sends.length, 2, "ログとDMを1件ずつ送る");
+    assert.match(edits.log ?? "", /タイムアウト解除済み/);
+    assert.equal(await findActiveTimeoutRecord(ctx, guildId, targetId), undefined);
+
+    // 再びタイムアウトされたときは、新しい記録を作る。
+    const secondEnd = new Date(Date.now() + 1_200_000);
+    actualEnd = secondEnd;
+    await service.onGuildMemberUpdate(memberWith(null), memberWith(secondEnd));
+    assert.equal(sends.length, 4);
+
+    // 延長は、今ある記録だけを書き換える。
+    const extendedEnd = new Date(Date.now() + 1_800_000);
+    actualEnd = extendedEnd;
+    await service.onGuildMemberUpdate(memberWith(secondEnd), memberWith(extendedEnd));
+    assert.equal(sends.length, 4);
+    const active = await findActiveTimeoutRecord(ctx, guildId, targetId);
+    assert.equal(active?.timeout_end.getTime(), extendedEnd.getTime());
+    service.dispose();
+  });
+
+  test("the reason button stays until the reason is submitted", async () => {
+    const originalFetch = guild.fetchAuditLogs;
+    guild.fetchAuditLogs = async () => {
+      const audits = await originalFetch();
+      for (const entry of audits.entries.values()) {
+        entry.reason = "";
+        entry.id = "600000000000000006";
+      }
+      return audits;
+    };
+    const service = new DetecterService(ctx);
+    try {
+      const end = new Date(Date.now() + 2_400_000);
+      actualEnd = end;
+      await service.onGuildMemberUpdate(memberWith(null), memberWith(end));
+      assert.equal(sends.length, 1, "理由の入力前は DM を送らない");
+
+      actualEnd = null;
+      await service.onGuildMemberUpdate(memberWith(end), memberWith(null));
+      assert.match(edits.log ?? "", /detecter:reasonPrompt:/);
+
+      const rows = await schemaPool.query("SELECT event_id FROM detecter_timeout_records");
+      await service.submitModeratorReason(actorId, rows.rows[0].event_id, "連投");
+      assert.match(edits.log ?? "", /連投/);
+      assert.doesNotMatch(edits.log ?? "", /detecter:reasonPrompt:/);
+      assert.match(sends[1] ?? "", /タイムアウト解除済み/);
+    } finally {
+      guild.fetchAuditLogs = originalFetch;
+      service.dispose();
+    }
+  });
+}
