@@ -1,13 +1,19 @@
 import { CyclicQuoteError, type ExpansionReply } from "../linkPreviews/shared/linkExpansionTracker.js";
+import { MARKDOWN_TRIM_TAIL_CHARS, stripUrlTail } from "../linkPreviews/shared/urlUtils.js";
 import { ComponentCardBuilder, componentCardsPayload, type ComponentCardsPayload } from "../../core/componentCard.js";
 import {
+  AttachmentFlags,
   ChannelType,
   ComponentType,
+  EmbedType,
+  MessageFlags,
   PermissionFlagsBits,
   type APIEmbed,
+  type APIMediaGalleryComponent,
   type APIMessageComponent,
   type APIMessageTopLevelComponent,
   type APIUnfurledMediaItem,
+  type Attachment,
   type GuildMember,
   type Message,
   type PartialGuildMember,
@@ -22,6 +28,15 @@ type LeaveNotifierDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 const MESSAGE_LINK_RE =
   /https?:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/g;
 const MAX_EXPANDED_EMBEDS = 10;
+const MAX_GALLERY_ITEMS = 10;
+/**
+ * 動画ファイルそのもの。
+ * YouTube などの Embed の video は再生ページの URL なので、メディアとして表示できない。
+ */
+const VIDEO_FILE_URL_RE = /^https:\/\/[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
+const SPOILER_FILE_PREFIX = "SPOILER_";
+const SPOILER_TEXT_RE = /\|\|([\s\S]+?)\|\|/g;
+const MEDIA_FILE_NAME_RE = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i;
 
 function isMissingQuoteResource(error: unknown): boolean {
   return [10003, 10004, 10007, 10008, 10013].includes(Number((error as { code?: unknown })?.code));
@@ -153,11 +168,21 @@ function copyMessageEmbed(raw: APIEmbed): ComponentCardBuilder | null {
   }
 
   if (raw.timestamp) embed.setTimestamp(new Date(raw.timestamp));
-  if (raw.image?.url) {
-    embed.setImage(raw.image.url);
+  // 画像や動画への直リンクは、本体が image ではなく thumbnail や video に入っている。
+  // 記事や投稿のカードは外部サイトの動画を読み込めないことがあるので、画像があれば画像を使う。
+  const hasText = Boolean(title || description);
+  const hasImage = Boolean(raw.thumbnail?.url || raw.image?.url);
+  const prefersImage = raw.type !== EmbedType.GIFV && hasText && hasImage;
+  const isVideoFile = Boolean(raw.video?.url && VIDEO_FILE_URL_RE.test(raw.video.url));
+  const videoUrl = isVideoFile && !prefersImage ? raw.video?.url : undefined;
+  const linkedImageUrl = raw.type === EmbedType.Image ? raw.thumbnail?.url : undefined;
+  const mediaUrl = videoUrl ?? raw.image?.url ?? linkedImageUrl;
+
+  if (mediaUrl) {
+    embed.setImage(mediaUrl);
     used = true;
   }
-  if (raw.thumbnail?.url) {
+  if (raw.thumbnail?.url && raw.thumbnail.url !== mediaUrl && !videoUrl) {
     embed.setThumbnail(raw.thumbnail.url);
     used = true;
   }
@@ -211,20 +236,117 @@ function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string
   return embed;
 }
 
+/** 書き方の違う同じ URL を比べられるように、表記を揃える。 */
+function normalizeUrl(value: string): string {
+  return URL.parse(value)?.href ?? value;
+}
+
+/** 本文に書かれた URL を、末尾の括弧や句読点を除いて取り出す。 */
+function extractUrls(text: string): string[] {
+  return (text.match(/https?:\/\/[^\s<>|]+/gi) ?? [])
+    .map((url) => normalizeUrl(stripUrlTail(url, MARKDOWN_TRIM_TAIL_CHARS)));
+}
+
+/** Embed が指す URL（リンク先・動画・画像）をすべて取り出す。 */
+function collectEmbedUrls(raw: APIEmbed): string[] {
+  return [raw.url, raw.video?.url, raw.image?.url, raw.thumbnail?.url]
+    .flatMap((url) => url ? [normalizeUrl(url)] : []);
+}
+
+/**
+ * 本文で || に囲まれたリンクの Embed。Discord は Embed ごと隠して表示する。
+ * Embed の URL は本文と書き方が変わることがある（youtu.be など）。対応する Embed が見つからない
+ * 隠しリンクがあれば、どのリンクのものか分からない Embed も隠す。
+ */
+function findSpoilerEmbeds(content: string, sourceEmbeds: readonly APIEmbed[]): Set<APIEmbed> {
+  // 本文のリンクを、隠されたものと見えているものに分ける。
+  const spoilerTexts = [...content.matchAll(SPOILER_TEXT_RE)].map((match) => match[1]!);
+  const hiddenUrls = new Set(spoilerTexts.flatMap(extractUrls));
+  const visibleUrls = new Set(extractUrls(content.replace(SPOILER_TEXT_RE, " ")));
+
+  // 対応する Embed が見つからない隠しリンクがあるか調べる。
+  const knownUrls = new Set(sourceEmbeds.flatMap(collectEmbedUrls));
+  const hasUnmatchedLink = [...hiddenUrls].some((url) => !knownUrls.has(url));
+
+  // 隠す Embed を選ぶ。
+  return new Set(sourceEmbeds.filter((raw) => {
+    const urls = collectEmbedUrls(raw);
+    const isHidden = urls.some((url) => hiddenUrls.has(url));
+    const isVisible = urls.some((url) => visibleUrls.has(url));
+    return isHidden || (hasUnmatchedLink && !isVisible);
+  }));
+}
+
+/** 写真か動画として表示できる添付か。 */
+function isMediaAttachment({ contentType, name, flags }: Attachment): boolean {
+  // スレッド一覧用のサムネイルは、元の投稿には表示されない。
+  if (flags.has(AttachmentFlags.IsThumbnail)) {
+    return false;
+  }
+
+  // 種類が届かない添付は、拡張子で判断する。
+  return contentType
+    ? /^(?:image\/(?!svg)|video\/)/i.test(contentType)
+    : MEDIA_FILE_NAME_RE.test(name);
+}
+
+/**
+ * 投稿に直接添付された写真と動画。
+ * Components V2 の投稿では添付をコンポーネントが表示するので、重ねて出さない。
+ */
+function buildAttachmentGallery(message: Message): APIMediaGalleryComponent | null {
+  if (message.flags.has(MessageFlags.IsComponentsV2)) {
+    return null;
+  }
+
+  const items = [...message.attachments.values()]
+    .filter(isMediaAttachment)
+    .slice(0, MAX_GALLERY_ITEMS)
+    .map((attachment) => ({
+      media: { url: attachment.url },
+      description: attachment.description ?? undefined,
+      spoiler: attachment.spoiler || attachment.name.startsWith(SPOILER_FILE_PREFIX),
+    }));
+  return items.length > 0 ? { type: ComponentType.MediaGallery, items } : null;
+}
+
 export function buildMessageLinkExpansionPayload(
   targetMessage: Message,
   channelName: string,
 ): MessageLinkExpansionPayload {
   const cards: ComponentCardBuilder[] = [];
+  const spoilerCards = new Set<number>();
   cards.push(buildMessageLinkHeaderEmbed(targetMessage, channelName));
 
-  for (const sourceEmbed of targetMessage.embeds) {
+  // Embed をカードに写し、隠すカードの位置を覚える。
+  const sourceEmbeds = targetMessage.embeds.map((embed) => embed.toJSON());
+  const spoilerEmbeds = findSpoilerEmbeds(targetMessage.content, sourceEmbeds);
+  for (const raw of sourceEmbeds) {
     if (cards.length >= MAX_EXPANDED_EMBEDS) break;
-    const copied = copyMessageEmbed(sourceEmbed.toJSON());
-    if (copied) cards.push(copied);
+    const copied = copyMessageEmbed(raw);
+    if (!copied) {
+      continue;
+    }
+    if (spoilerEmbeds.has(raw)) {
+      spoilerCards.add(cards.length);
+    }
+    cards.push(copied);
   }
 
   const payload = componentCardsPayload(cards);
+  for (const [index, component] of payload.components.entries()) {
+    if (component.type === ComponentType.Container && spoilerCards.has(index)) {
+      component.spoiler = true;
+    }
+  }
+
+  // 添付の写真と動画は、本文のカードに入れる。
+  const gallery = buildAttachmentGallery(targetMessage);
+  const header = payload.components[0];
+  if (gallery && header?.type === ComponentType.Container) {
+    header.components.push(gallery);
+  }
+
   return {
     ...payload,
     components: copyQuoteComponents([
@@ -324,7 +446,11 @@ export class LeaveNotifierMessageHandler {
           continue;
         }
 
-        const targetMessage = await fetchedChannel.messages.fetch(messageId);
+        // 添付ファイルの URL には期限があるので、キャッシュを使わず取り直す。
+        const targetMessage = await fetchedChannel.messages.fetch({
+          message: messageId,
+          force: true,
+        });
 
         const payload = buildMessageLinkExpansionPayload(
           targetMessage,
