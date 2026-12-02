@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
-import { ApplicationCommandOptionType, ApplicationCommandType, PermissionFlagsBits } from "discord.js";
+import {
+  ApplicationCommandOptionType,
+  ApplicationCommandType,
+  PermissionFlagsBits,
+  type RESTPostAPIChatInputApplicationCommandsJSONBody,
+} from "discord.js";
 import { buildSlashCommands } from "./buildSlashCommands.js";
 
-function chatInputCommand(name: string, botProfile?: Parameters<typeof buildSlashCommands>[0]) {
+// type が省略されたコマンドはチャット入力コマンド。型の都合で絞り込めないため、実行時に確認してから型を付ける。
+function chatInputCommand(
+  name: string,
+  botProfile?: Parameters<typeof buildSlashCommands>[0],
+): RESTPostAPIChatInputApplicationCommandsJSONBody | null {
   const command = buildSlashCommands(botProfile).find((candidate) => candidate.name === name);
-  if (!command || command.type === ApplicationCommandType.User || command.type === ApplicationCommandType.Message) {
+  if (!command || (command.type !== undefined && command.type !== ApplicationCommandType.ChatInput)) {
     return null;
   }
-  return command;
+  return command as RESTPostAPIChatInputApplicationCommandsJSONBody;
 }
 
 async function run(): Promise<void> {

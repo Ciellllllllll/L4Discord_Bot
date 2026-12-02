@@ -121,13 +121,13 @@ const storedTranslationsV1Schema = z.object({
 const legacyDocumentSchema = z.object({
   version: z.literal(0),
   source: z.literal("x"),
-  legacyTweet: z.record(z.unknown()),
+  legacyTweet: z.record(z.string(), z.unknown()),
 }).passthrough();
 
 const legacyTranslationsSchema = z.object({
   version: z.literal(0),
   source: z.literal("x"),
-  legacyTranslations: z.record(z.unknown()),
+  legacyTranslations: z.record(z.string(), z.unknown()),
 }).passthrough();
 
 const rowBaseSchema = z.object({
