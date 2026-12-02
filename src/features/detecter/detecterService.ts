@@ -173,7 +173,7 @@ export class DetecterService {
   // 処罰の記録: 理由の入力後、ログに理由を載せて入力ボタンを外す。
   private async finalizeReasonPrompt(event: PunishmentEvent, reasonText: string): Promise<void> {
     if (event.punishmentType === "timeout") {
-      const record = await this.patchTimeoutRecord(event, { reason: reasonText });
+      const record = await this.patchTimeoutRecord(event, { reason: reasonText, needs_refresh: true });
       if (record) {
         await this.timeoutSync.refreshMessages(record);
         return;

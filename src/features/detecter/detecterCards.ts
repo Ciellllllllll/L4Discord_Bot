@@ -1,6 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { ComponentCardBuilder } from "../../core/componentCard.js";
-import type { DetecterTimeoutRecordsRow, TimeoutRecordStatus } from "../../core/db/types.js";
+import type { TimeoutRecordStatus } from "../../core/db/types.js";
+import type { TimeoutRecord } from "./detecterTimeoutRecordRepo.js";
 
 export type PunishmentType = "ban" | "kick" | "timeout";
 
@@ -46,7 +47,7 @@ export function viewFromEvent(event: PunishmentEvent, reason: string | null): Pu
   };
 }
 
-export function viewFromTimeoutRecord(record: DetecterTimeoutRecordsRow): PunishmentCardView {
+export function viewFromTimeoutRecord(record: TimeoutRecord): PunishmentCardView {
   return {
     punishmentType: "timeout",
     targetUserId: record.target_id,

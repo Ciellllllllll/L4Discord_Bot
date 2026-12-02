@@ -10,6 +10,7 @@ import {
   findActiveTimeoutRecord,
   getTimeoutRecord,
   insertTimeoutRecord,
+  migratePostgresDetecterTimeoutNeedsRefresh,
   updateTimeoutRecord,
 } from "./detecterTimeoutRecordRepo.js";
 import { DetecterTimeoutSync, resolveTimeoutChange } from "./detecterTimeoutSync.js";
@@ -57,11 +58,15 @@ if (connectionString) {
 
   let actualEnd: Date | null = null;
   let fetchError: Error | null = null;
+  let editError: Error | null = null;
   let auditCount = 1n;
   let sends: string[] = [];
   let edits: Record<string, string> = {};
 
   const recordEdit = async (id: string, payload: unknown) => {
+    if (editError) {
+      throw editError;
+    }
     edits[id] = JSON.stringify(payload);
   };
   const recordSend = (id: string) => async (payload: unknown) => {
@@ -153,6 +158,7 @@ if (connectionString) {
   before(async () => {
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     await ensurePostgresDetecterTimeoutRecordSchema(schemaPool);
+    await migratePostgresDetecterTimeoutNeedsRefresh(schemaPool);
     await schemaPool.query(`
       CREATE TABLE guild_settings (
         guild_id text PRIMARY KEY, data jsonb NOT NULL, revision integer NOT NULL DEFAULT 0,
@@ -169,6 +175,7 @@ if (connectionString) {
     await schemaPool.query("TRUNCATE detecter_timeout_records");
     actualEnd = null;
     fetchError = null;
+    editError = null;
     sends = [];
     edits = {};
   });
@@ -274,6 +281,65 @@ if (connectionString) {
       assert.match(sends[1] ?? "", /タイムアウト解除済み/);
     } finally {
       guild.fetchAuditLogs = originalFetch;
+      service.dispose();
+    }
+  });
+
+  test("a failed message update is retried until it succeeds", async () => {
+    await insertActive(new Date(Date.now() - 60_000));
+    editError = new Error("503");
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "expired");
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, true);
+
+    editError = null;
+    await runStartupSync();
+    assert.match(edits.log ?? "", /タイムアウト終了/);
+    assert.match(edits.dm ?? "", /タイムアウト終了/);
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, false);
+  });
+
+  test("a deleted message is not retried", async () => {
+    await insertActive(new Date(Date.now() - 60_000));
+    editError = Object.assign(new Error("Unknown Message"), { code: 10_008 });
+    await runStartupSync();
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.needs_refresh, false);
+  });
+
+  test("the periodic check finds a release whose notification was missed", async (t) => {
+    await insertActive(new Date(Date.now() + 3_600_000));
+    const end = new Date(Date.now() + 3_600_000);
+    await updateTimeoutRecord(ctx, "event", { timeout_end: end });
+    actualEnd = end;
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const sync = new DetecterTimeoutSync(ctx, () => false);
+    await sync.start();
+
+    // 通知が届かないまま解除された後、5分ごとの確認が動く。
+    actualEnd = null;
+    t.mock.timers.tick(5 * 60 * 1000);
+    sync.stop();
+    const deadline = Date.now() + 5_000;
+    while ((await getTimeoutRecord(ctx, "event"))?.needs_refresh !== false
+      || !edits.dm) {
+      assert.ok(Date.now() < deadline, "解除が反映される");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal((await getTimeoutRecord(ctx, "event"))?.status, "released");
+    assert.match(edits.log ?? "", /タイムアウト解除済み/);
+  });
+
+  test("a new timeout is still logged when the records cannot be read", async () => {
+    const service = new DetecterService(ctx);
+    await schemaPool.query("ALTER TABLE detecter_timeout_records RENAME TO unavailable_records");
+    try {
+      const end = new Date(Date.now() + 3_000_000);
+      actualEnd = end;
+      await service.onGuildMemberUpdate(memberWith(null), memberWith(end));
+      assert.match(sends[0] ?? "", /タイムアウト中/);
+      assert.equal(sends.length, 2);
+    } finally {
+      await schemaPool.query("ALTER TABLE unavailable_records RENAME TO detecter_timeout_records");
       service.dispose();
     }
   });

@@ -1,8 +1,12 @@
 import type { Guild, GuildMember, TextChannel } from "discord.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
-import type { DetecterTimeoutRecordsRow } from "../../core/db/types.js";
-import { getDiscordErrorCode } from "../../core/discordErrors.js";
+import {
+  DISCORD_API_CANNOT_SEND_TO_USER,
+  DISCORD_API_UNKNOWN_USER,
+  getDiscordErrorCode,
+  isDiscordMissingResourceError,
+} from "../../core/discordErrors.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { getPendingAppealStartContext } from "../appeals/appealPending.js";
 import { buildAppealStartRows } from "../appeals/appealUi.js";
@@ -16,25 +20,30 @@ import {
 import {
   findActiveTimeoutRecord,
   getTimeoutRecord,
-  listActiveTimeoutRecords,
+  listDueTimeoutRecords,
+  listUnsettledTimeoutRecords,
   updateTimeoutRecord,
+  type TimeoutRecord,
 } from "./detecterTimeoutRecordRepo.js";
 
 // 処罰の記録: 投稿済みのログと DM を、Discord 上の実際のタイムアウトに合わせて書き換える。
 
 type TimeoutSyncDeps = Pick<CoreDeps, "config" | "log" | "client" | "db">;
 
-type TimeoutChange = Pick<DetecterTimeoutRecordsRow, "status" | "timeout_end" | "ended_at">;
+type TimeoutChange = Pick<TimeoutRecord, "status" | "timeout_end" | "ended_at">;
 
 // 自然に終わったときは Discord から通知が来ないため、期限の来た記録をこの間隔で確認する。
 const EXPIRED_CHECK_INTERVAL_MS = 30 * 1000;
+
+// 届かなかった解除の通知と、失敗した書き換えを補うため、すべての記録をこの間隔で確認する。
+const FULL_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 // Discord API のエラー番号: 対象がサーバーにいない。
 const UNKNOWN_MEMBER_ERROR_CODE = 10_007;
 
 // 保存済みの記録と実際の終了日時を比べ、変わった内容を返す。変わっていなければ null を返す。
 export function resolveTimeoutChange(
-  record: Pick<DetecterTimeoutRecordsRow, "timeout_end">,
+  record: Pick<TimeoutRecord, "timeout_end">,
   actualEnd: Date | null,
   now: Date,
 ): TimeoutChange | null {
@@ -56,7 +65,8 @@ export function resolveTimeoutChange(
 
 export class DetecterTimeoutSync {
   private readonly targetTasks = new Map<string, Promise<void>>();
-  private checkTimer: NodeJS.Timeout | null = null;
+  private expiredCheckTimer: NodeJS.Timeout | null = null;
+  private fullCheckTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly ctx: TimeoutSyncDeps,
@@ -65,20 +75,29 @@ export class DetecterTimeoutSync {
 
   // 起動時にすべての継続中の記録を確認し、その後は期限の来たものを定期的に確認する。
   async start(): Promise<void> {
-    this.checkTimer ??= setInterval(() => {
-      // 定期確認の失敗は次の回でやり直すため、ログだけ残す。
-      void this.syncRecords(new Date()).catch((err) => {
-        this.ctx.log.warn({ err }, "detecter: timeout record check failed");
-      });
+    // 定期確認の失敗は次の回でやり直すため、ログだけ残す。
+    const logFailure = (err: unknown) => {
+      this.ctx.log.warn({ err }, "detecter: timeout record check failed");
+    };
+    this.expiredCheckTimer ??= setInterval(() => {
+      void this.syncDueRecords().catch(logFailure);
     }, EXPIRED_CHECK_INTERVAL_MS);
-    this.checkTimer.unref();
-    await this.syncRecords();
+    this.fullCheckTimer ??= setInterval(() => {
+      void this.syncAllRecords().catch(logFailure);
+    }, FULL_CHECK_INTERVAL_MS);
+    this.expiredCheckTimer.unref();
+    this.fullCheckTimer.unref();
+    await this.syncAllRecords();
   }
 
   stop(): void {
-    if (this.checkTimer) {
-      clearInterval(this.checkTimer);
-      this.checkTimer = null;
+    if (this.expiredCheckTimer) {
+      clearInterval(this.expiredCheckTimer);
+      this.expiredCheckTimer = null;
+    }
+    if (this.fullCheckTimer) {
+      clearInterval(this.fullCheckTimer);
+      this.fullCheckTimer = null;
     }
   }
 
@@ -106,7 +125,13 @@ export class DetecterTimeoutSync {
     targetId: string,
     observedEnd: Date | null,
   ): Promise<boolean> {
-    const record = await findActiveTimeoutRecord(this.ctx, guild.id, targetId);
+    let record: TimeoutRecord | undefined;
+    try {
+      record = await findActiveTimeoutRecord(this.ctx, guild.id, targetId);
+    } catch (err) {
+      // 記録を読めなくても、新しいタイムアウトの通知は続ける。
+      this.ctx.log.warn({ err, targetId }, "detecter: timeout record lookup failed");
+    }
     if (!record) {
       return false;
     }
@@ -129,29 +154,58 @@ export class DetecterTimeoutSync {
   }
 
   // 保存済みの記録をもとに、ログと DM を書き換える。
-  async refreshMessages(record: DetecterTimeoutRecordsRow): Promise<void> {
-    await this.refreshLog(record).catch((err) => {
-      this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: timeout log update failed");
-    });
-    await this.refreshDm(record).catch((err) => {
-      this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: timeout DM update failed");
+  async refreshMessages(record: TimeoutRecord): Promise<void> {
+    const isLogDone = await this.tryRefresh(record, () => this.refreshLog(record));
+    const isDmDone = await this.tryRefresh(record, () => this.refreshDm(record));
+    if (!isLogDone || !isDmDone) {
+      return;
+    }
+
+    // 印を消せなくても、次の確認で同じ内容に書き換えるだけで済む。
+    await updateTimeoutRecord(this.ctx, record.event_id, { needs_refresh: false }).catch((err) => {
+      this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: refresh mark update failed");
     });
   }
 
-  private async syncRecords(endsBefore?: Date): Promise<void> {
+  // 投稿を書き換え、やり直しが不要なら true を返す。投稿の削除や、本人に送れない場合はやり直さない。
+  private async tryRefresh(record: TimeoutRecord, refresh: () => Promise<void>): Promise<boolean> {
+    try {
+      await refresh();
+      return true;
+    } catch (err) {
+      this.ctx.log.warn({ err, eventId: record.event_id }, "detecter: timeout message update failed");
+      const code = getDiscordErrorCode(err);
+      return isDiscordMissingResourceError(err)
+        || code === DISCORD_API_CANNOT_SEND_TO_USER
+        || code === DISCORD_API_UNKNOWN_USER;
+    }
+  }
+
+  private async syncDueRecords(): Promise<void> {
+    await this.syncRecords(await listDueTimeoutRecords(this.ctx, this.ctx.config.GUILD_ID, new Date()));
+  }
+
+  private async syncAllRecords(): Promise<void> {
+    await this.syncRecords(await listUnsettledTimeoutRecords(this.ctx, this.ctx.config.GUILD_ID));
+  }
+
+  private async syncRecords(records: TimeoutRecord[]): Promise<void> {
     const guild = this.ctx.client.guilds.cache.get(this.ctx.config.GUILD_ID);
     if (!guild) {
       return;
     }
 
-    const records = await listActiveTimeoutRecords(this.ctx, guild.id, endsBefore);
     for (const { event_id: eventId, target_id: targetId } of records) {
       try {
         await this.runForTarget(targetId, async () => {
           // 待っている間に、変更通知で更新されていることがある。
           const record = await getTimeoutRecord(this.ctx, eventId);
-          if (record?.status === "active") {
-            await this.syncRecord(guild, record);
+          if (!record) {
+            return;
+          }
+          const isChanged = record.status === "active" && await this.syncRecord(guild, record);
+          if (!isChanged && record.needs_refresh) {
+            await this.refreshMessages(record);
           }
         });
       } catch (err) {
@@ -160,7 +214,7 @@ export class DetecterTimeoutSync {
     }
   }
 
-  private async syncRecord(guild: Guild, record: DetecterTimeoutRecordsRow): Promise<void> {
+  private async syncRecord(guild: Guild, record: TimeoutRecord): Promise<boolean> {
     let actualEnd: Date | null;
     try {
       actualEnd = await this.fetchTimeoutEnd(guild, record.target_id);
@@ -173,22 +227,27 @@ export class DetecterTimeoutSync {
     }
 
     const change = resolveTimeoutChange(record, actualEnd, new Date());
-    if (change) {
-      await this.applyChange(record, change);
+    if (!change) {
+      return false;
     }
+    await this.applyChange(record, change);
+    return true;
   }
 
   private async applyChange(
-    record: DetecterTimeoutRecordsRow,
+    record: TimeoutRecord,
     change: TimeoutChange,
   ): Promise<void> {
-    const updated = await updateTimeoutRecord(this.ctx, record.event_id, change);
+    const updated = await updateTimeoutRecord(this.ctx, record.event_id, {
+      ...change,
+      needs_refresh: true,
+    });
     if (updated) {
       await this.refreshMessages(updated);
     }
   }
 
-  private async refreshLog(record: DetecterTimeoutRecordsRow): Promise<void> {
+  private async refreshLog(record: TimeoutRecord): Promise<void> {
     if (!record.log_channel_id || !record.log_message_id) {
       return;
     }
@@ -206,7 +265,7 @@ export class DetecterTimeoutSync {
     });
   }
 
-  private async refreshDm(record: DetecterTimeoutRecordsRow): Promise<void> {
+  private async refreshDm(record: TimeoutRecord): Promise<void> {
     if (!record.dm_message_id) {
       return;
     }

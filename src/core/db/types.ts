@@ -45,6 +45,7 @@ export interface DetecterTimeoutRecordsRow {
   log_message_id: string | null;
   dm_message_id: string | null;
   appeal_context_id: string | null;
+  needs_refresh: Generated<boolean>;
 }
 
 export interface AuditLogCursorsRow {

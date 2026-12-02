@@ -1,3 +1,4 @@
+import type { Selectable, Updateable } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 import type { PgQueryable } from "../../core/db/postgres.js";
 import type { DetecterTimeoutRecordsRow } from "../../core/db/types.js";
@@ -6,7 +7,9 @@ import type { DetecterTimeoutRecordsRow } from "../../core/db/types.js";
 
 type RecordDeps = Pick<CoreDeps, "db">;
 
-export type TimeoutRecordPatch = Partial<Omit<DetecterTimeoutRecordsRow, "event_id">>;
+export type TimeoutRecord = Selectable<DetecterTimeoutRecordsRow>;
+
+export type TimeoutRecordPatch = Omit<Updateable<DetecterTimeoutRecordsRow>, "event_id">;
 
 export async function ensurePostgresDetecterTimeoutRecordSchema(pool: PgQueryable): Promise<void> {
   await pool.query(`
@@ -27,6 +30,13 @@ export async function ensurePostgresDetecterTimeoutRecordSchema(pool: PgQueryabl
     CREATE INDEX IF NOT EXISTS idx_detecter_timeout_records_active
       ON detecter_timeout_records (guild_id, target_id) WHERE status = 'active';
   `);
+}
+
+// 処罰の記録: 投稿の書き換えが終わっていないことを表す列を足す。
+export async function migratePostgresDetecterTimeoutNeedsRefresh(pool: PgQueryable): Promise<void> {
+  await pool.query(
+    "ALTER TABLE detecter_timeout_records ADD COLUMN IF NOT EXISTS needs_refresh boolean NOT NULL DEFAULT false",
+  );
 }
 
 // 処罰の記録: 検知したばかりのタイムアウトを、継続中として保存する。
@@ -63,7 +73,7 @@ export async function insertTimeoutRecord(
 export async function getTimeoutRecord(
   ctx: RecordDeps,
   eventId: string,
-): Promise<DetecterTimeoutRecordsRow | undefined> {
+): Promise<TimeoutRecord | undefined> {
   return ctx.db
     .selectFrom("detecter_timeout_records")
     .selectAll()
@@ -75,7 +85,7 @@ export async function findActiveTimeoutRecord(
   ctx: RecordDeps,
   guildId: string,
   targetId: string,
-): Promise<DetecterTimeoutRecordsRow | undefined> {
+): Promise<TimeoutRecord | undefined> {
   return ctx.db
     .selectFrom("detecter_timeout_records")
     .selectAll()
@@ -86,28 +96,42 @@ export async function findActiveTimeoutRecord(
     .executeTakeFirst();
 }
 
-// 処罰の記録: 継続中の記録を読む。endsBefore を渡すと、その時刻までに期限が来たものに絞る。
-export async function listActiveTimeoutRecords(
+// 処罰の記録: 継続中で、期限が来た記録を読む。
+export async function listDueTimeoutRecords(
   ctx: RecordDeps,
   guildId: string,
-  endsBefore?: Date,
-): Promise<DetecterTimeoutRecordsRow[]> {
-  let query = ctx.db
+  now: Date,
+): Promise<TimeoutRecord[]> {
+  return ctx.db
     .selectFrom("detecter_timeout_records")
     .selectAll()
     .where("guild_id", "=", guildId)
-    .where("status", "=", "active");
-  if (endsBefore) {
-    query = query.where("timeout_end", "<=", endsBefore);
-  }
-  return query.execute();
+    .where("status", "=", "active")
+    .where("timeout_end", "<=", now)
+    .execute();
+}
+
+// 処罰の記録: 継続中の記録と、投稿の書き換えが終わっていない記録を、すべて読む。
+export async function listUnsettledTimeoutRecords(
+  ctx: RecordDeps,
+  guildId: string,
+): Promise<TimeoutRecord[]> {
+  return ctx.db
+    .selectFrom("detecter_timeout_records")
+    .selectAll()
+    .where("guild_id", "=", guildId)
+    .where((expression) => expression.or([
+      expression("status", "=", "active"),
+      expression("needs_refresh", "=", true),
+    ]))
+    .execute();
 }
 
 export async function updateTimeoutRecord(
   ctx: RecordDeps,
   eventId: string,
   patch: TimeoutRecordPatch,
-): Promise<DetecterTimeoutRecordsRow | undefined> {
+): Promise<TimeoutRecord | undefined> {
   return ctx.db
     .updateTable("detecter_timeout_records")
     .set(patch)
