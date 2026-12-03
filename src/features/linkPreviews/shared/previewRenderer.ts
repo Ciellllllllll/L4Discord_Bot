@@ -17,7 +17,11 @@ import type {
   PreviewTextBlock,
   PreviewTextPart,
 } from "./previewDocument.js";
-import type { PreviewDocumentTranslations, TranslationDecision } from "./previewTranslationGate.js";
+import {
+  isSummaryTarget,
+  type PreviewDocumentTranslations,
+  type TranslationDecision,
+} from "./previewTranslationGate.js";
 
 export const PREVIEW_SHOW_ORIGINAL_ID = "preview:show-original";
 export const PREVIEW_SHOW_TRANSLATION_ID = "preview:show-translation";
@@ -85,6 +89,28 @@ function hasUsefulTranslationInBlocks(
   )));
 }
 
+/** 表示する訳文に、長い説明文の要約が含まれるか */
+function hasSummaryInBlocks(
+  blocks: readonly PreviewBlock[],
+  translations: PreviewDocumentTranslations,
+): boolean {
+  return blocks.some((block) => block.type === "text" && block.lines.some((line) => (
+    line.parts.some((part) => (
+      part.translationKey !== undefined
+      && isSummaryTarget(part.translationKey, part.text)
+      && usefulDecision(part.text, translations.translations[part.translationKey])
+    ))
+  )));
+}
+
+/** 表示切り替えボタンの文言。要約を含むカードでは、日本語の説明文でも意味が通るようにする */
+function toggleLabel(mode: PreviewDisplayMode, summarized: boolean): string {
+  if (mode === "translation") {
+    return "原文を表示";
+  }
+  return summarized ? "翻訳・要約を表示" : "翻訳を表示";
+}
+
 type RenderableBlock = {
   block: PreviewBlock;
   componentId: number;
@@ -93,6 +119,7 @@ type RenderableBlock = {
 type PreviewLayout = {
   blocks: RenderableBlock[];
   translated: boolean;
+  summarized: boolean;
   attribution?: APITextDisplayComponent;
 };
 
@@ -103,18 +130,20 @@ function preparePreviewLayout(
   const candidates = document.blocks
     .filter((block) => block.type !== "media" || block.items.length > 0)
     .slice(0, 9);
-  const possibleAttribution = buildAttribution(translations.model);
-  const needsAttributionSlot = possibleAttribution !== undefined
+  const needsAttributionSlot = Boolean(translations.model?.trim())
     && hasUsefulTranslationInBlocks(candidates, translations);
   const selected = needsAttributionSlot ? candidates.slice(0, 8) : candidates;
   const translated = hasUsefulTranslationInBlocks(selected, translations);
+  const summarized = hasSummaryInBlocks(selected, translations);
+  const attribution = buildAttribution(translations.model, summarized);
   return {
     blocks: selected.map((block, index) => ({
       block,
       componentId: PREVIEW_TEXT_COMPONENT_ID_BASE + index,
     })),
     translated,
-    ...(translated && possibleAttribution ? { attribution: possibleAttribution } : {}),
+    summarized,
+    ...(translated && attribution ? { attribution } : {}),
   };
 }
 
@@ -162,19 +191,23 @@ function buildMediaComponent(block: PreviewMediaBlock): APIMediaGalleryComponent
   };
 }
 
-function buildAttribution(model: string | undefined): APITextDisplayComponent | undefined {
+function buildAttribution(
+  model: string | undefined,
+  summarized: boolean,
+): APITextDisplayComponent | undefined {
   const name = model?.trim();
   if (!name) return undefined;
   return {
     type: ComponentType.TextDisplay,
     id: PREVIEW_ATTRIBUTION_COMPONENT_ID,
-    content: `-# この投稿は ${name.slice(0, 120)} によって翻訳されました。Made by Ciel`,
+    content: `-# この投稿は ${name.slice(0, 120)} によって${summarized ? "翻訳・要約" : "翻訳"}されました。Made by Ciel`,
   };
 }
 
 function buildActionRow(
   document: PreviewDocument,
   translated: boolean,
+  summarized: boolean,
   mode: PreviewDisplayMode,
 ): APIActionRowComponent<APIButtonComponent> {
   const label = document.openLabel.trim() || (
@@ -211,7 +244,7 @@ function buildActionRow(
     components.push({
       type: ComponentType.Button,
       style: ButtonStyle.Secondary,
-      label: mode === "translation" ? "原文を表示" : "翻訳を表示",
+      label: toggleLabel(mode, summarized),
       custom_id: mode === "translation" ? PREVIEW_SHOW_ORIGINAL_ID : PREVIEW_SHOW_TRANSLATION_ID,
     });
   }
@@ -258,7 +291,7 @@ export function buildPreviewComponents(
         : buildMediaComponent(block)
     )),
     ...(layout.attribution ? [layout.attribution] : []),
-    buildActionRow(document, layout.translated, mode),
+    buildActionRow(document, layout.translated, layout.summarized, mode),
   ];
   const container: APIContainerComponent = {
     type: ComponentType.Container,
@@ -275,6 +308,7 @@ export function patchPreviewTextComponents(
 ): APIMessageTopLevelComponent[] {
   const next = structuredClone(currentComponents) as Array<Record<string, unknown>>;
   const desiredContents = previewTextContents(document, translations, mode);
+  const { summarized } = preparePreviewLayout(document, translations);
 
   const patch = (component: Record<string, unknown>): void => {
     if (component.type === ComponentType.TextDisplay && typeof component.id === "number") {
@@ -286,7 +320,7 @@ export function patchPreviewTextComponents(
       && (component.custom_id === PREVIEW_SHOW_ORIGINAL_ID || component.custom_id === PREVIEW_SHOW_TRANSLATION_ID)
     ) {
       component.custom_id = mode === "translation" ? PREVIEW_SHOW_ORIGINAL_ID : PREVIEW_SHOW_TRANSLATION_ID;
-      component.label = mode === "translation" ? "原文を表示" : "翻訳を表示";
+      component.label = toggleLabel(mode, summarized);
     }
     if (Array.isArray(component.components)) {
       for (const child of component.components) {
