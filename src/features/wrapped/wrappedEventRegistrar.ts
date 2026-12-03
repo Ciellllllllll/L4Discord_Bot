@@ -118,7 +118,8 @@ export function registerWrappedTelemetryHandlers(deps: WrappedDeps): WrappedTele
   });
 
   client.on("messageDeleteBulk", (messages, channel) => {
-    if (channel.guildId !== targetGuildId) {
+    const guildId = channel?.guildId ?? [...messages.values()][0]?.guildId;
+    if (guildId !== targetGuildId) {
       return;
     }
     safeRun("messageDeleteBulk", async () => {
