@@ -7,6 +7,17 @@ import {
   previewToggleMode,
 } from "./previewInteractions.js";
 
+// プレビュー切り替えの検証で参照する、Discord コンポーネントの項目だけを表す型。
+type InspectedComponent = {
+  type: ComponentType;
+  content: string;
+  url: string;
+  label: string;
+  custom_id: string;
+  items: { media: { url: string } }[];
+  components: InspectedComponent[];
+};
+
 const state: PreviewTranslationStateV1 = {
   version: 1,
   messageId: "message-1",
@@ -148,7 +159,7 @@ test("a new id with no usable state is consumed with an ephemeral explanation", 
 
 test("missing common state is rebuilt by an injected source dispatcher and patches only latest text", async () => {
   const latest = components();
-  const latestContainer = latest[0] as any;
+  const latestContainer = latest[0] as unknown as InspectedComponent;
   latestContainer.components[1].items[0].media.url = "https://vps.example/refreshed.mp4";
   let refreshCalls = 0;
   let saveCalls = 0;
@@ -174,7 +185,7 @@ test("missing common state is rebuilt by an injected source dispatcher and patch
   }), true);
   assert.equal(refreshCalls, 1);
   assert.equal(saveCalls, 1);
-  const payload = item.calls.at(-1)?.payload as { components: any[] };
+  const payload = item.calls.at(-1)?.payload as { components: InspectedComponent[] };
   assert.equal(payload.components[0].components[0].content, "Hello");
   assert.equal(payload.components[0].components[1].items[0].media.url, "https://vps.example/refreshed.mp4");
 });
@@ -198,7 +209,7 @@ test("toggle patches only preview text and button while preserving current media
   const item = interaction();
   assert.equal(await handlePreviewInteraction(item.value as never, ctx, { getState: async () => state }), true);
   assert.equal(item.calls[0]?.method, "deferUpdate");
-  const payload = item.calls[1]?.payload as { components: any[] };
+  const payload = item.calls[1]?.payload as { components: InspectedComponent[] };
   const container = payload.components[0];
   assert.equal(container.components[0].content, "Hello");
   assert.equal(container.components[1].items[0].media.url, "https://vps.example/current.mp4");
@@ -209,7 +220,7 @@ test("toggle patches only preview text and button while preserving current media
 
 test("toggle refetches the message and preserves cache-repaired media and flattened structure", async () => {
   const stale = components();
-  const staleContainer = stale[0] as any;
+  const staleContainer = stale[0] as unknown as InspectedComponent;
   staleContainer.components[1].items[0].media.url = "https://stale.example/video.mp4";
   staleContainer.components[0] = {
     type: ComponentType.Section,
@@ -217,7 +228,7 @@ test("toggle refetches the message and preserves cache-repaired media and flatte
     accessory: { type: ComponentType.Thumbnail, media: { url: "https://stale.example/thumbnail.jpg" } },
   } as never;
   const latest = components();
-  const latestContainer = latest[0] as any;
+  const latestContainer = latest[0] as unknown as InspectedComponent;
   latestContainer.components[1].items[0].media.url = "https://vps.example/repaired.mp4";
   const order: string[] = [];
   const item = interaction({
@@ -236,7 +247,7 @@ test("toggle refetches the message and preserves cache-repaired media and flatte
     getState: async () => { order.push("state"); return state; },
   }), true);
   assert.deepEqual(order, ["state", "fetch", "edit"]);
-  const payload = item.calls.at(-1)?.payload as { components: any[] };
+  const payload = item.calls.at(-1)?.payload as { components: InspectedComponent[] };
   const container = payload.components[0];
   assert.equal(container.components[0].type, ComponentType.TextDisplay);
   assert.equal(container.components[0].content, "Hello");
@@ -247,7 +258,7 @@ test("toggle refetches the message and preserves cache-repaired media and flatte
 
 test("toggle converts fetched discord.js component objects through toJSON before patching", async () => {
   const latest = components();
-  const latestContainer = latest[0] as any;
+  const latestContainer = latest[0] as unknown as InspectedComponent;
   latestContainer.components[1].items[0].media.url = "https://vps.example/to-json.mp4";
   const item = interaction({
     message: {
@@ -260,7 +271,7 @@ test("toggle converts fetched discord.js component objects through toJSON before
     },
   });
   assert.equal(await handlePreviewInteraction(item.value as never, ctx, { getState: async () => state }), true);
-  const payload = item.calls.at(-1)?.payload as { components: any[] };
+  const payload = item.calls.at(-1)?.payload as { components: InspectedComponent[] };
   const container = payload.components[0];
   assert.equal(container.type, ComponentType.Container);
   assert.equal(container.components[0].content, "Hello");
@@ -279,7 +290,7 @@ test("a v1 state reached through a legacy id is handled by the common patcher", 
     },
   });
   assert.equal(await handlePreviewInteraction(item.value as never, ctx, { getState: async () => state }), true);
-  const payload = item.calls[1]?.payload as { components: any[] };
+  const payload = item.calls[1]?.payload as { components: InspectedComponent[] };
   assert.equal(payload.components[0].components[3].components[1].custom_id, "preview:show-translation");
 });
 

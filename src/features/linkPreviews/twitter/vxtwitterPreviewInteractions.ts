@@ -143,8 +143,16 @@ function legacyTranslations(value: unknown): VxTwitterTextTranslations {
   };
 }
 
+// 投稿済みメッセージから「Xで開く」ボタンを探すときに参照する、入れ子のコンポーネントの項目。
+type LinkSearchComponent = {
+  type: ComponentType;
+  components?: readonly LinkSearchComponent[];
+  label?: string;
+  url?: string;
+};
+
 function xLinkFromMessage(interaction: ButtonInteraction): string | null {
-  const inspect = (components: readonly { type: ComponentType; components?: readonly any[]; label?: string; url?: string }[]): string | null => {
+  const inspect = (components: readonly LinkSearchComponent[]): string | null => {
     for (const component of components) {
       if (component.type === ComponentType.Button && component.label === "Xで開く" && component.url) return component.url;
       if (component.components) {

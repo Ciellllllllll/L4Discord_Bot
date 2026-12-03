@@ -76,7 +76,11 @@ export async function createDatabaseRuntimeWithCleanup<T>(
   }
 }
 
-async function pingPostgresKysely(label: string, db: Kysely<any>, expectedSchema: string): Promise<void> {
+async function pingPostgresKysely<T>(
+  label: string,
+  db: Kysely<T>,
+  expectedSchema: string,
+): Promise<void> {
   const result = await sql<{ schema: string | null }>`SELECT current_schema() AS schema`.execute(db);
   const actualSchema = result.rows[0]?.schema ?? null;
   if (actualSchema !== expectedSchema) throw new Error(`PostgreSQL ${label} search_path resolved to ${actualSchema ?? "<none>"}; expected ${expectedSchema}`);
