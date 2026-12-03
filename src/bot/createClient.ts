@@ -4,11 +4,16 @@ export const CLIENT_INTENT_NAMES = [
   "Guilds",
   "GuildMessages",
   "GuildMessageReactions",
+  "GuildMessageTyping",
+  "GuildMessagePolls",
   "DirectMessages",
   "MessageContent",
   "GuildMembers",
   "GuildModeration",
   "GuildVoiceStates",
+  "GuildPresences",
+  "GuildInvites",
+  "GuildScheduledEvents",
 ] as const;
 
 export function createDiscordClient(): Client {

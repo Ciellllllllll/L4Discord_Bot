@@ -61,6 +61,7 @@ import { handlePreviewInteraction } from "../features/linkPreviews/shared/previe
 import { refreshPreviewTranslationState } from "../features/linkPreviews/linkPreviewMessageHandler.js";
 import { handleWebSummaryInteraction } from "../features/linkPreviews/web/webSummaryInteractions.js";
 import { handleYouTubeMediaRefresh } from "../features/linkPreviews/youtube/youtubeMediaRefresh.js";
+import { handleWrappedButton, handleWrappedStringSelect } from "../features/wrapped/wrappedHandlers.js";
 
 export async function routeButton(interaction: ButtonInteraction, ctx: BotContext): Promise<void> {
   if (await handlePreviewInteraction(interaction, ctx, {
@@ -100,6 +101,7 @@ export async function routeButton(interaction: ButtonInteraction, ctx: BotContex
   if (await handleGameDealButton(interaction, ctx)) return;
   if (await handleVcCreatorButton(interaction, ctx)) return;
   if (await handleSetupUiOpenButton(interaction, ctx)) return;
+  if (await handleWrappedButton(interaction, ctx)) return;
 }
 
 export async function routeModal(interaction: ModalSubmitInteraction, ctx: BotContext): Promise<void> {
@@ -129,6 +131,7 @@ export async function routeStringSelectMenu(
   if (await handleAiHistoryAdminStringSelect(interaction, ctx)) return;
   if (await handleReactionRoleStringSelect(interaction, ctx)) return;
   if (await handleVcGenreSelect(interaction, ctx)) return;
+  if (await handleWrappedStringSelect(interaction, ctx)) return;
 }
 
 export async function routeChannelSelectMenu(

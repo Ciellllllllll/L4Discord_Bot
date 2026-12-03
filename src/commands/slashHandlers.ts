@@ -48,6 +48,7 @@ import { startAfkDisconnectCommand } from "../features/vc/afkDisconnect.js";
 import { handleVcRankCommand } from "../features/vc/vcRankCommand.js";
 import { handleWerewolfCreate, handleWerewolfEnd } from "../features/werewolf/werewolfGame.js";
 import { handleAdhdCommand } from "../features/youtubeWatcher/youtubeWatcherCommands.js";
+import { handleShowCommand } from "../features/wrapped/wrappedHandlers.js";
 
 export { buildAiPingReply, handleSwitch };
 
@@ -181,6 +182,8 @@ export async function handleSlashCommand(
       return handleLolAdminRemoveCommand(interaction, ctx, member);
     case "adhd":
       return handleAdhdCommand(interaction, ctx, member);
+    case "show":
+      return handleShowCommand(interaction, ctx, member);
     default:
       ctx.log.warn({ command: interaction.commandName }, "slash command not implemented (stub reply)");
       await interaction.reply({ content: STUB, flags: MessageFlags.Ephemeral });

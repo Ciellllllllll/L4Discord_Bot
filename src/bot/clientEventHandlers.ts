@@ -25,6 +25,7 @@ import { handlePrefixMessage } from "../message/prefixHandlers.js";
 import { handleAiChatMonitorMessage } from "../features/ai/aiQueryHandlers.js";
 import { hydrateMessageIfPartial, ingestMessageCreatePostgres, ingestMessageDeletePostgres, ingestMessageUpdatePostgres } from "../features/messageLog/messageLogsCore.js";
 import { scheduleArchiveMessageAttachmentsPostgres } from "../features/messageLog/messageAttachmentArchive.js";
+import { registerWrappedTelemetryHandlers } from "../features/wrapped/wrappedEventRegistrar.js";
 
 // Discord のイベントハンドラ登録。
 
@@ -224,14 +225,49 @@ export async function registerClientEventHandlers(
     }
   });
 
-  await initializeJapaneseRuntime({
-    lifecycle,
-    initTokenizer: async () => {
-      if (config.SENRYU_ENABLED) await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
-    },
-    startWorker: () => startJapaneseWorkerIfEnabled(config, log),
-    logError: (error, message) => log.error({ err: error }, message),
-  });
+  const wrappedTelemetry = registerWrappedTelemetryHandlers(ctx);
 
-  return lifecycle;
+  try {
+    await initializeJapaneseRuntime({
+      lifecycle,
+      initTokenizer: async () => {
+        if (config.SENRYU_ENABLED) await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
+      },
+      startWorker: () => startJapaneseWorkerIfEnabled(config, log),
+      logError: (error, message) => log.error({ err: error }, message),
+    });
+  } catch (err) {
+    wrappedTelemetry.stop();
+    await wrappedTelemetry.flush().catch((flushErr) => {
+      log.warn({ err: flushErr }, "wrapped telemetry cleanup flush failed");
+    });
+    throw err;
+  }
+
+  return {
+    shutdown: async () => {
+      wrappedTelemetry.stop();
+      const WRAPPED_FLUSH_TIMEOUT_MS = 5_000;
+      let flushTimeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          wrappedTelemetry.flush().catch((err) => {
+            log.warn({ err }, "wrapped telemetry shutdown flush failed");
+          }),
+          new Promise<void>((resolve) => {
+            flushTimeout = setTimeout(() => {
+              log.warn("wrapped telemetry shutdown flush timed out");
+              resolve();
+            }, WRAPPED_FLUSH_TIMEOUT_MS);
+            flushTimeout.unref();
+          }),
+        ]);
+      } finally {
+        if (flushTimeout) {
+          clearTimeout(flushTimeout);
+        }
+      }
+      await lifecycle.shutdown();
+    },
+  };
 }

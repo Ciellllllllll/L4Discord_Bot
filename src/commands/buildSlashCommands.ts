@@ -265,6 +265,18 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
       .addSubcommand((sub) => sub.setName("list").setDescription("YouTube監視の一覧を表示します"))
       .addSubcommand((sub) => sub.setName("scan_now").setDescription("YouTube監視を今すぐ実行します"))
       .toJSON(),
+    new SlashCommandBuilder()
+      .setName("show")
+      .setDescription("管理者用: 年間まとめパネルを送信します")
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addIntegerOption((o) =>
+        o
+          .setName("year")
+          .setDescription("対象の西暦（未指定時は今年）")
+          .setMinValue(2020)
+          .setMaxValue(2100),
+      )
+      .toJSON(),
   ];
 
   if (botProfile === "debug") {
