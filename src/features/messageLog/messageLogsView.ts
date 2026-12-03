@@ -159,7 +159,7 @@ export async function routeMessageLogButton(interaction: ButtonInteraction, ctx:
     const action = parts[6] ?? "";
     if (!Number.isFinite(logId)) return true;
 
-    let imageIndex = 0;
+    let imageIndex: number;
     if (action === "open") {
       if (part5 !== "img" && part5 !== "0") return false;
       imageIndex = 0;

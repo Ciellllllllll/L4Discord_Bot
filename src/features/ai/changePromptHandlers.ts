@@ -57,7 +57,7 @@ export async function handleChangePromptModalSubmit(
   const textRaw = interaction.fields.getTextInputValue(CHANGE_PROMPT_TEXT_ID) ?? "";
   const textTrim = textRaw.trim();
 
-  let uploaded: ReadonlyMap<string, Attachment> | null = null;
+  let uploaded: ReadonlyMap<string, Attachment> | null;
   try {
     uploaded = interaction.fields.getUploadedFiles(CHANGE_PROMPT_FILE_ID, false);
   } catch {

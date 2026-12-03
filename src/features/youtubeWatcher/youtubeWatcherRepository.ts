@@ -54,7 +54,19 @@ export async function migratePostgresYouTubeWatcherDurableMedia(pool: PgQueryabl
   `);
 }
 
-function mapSubscription(row: any): YouTubeWatchSubscription {
+// youtube_watch_subscriptions から読み込む行のうち、変換に使う列。
+type YouTubeWatchSubscriptionRow = {
+  id: string;
+  guild_id: string;
+  youtube_channel_id: string;
+  source_url: string;
+  discord_channel_id: string;
+  enabled: boolean;
+  last_error: string | null;
+  updated_at: Date;
+};
+
+function mapSubscription(row: YouTubeWatchSubscriptionRow): YouTubeWatchSubscription {
   return { id: row.id, guildId: row.guild_id, youtubeChannelId: row.youtube_channel_id, sourceUrl: row.source_url, discordChannelId: row.discord_channel_id, enabled: row.enabled, lastError: row.last_error, updatedAt: new Date(row.updated_at).toISOString() };
 }
 

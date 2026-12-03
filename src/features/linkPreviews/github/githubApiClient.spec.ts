@@ -155,10 +155,10 @@ for (const target of [pullTarget, releaseTarget, commitTarget, fileTarget]) {
   assert.match(calledUrl, new RegExp(target.kind === "pull"
     ? "/pulls/7$"
     : target.kind === "release"
-      ? "/releases/tags/v1\.2\.3$"
+      ? "/releases/tags/v1\\.2\\.3$"
       : target.kind === "commit"
         ? "/commits/0123456789abcdef0123456789abcdef01234567$"
-        : "/contents/src/index\.ts\\?ref=main$"));
+        : "/contents/src/index\\.ts\\?ref=main$"));
 }
 
 {

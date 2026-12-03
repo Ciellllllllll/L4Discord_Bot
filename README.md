@@ -16,7 +16,7 @@ Discordサーバーの管理や日常のやり取りを支援するBotです。T
 
 ## 開発環境の準備
 
-Node.js、npm、開発用のPostgreSQL、DiscordのBotアカウントを用意してください。Node.jsの推奨バージョンは[.mise.toml](.mise.toml)で22系、[package.json](package.json)の最低要件は22.9.0です。同梱のDocker構成ではPostgreSQL 16を使います。
+Node.js、npm、開発用のPostgreSQL、DiscordのBotアカウントを用意してください。Node.jsの推奨バージョンは[.mise.toml](.mise.toml)で22系、[package.json](package.json)の対応範囲は22.13.0以上の22系、または24以上です。同梱のDocker構成ではPostgreSQL 16を使います。
 
 以下のコマンドはリポジトリのルートで実行します。miseを導入済みなら、指定バージョンのNode.jsと依存パッケージをまとめて準備できます。
 

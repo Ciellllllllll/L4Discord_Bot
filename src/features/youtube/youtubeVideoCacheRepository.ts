@@ -57,7 +57,20 @@ export async function migratePostgresYouTubeVideoCacheReferences(pool: PgQueryab
   `);
 }
 
-function mapVideoCacheReference(row: any): YouTubeVideoCacheReference {
+// youtube_video_cache_references から読み込む行。
+type YouTubeVideoCacheReferenceRow = {
+  message_id: string;
+  video_id: string;
+  guild_id: string;
+  channel_id: string;
+  youtube_url: string;
+  media_mode: YouTubeVideoCacheMediaMode;
+  last_error: string | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+function mapVideoCacheReference(row: YouTubeVideoCacheReferenceRow): YouTubeVideoCacheReference {
   return {
     messageId: row.message_id,
     videoId: row.video_id,

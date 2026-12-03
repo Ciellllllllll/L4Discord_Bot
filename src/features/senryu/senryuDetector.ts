@@ -125,7 +125,6 @@ export function extractAll575(
 
       parts[phraseIndex] += t.surface;
       remain[phraseIndex] = newRemain;
-      ambiguousCount = newAmb;
       phraseConsumed[phraseIndex] += mora;
 
       if (phraseIndex < 2) {

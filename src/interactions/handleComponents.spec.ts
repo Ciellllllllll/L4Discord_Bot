@@ -70,7 +70,7 @@ test("button routing gives a legacy id backed by common v1 state to the common h
       async fetch() { return this; },
     },
     async deferUpdate() { interaction.deferred = true; calls.push("defer"); },
-    async editReply(payload: { components: any[] }) {
+    async editReply(payload: { components: { components: { content: string }[] }[] }) {
       calls.push(`edit:${payload.components[0].components[0].content}`);
     },
     async followUp() { calls.push("followUp"); },

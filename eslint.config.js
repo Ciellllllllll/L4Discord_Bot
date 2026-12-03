@@ -34,4 +34,9 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // vendor は外部由来のコードなので、動作に影響しない書き方の警告では変更しない。
+    files: ["src/vendor/**/*.ts"],
+    rules: { "no-useless-escape": "off" },
+  },
 );

@@ -1,2 +1,4 @@
 fastapi==0.163.0
 uvicorn==0.54.0
+# torch が import 時に numpy を探し、無いと警告を出すため
+numpy==2.5.5

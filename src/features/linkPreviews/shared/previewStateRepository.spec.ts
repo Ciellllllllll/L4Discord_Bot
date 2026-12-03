@@ -203,7 +203,7 @@ test("get accepts bounded future fields within the known v1 shape", async () => 
       futureBlockField: true,
     }],
   };
-  const storedTranslations = stored.translations as any;
+  const storedTranslations = stored.translations as PreviewDocumentTranslations;
   stored.translations = {
     ...storedTranslations,
     futureBundleField: 1,

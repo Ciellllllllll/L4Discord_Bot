@@ -52,7 +52,7 @@ export async function handleModmailTicketSubmitModal(interaction: ModalSubmitInt
 
   const title = interaction.fields.getTextInputValue(MM_IDS.MODAL_INTAKE_TITLE)?.trim() ?? "";
   const body = interaction.fields.getTextInputValue(MM_IDS.MODAL_INTAKE_BODY)?.trim() ?? "";
-  let attachments: AttachmentMeta[] = [];
+  let attachments: AttachmentMeta[];
   try {
     const uploaded = interaction.fields.getUploadedFiles(MM_IDS.MODAL_INTAKE_FILES, false);
     attachments = serializeUploadedCollection(uploaded);

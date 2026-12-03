@@ -437,13 +437,17 @@ if (connectionString) {
     const end = new Date(Date.now() + 3_600_000);
     await updateTimeoutRecord(ctx, "event", { timeout_end: end });
     actualEnd = end;
-    t.mock.timers.enable({ apis: ["setInterval"] });
+    const setIntervalMock = t.mock.method(globalThis, "setInterval");
     const sync = new DetecterTimeoutSync(ctx, () => false);
     await sync.start();
 
     // 通知が届かないまま解除された後、5分ごとの確認が動く。
     actualEnd = null;
-    t.mock.timers.tick(5 * 60 * 1000);
+    const fullCheckIntervalMs = 5 * 60 * 1000;
+    const fullCheck = setIntervalMock.mock.calls
+      .find((call) => call.arguments[1] === fullCheckIntervalMs);
+    assert.ok(fullCheck, "5分ごとの確認が登録される");
+    fullCheck.arguments[0]();
     sync.stop();
     const deadline = Date.now() + 5_000;
     while ((await getTimeoutRecord(ctx, "event"))?.needs_refresh !== false
