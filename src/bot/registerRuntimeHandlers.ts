@@ -38,7 +38,7 @@ export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeH
   } });
 
   registerClientReadyHandler(ctx, lifecycle, utilitiesBundle);
-  await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
+  const eventHandle = await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
   startFeatureCleanupTimers();
 
   log.debug(
@@ -59,5 +59,5 @@ export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeH
     "discord client event listeners registered",
   );
 
-  return lifecycle;
+  return eventHandle;
 }

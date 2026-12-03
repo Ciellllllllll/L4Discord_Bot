@@ -67,6 +67,11 @@ async function run(): Promise<void> {
     setOptions.map((option) => "max_length" in option ? option.max_length : undefined),
     [900, 900],
   );
+
+  const show = chatInputCommand("show");
+  assert.ok(show);
+  assert.equal(show.default_member_permissions, PermissionFlagsBits.Administrator.toString());
+  assert.deepEqual(show.options?.map((option) => option.name), ["year"]);
 }
 
 void run()

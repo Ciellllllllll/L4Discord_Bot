@@ -1,0 +1,228 @@
+import {
+  MessageFlags,
+  PermissionFlagsBits,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type GuildMember,
+  type StringSelectMenuInteraction,
+} from "discord.js";
+import { isAdmin } from "../../core/permission.js";
+import { TtlStore } from "../../core/ttlStore.js";
+import { buildWrappedSummary } from "./wrappedAggregator.js";
+import { getJstDateParts } from "./wrappedMessageAnalyzer.js";
+import {
+  WRAPPED_OPEN_PREFIX,
+  WRAPPED_PAGE_PREFIX,
+  WRAPPED_SELECT_PREFIX,
+  WRAPPED_SHARE_PREFIX,
+  buildWrappedLauncherPanelPayload,
+  buildWrappedPersonalReplyPayload,
+  buildWrappedSharePayload,
+} from "./wrappedUi.js";
+import { WRAPPED_PAGE_COUNT, type WrappedDeps, type WrappedPageIndex, type WrappedSummary } from "./wrappedTypes.js";
+
+const MIN_WRAPPED_YEAR = 2020;
+const MAX_WRAPPED_YEAR = 2100;
+const SUMMARY_CACHE_TTL_MS = 2 * 60 * 1000;
+const SHARE_COOLDOWN_MS = 30 * 1000;
+
+const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS);
+const shareCooldown = new TtlStore<true>(SHARE_COOLDOWN_MS);
+
+async function getOrBuildWrappedSummary(
+  deps: WrappedDeps,
+  params: { guildId: string; userId: string; displayName: string; avatarUrl: string | null; year: number },
+): Promise<WrappedSummary> {
+  const cacheKey = `${params.guildId}:${params.userId}:${params.year}`;
+  const cached = summaryCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, displayName: params.displayName, avatarUrl: params.avatarUrl };
+  }
+  const fresh = await buildWrappedSummary(deps, params);
+  summaryCache.set(cacheKey, fresh);
+  return fresh;
+}
+
+function parseYear(raw: string | undefined): number {
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= MIN_WRAPPED_YEAR && parsed <= MAX_WRAPPED_YEAR) {
+    return parsed;
+  }
+  return getJstDateParts(new Date()).year;
+}
+
+function parsePageIndex(raw: string | undefined): WrappedPageIndex {
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 0 && parsed < WRAPPED_PAGE_COUNT) {
+    return parsed as WrappedPageIndex;
+  }
+  return 0;
+}
+
+// 管理者用 /show コマンド：Components v2 の年間まとめパネルをチャンネルへ送信する。
+export async function handleShowCommand(
+  interaction: ChatInputCommandInteraction,
+  deps: WrappedDeps,
+  member: GuildMember | null,
+): Promise<void> {
+  if (!isAdmin(member, deps.config)) {
+    await interaction.reply({
+      content: "このコマンドは管理者のみ実行できます。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const requestedYear = interaction.options.getInteger("year");
+  const year = requestedYear ?? getJstDateParts(new Date()).year;
+  const payload = buildWrappedLauncherPanelPayload(year);
+
+  const channel = interaction.channel;
+  if (!channel || !("send" in channel)) {
+    await interaction.reply(payload);
+    return;
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await channel.send(payload);
+  await interaction.editReply({
+    content: `${year}年まとめパネルを送信しました。`,
+  });
+}
+
+// まとめを見る・ページ切替・チャンネルシェアの各ボタンを処理する。
+export async function handleWrappedButton(
+  interaction: ButtonInteraction,
+  deps: WrappedDeps,
+): Promise<boolean> {
+  const { customId } = interaction;
+  const isOpen = customId.startsWith(WRAPPED_OPEN_PREFIX);
+  const isPage = customId.startsWith(WRAPPED_PAGE_PREFIX);
+  const isShare = customId.startsWith(WRAPPED_SHARE_PREFIX);
+
+  if (!isOpen && !isPage && !isShare) {
+    return false;
+  }
+
+  if (!interaction.guildId || interaction.guildId !== deps.config.GUILD_ID) {
+    await interaction.reply({ content: "このサーバーでは利用できません。", flags: MessageFlags.Ephemeral });
+    return true;
+  }
+
+  const displayName = interaction.member && "displayName" in interaction.member
+    ? String(interaction.member.displayName)
+    : interaction.user.displayName;
+  const avatarUrl = interaction.user.displayAvatarURL({ size: 256 });
+
+  if (isOpen) {
+    const year = parseYear(customId.slice(WRAPPED_OPEN_PREFIX.length));
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const summary = await getOrBuildWrappedSummary(deps, {
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      displayName,
+      avatarUrl,
+      year,
+    });
+    await interaction.editReply(buildWrappedPersonalReplyPayload(summary, 0));
+    return true;
+  }
+
+  if (isPage) {
+    const [yearRaw, pageRaw] = customId.slice(WRAPPED_PAGE_PREFIX.length).split(":");
+    const year = parseYear(yearRaw);
+    const page = parsePageIndex(pageRaw);
+    await interaction.deferUpdate();
+    const summary = await getOrBuildWrappedSummary(deps, {
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      displayName,
+      avatarUrl,
+      year,
+    });
+    await interaction.editReply(buildWrappedPersonalReplyPayload(summary, page));
+    return true;
+  }
+
+  // シェアボタン：送信権限と連投クールダウンを確認してから公開ハイライトカードを送信する。
+  const channel = interaction.channel;
+  const requiredPerm = channel?.isThread()
+    ? PermissionFlagsBits.SendMessagesInThreads
+    : PermissionFlagsBits.SendMessages;
+  if (!interaction.memberPermissions?.has(requiredPerm)) {
+    await interaction.reply({
+      content: "このチャンネルでメッセージ送信権限がないためシェアできません。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+
+  const cooldownKey = `${interaction.guildId}:${interaction.user.id}`;
+  if (shareCooldown.get(cooldownKey)) {
+    await interaction.reply({
+      content: "シェアは30秒に1回までです。少し待ってから再度お試しください。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return true;
+  }
+  // 連打によるすり抜けを防ぐため、最初の await より前にクールダウンを記録する。
+  shareCooldown.set(cooldownKey, true);
+
+  const year = parseYear(customId.slice(WRAPPED_SHARE_PREFIX.length));
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const summary = await getOrBuildWrappedSummary(deps, {
+      guildId: interaction.guildId,
+      userId: interaction.user.id,
+      displayName,
+      avatarUrl,
+      year,
+    });
+    if (!channel || !("send" in channel)) {
+      shareCooldown.delete(cooldownKey);
+      await interaction.editReply({ content: "このチャンネルにはシェアできませんでした。" });
+      return true;
+    }
+    await channel.send({
+      ...buildWrappedSharePayload(summary),
+      allowedMentions: { parse: [] },
+    });
+    await interaction.editReply({ content: `${year}年まとめをチャンネルにシェアしました！` });
+    return true;
+  } catch (err) {
+    shareCooldown.delete(cooldownKey);
+    throw err;
+  }
+}
+
+// ページ選択セレクトメニューを処理する。
+export async function handleWrappedStringSelect(
+  interaction: StringSelectMenuInteraction,
+  deps: WrappedDeps,
+): Promise<boolean> {
+  if (!interaction.customId.startsWith(WRAPPED_SELECT_PREFIX)) {
+    return false;
+  }
+  if (!interaction.guildId || interaction.guildId !== deps.config.GUILD_ID) {
+    await interaction.reply({ content: "このサーバーでは利用できません。", flags: MessageFlags.Ephemeral });
+    return true;
+  }
+
+  const year = parseYear(interaction.customId.slice(WRAPPED_SELECT_PREFIX.length));
+  const page = parsePageIndex(interaction.values[0]);
+  const displayName = interaction.member && "displayName" in interaction.member
+    ? String(interaction.member.displayName)
+    : interaction.user.displayName;
+  const avatarUrl = interaction.user.displayAvatarURL({ size: 256 });
+
+  await interaction.deferUpdate();
+  const summary = await getOrBuildWrappedSummary(deps, {
+    guildId: interaction.guildId,
+    userId: interaction.user.id,
+    displayName,
+    avatarUrl,
+    year,
+  });
+  await interaction.editReply(buildWrappedPersonalReplyPayload(summary, page));
+  return true;
+}
