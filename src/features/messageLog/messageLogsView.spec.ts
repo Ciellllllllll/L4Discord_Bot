@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import { ensurePostgresMessageLogsSchema } from "./messageLogsSchema.js";
 import { prepareMessageAttachmentStorePostgres } from "./messageAttachmentArchive.js";
-import { exportMessageLogsPostgres, searchMessageLogsPostgres, type SearchSession } from "./messageLogsView.js";
+import type { SearchSession } from "./messageLogFilters.js";
+import { buildExportTextPostgres, fetchLogsForExportPostgres, searchMessageLogsPostgres } from "./messageLogRepository.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 
 async function run(): Promise<void> {
@@ -38,10 +39,11 @@ async function run(): Promise<void> {
     const page = await searchMessageLogsPostgres(pool, session, "999999999999999999");
     assert.equal(page.total, 1);
     assert.equal(page.rows[0]?.message_id, "423456789012345678");
-    const exported = await exportMessageLogsPostgres(pool, attachmentPool, session, "999999999999999999", 50);
+    const exported = await fetchLogsForExportPostgres(pool, session, "999999999999999999", 50);
+    const content = await buildExportTextPostgres(attachmentPool, session, exported.rows, exported.total);
     assert.equal(exported.total, 1);
-    assert.match(exported.content, /PostgreSQLのログ/);
-    assert.match(exported.content, /423456789012345678/);
+    assert.match(content, /PostgreSQLのログ/);
+    assert.match(content, /423456789012345678/);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(logSchema)} CASCADE`);
     await attachmentPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(attachmentSchema)} CASCADE`);

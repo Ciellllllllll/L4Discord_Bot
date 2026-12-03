@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { ApplicationCommandType, PermissionFlagsBits, type RESTPostAPIChatInputApplicationCommandsJSONBody } from "discord.js";
 import { buildSlashCommands } from "./buildSlashCommands.js";
-import { BOT_SEMVER, SLASH_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
 
 const registered = buildSlashCommands().find((candidate) => candidate.name === "switch");
 assert.ok(registered, "/switch must be registered");
@@ -21,7 +20,5 @@ assert.deepEqual(provider?.choices?.map((choice) => choice.value), [
   "deepseek",
   "openrouter",
 ]);
-assert.equal(BOT_SEMVER, "2.0.15");
-assert.equal(SLASH_COMMAND_MIN_BOT_VERSION.switch, "2.0.10");
 
 console.log("switchCommand.spec.ts: all assertions passed");

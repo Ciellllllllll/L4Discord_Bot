@@ -121,14 +121,6 @@ export class PostgresYouTubeVideoCacheRepository {
     return result.rows.map(mapVideoCacheReference);
   }
 
-  async listVideoCacheRepairCandidates(limit: number): Promise<YouTubeVideoCacheReference[]> {
-    const result = await this.pool.query(
-      "SELECT message_id, video_id, guild_id, channel_id, youtube_url, media_mode, last_error, created_at, updated_at FROM youtube_video_cache_references WHERE media_mode = 'vps' ORDER BY updated_at ASC LIMIT $1",
-      [limit],
-    );
-    return result.rows.map(mapVideoCacheReference);
-  }
-
   async listDueGoogleVideoRetries(cutoff: Date, limit: number): Promise<YouTubeVideoCacheReference[]> {
     const result = await this.pool.query(
       `SELECT message_id, video_id, guild_id, channel_id, youtube_url, media_mode, last_error, created_at, updated_at

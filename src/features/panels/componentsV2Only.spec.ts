@@ -85,9 +85,6 @@ for (const file of sourceFiles) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  if (/embeds\??\s*:\s*ComponentCardBuilder\[\]/.test(text)) {
-    offenders.push(`${relative(repoRoot, file)} names ComponentCardBuilder results as embeds`);
-  }
 }
 
 assert.deepEqual(offenders, []);

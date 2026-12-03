@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { beginTePoll1 } from "./timeoutExtendFlow.js";
+import { timeoutExtendOrchestrator } from "./timeoutExtendFlow.js";
 
 const state = {
   phase: "poll1_pending" as const, invoker_id: "invoker", target_id: "target", channel_id: "channel",
@@ -51,14 +51,14 @@ function createFixture(updateResults: bigint[], advanceOnFailure = false) {
 
 {
   const fixture = createFixture([0n]);
-  const started = await beginTePoll1(fixture.ctx as never, "flow", "guild", state);
+  const started = await timeoutExtendOrchestrator.beginPoll1(fixture.ctx as never, "flow", state, "guild");
   assert.equal(started, false);
   assert.equal(fixture.sent(), 0, "予約CASに敗北した場合は投票メッセージを送信しない");
 }
 
 {
   const fixture = createFixture([1n, ...Array<bigint>(12).fill(0n), 1n], true);
-  const started = await beginTePoll1(fixture.ctx as never, "flow", "guild", state);
+  const started = await timeoutExtendOrchestrator.beginPoll1(fixture.ctx as never, "flow", state, "guild");
   assert.equal(started, false);
   assert.equal(fixture.sent(), 1, "予約CASの勝者だけが送信する");
   assert.equal(fixture.deleted(), 1, "送信後のmessage_id保存CASに敗北したメッセージを削除する");

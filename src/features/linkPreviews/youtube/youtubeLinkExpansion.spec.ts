@@ -3,7 +3,6 @@ import { ComponentType, EmbedType, type APIEmbed } from "discord.js";
 import type { PreviewDocumentTranslations } from "../shared/previewTranslationGate.js";
 import {
   buildYouTubeComponentsOnlyFallbackPayload,
-  buildYouTubePreviewPayload,
   buildYouTubeReplyPayloads,
   prepareYouTubeLinkExpansion,
   sendYouTubeLinkExpansion,
@@ -154,16 +153,6 @@ for (const route of ["build", "staged", "native", "native-staged", "native-faile
   assert.equal((await fetchYouTubePreview(recoveredTarget, options)).status, "ok");
   isDataApiDown = false;
   assert.equal(await fetchYouTubeVideoDescription(recoveredTarget, options), "全文");
-}
-
-for (const preview of [
-  { kind: "playlist" as const, url: "https://www.youtube.com/playlist?list=PL1234567890", title: "Playlist" },
-  { kind: "channel" as const, url: "https://www.youtube.com/@example", title: "Channel" },
-]) {
-  assert.equal(
-    JSON.stringify(buildYouTubePreviewPayload(preview)).includes(PREVIEW_YOUTUBE_MEDIA_REFRESH_ID),
-    false,
-  );
 }
 
 const events: string[] = [];

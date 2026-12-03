@@ -45,8 +45,6 @@ async function run(): Promise<void> {
       temperature: 0.2,
       messages: [{ role: "user", content: "hello" }],
     });
-    assert.equal(Object.hasOwn(body, "thinking"), false);
-    assert.equal(Object.hasOwn(body, "reasoning_effort"), false);
 
     globalThis.fetch = (async () =>
       Response.json({

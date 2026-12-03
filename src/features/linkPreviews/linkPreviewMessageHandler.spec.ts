@@ -11,7 +11,6 @@ import {
 } from "./linkPreviewMessageHandler.js";
 import {
   buildYouTubeComponentsOnlyFallbackPayload,
-  buildYouTubePreviewPayload,
 } from "./youtube/youtubeLinkExpansion.js";
 import { buildGithubFailurePayload, type GithubPreviewPayload } from "./github/githubLinkExpansion.js";
 import { parseGithubUrl } from "./github/githubPreviewSource.js";
@@ -301,12 +300,7 @@ async function run(): Promise<void> {
   await new LinkPreviewMessageHandler(injectedCtx as never, {
     buildYouTubeReplyPayloads: async () => {
       failedNativeFallbackCalled = true;
-      return [buildYouTubePreviewPayload({
-        kind: "video",
-        url: "https://www.youtube.com/watch?v=native-send-failed",
-        title: "direct media fallback after native failure",
-        thumbnailUrl: "https://i.ytimg.com/vi/native-send-failed/hqdefault.jpg",
-      })];
+      return [];
     },
     mediaResolver: async () => {
       failedNativeResolverCalls += 1;
@@ -338,12 +332,7 @@ async function run(): Promise<void> {
   await new LinkPreviewMessageHandler(injectedCtx as never, {
     buildYouTubeReplyPayloads: async () => {
       thumbnailNativeFallbackCalled = true;
-      return [buildYouTubePreviewPayload({
-        kind: "video",
-        url: "https://www.youtube.com/watch?v=thumbnail-native",
-        title: "Thumbnail fallback",
-        thumbnailUrl: "https://i.ytimg.com/vi/thumbnail-native/hqdefault.jpg",
-      })];
+      return [];
     },
     mediaResolver: async () => {
       thumbnailNativeResolverCalls += 1;

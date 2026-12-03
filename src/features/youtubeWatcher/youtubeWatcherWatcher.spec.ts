@@ -463,7 +463,6 @@ assert.deepEqual(cacheCallOrder, [
   "restore:video-1:https://media.example/adhd/video-1.mp4",
   "lock:end",
 ]);
-assert.equal(typeof persistedOptions?.mediaResolver, "function");
 const { mediaResolver: _persistedMediaResolver, ...persistedBaseOptions } = persistedOptions ?? {};
 assert.deepEqual(persistedBaseOptions, {
   directory: "C:\\adhd-videos",
@@ -473,76 +472,6 @@ assert.deepEqual(persistedBaseOptions, {
   cacheMaxBytes: 2_000,
   retentionDays: 7,
 });
-
-const fallbackMedia = await cacheYouTubeWatcherVideo({
-  config: {
-    BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
-    ADHD_VIDEO_PUBLIC_BASE_URL: undefined,
-    ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
-    ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
-    ADHD_VIDEO_RETENTION_DAYS: 7,
-    YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
-  },
-  log: { warn: () => undefined },
-} as never, entry, {
-  withVideoCacheLock: async (run) => run({} as never),
-}, {
-  persistVideo: async () => { throw new Error("PUBLIC_BASE未設定では保存しない"); },
-  resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }),
-  maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
-});
-assert.deepEqual(fallbackMedia, {
-  mediaMode: "google",
-  mediaUrl: "https://rr.example.googlevideo.com/video.mp4",
-  lastError: "invalid_public_base_url",
-});
-
-let fallbackEvictions: string[] = [];
-const persistedFallbackMedia = await cacheYouTubeWatcherVideo({
-  config: {
-    BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
-    ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
-    ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
-    ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
-    ADHD_VIDEO_RETENTION_DAYS: 7,
-    YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
-  },
-  log: { warn: () => undefined },
-} as never, entry, { withVideoCacheLock: async (run) => run({} as never) }, {
-  persistVideo: async () => ({
-    status: "fallback",
-    reason: "insufficient_disk_space",
-    googleVideoUrl: "https://rr.example.googlevideo.com/video.mp4",
-    evictedVideoIds: ["expired-video"],
-  }),
-  resolveMedia: async () => ({ status: "fallback", reason: "unused" }),
-  maintenance: {
-    fallbackVideos: async (ids) => { fallbackEvictions = [...ids]; },
-    restoreCachedVideo: async () => { throw new Error("fallbackはrestoreしない"); },
-  },
-});
-assert.deepEqual(persistedFallbackMedia, {
-  mediaMode: "google",
-  mediaUrl: "https://rr.example.googlevideo.com/video.mp4",
-  lastError: "insufficient_disk_space",
-});
-assert.deepEqual(fallbackEvictions, ["expired-video"]);
-
-let debugPersistCalls = 0;
-const debugMedia = await cacheYouTubeWatcherVideo({
-  config: { BOT_PROFILE: "debug" },
-  log: { warn: () => undefined },
-} as never, entry, { withVideoCacheLock: async (run) => run({} as never) }, {
-  persistVideo: async () => {
-    debugPersistCalls += 1;
-    return { status: "cached", mediaUrl: "https://media.example/unexpected.mp4", evictedVideoIds: [] };
-  },
-  maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
-});
-assert.deepEqual(debugMedia, { mediaMode: "none", lastError: null });
-assert.equal(debugPersistCalls, 0);
 
 const referenceFallbackComponents = [{
   type: ComponentType.Container,

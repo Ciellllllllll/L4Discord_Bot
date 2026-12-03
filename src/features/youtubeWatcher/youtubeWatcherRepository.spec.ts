@@ -78,48 +78,6 @@ await test("deferred and failed posts retain feed metadata for retrying after th
   assert.equal(calls[1]!.params?.[8], "deferred");
 });
 
-test("repository maps the oldest unfinished media repair and finalizes it", async () => {
-  const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
-  const pool = {
-    query: async (sql: string, params?: unknown[]) => {
-      calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
-      if (sql.includes("media_finalized_at IS NULL")) {
-        return {
-          rows: [{
-            subscription_id: "subscription-1",
-            discord_channel_id: "channel-1",
-            discord_message_id: "message-1",
-            video_id: "video-1",
-            title: "Video title",
-            channel_title: "Channel title",
-            published_at: new Date("2026-08-10T00:00:00Z"),
-            video_url: "https://www.youtube.com/watch?v=video-1",
-            thumbnail_url: "https://i.ytimg.com/vi/video-1/hqdefault.jpg",
-          }],
-          rowCount: 1,
-        };
-      }
-      return { rows: [], rowCount: 1 };
-    },
-  };
-  const repo = new PostgresYouTubeWatcherRepository(pool as never);
-  assert.deepEqual(await repo.listMediaRepairCandidates(1), [{
-    subscriptionId: "subscription-1",
-    discordChannelId: "channel-1",
-    discordMessageId: "message-1",
-    entry: {
-      videoId: "video-1",
-      title: "Video title",
-      channelTitle: "Channel title",
-      publishedAt: "2026-08-10T00:00:00.000Z",
-      videoUrl: "https://www.youtube.com/watch?v=video-1",
-      thumbnailUrl: "https://i.ytimg.com/vi/video-1/hqdefault.jpg",
-    },
-  }]);
-  await repo.finalizeMediaRepair("subscription-1", "video-1", "https://media.example/adhd/video-1.mp4");
-  assert.deepEqual(calls.at(-1)?.params, ["https://media.example/adhd/video-1.mp4", "subscription-1", "video-1"]);
-});
-
 test("repository lists pending video cache reference recovery candidates with their Discord routing data", async () => {
   const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
   const pool = {

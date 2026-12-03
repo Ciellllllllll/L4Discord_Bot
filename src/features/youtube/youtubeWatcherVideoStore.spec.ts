@@ -3,9 +3,7 @@ import { mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import * as videoStore from "./youtubeWatcherVideoStore.js";
-
-const { cleanupYouTubeVideoCache, persistYouTubeVideo } = videoStore;
+import { cleanupYouTubeVideoCache, persistYouTubeVideo, planYouTubeVideoCacheCleanup } from "./youtubeWatcherVideoStore.js";
 
 const publicBaseUrl = "https://media.example/adhd/";
 
@@ -296,11 +294,9 @@ test("persistYouTubeVideo rejects a public URL when HEAD headers claim byte rang
 });
 
 test("planYouTubeVideoCacheCleanup removes expired files before capacity eviction at the 30-day boundary", () => {
-  const planner = (videoStore as Record<string, unknown>).planYouTubeVideoCacheCleanup;
-  assert.equal(typeof planner, "function");
   const nowMs = Date.UTC(2026, 7, 16, 0, 0, 0);
   const gib = 1024 ** 3;
-  const result = (planner as (files: unknown, options: unknown) => unknown)([
+  const result = planYouTubeVideoCacheCleanup([
     { videoId: "expired", size: 15 * gib, mtimeMs: nowMs - 30 * 24 * 60 * 60 * 1000 },
     { videoId: "old", size: 4 * gib, mtimeMs: nowMs - 1_000 },
   ], {
@@ -313,16 +309,14 @@ test("planYouTubeVideoCacheCleanup removes expired files before capacity evictio
 });
 
 test("planYouTubeVideoCacheCleanup keeps an exact 20 GiB total and evicts multiple oldest files when needed", () => {
-  const planner = (videoStore as Record<string, unknown>).planYouTubeVideoCacheCleanup;
-  assert.equal(typeof planner, "function");
   const nowMs = Date.UTC(2026, 7, 16, 0, 0, 0);
   const gib = 1024 ** 3;
-  const exactBoundary = (planner as (files: unknown, options: unknown) => unknown)([
+  const exactBoundary = planYouTubeVideoCacheCleanup([
     { videoId: "stored", size: 18 * gib, mtimeMs: nowMs - 1_000 },
   ], { nowMs, retentionDays: 30, maxBytes: 20 * gib, incomingBytes: 2 * gib });
   assert.deepEqual(exactBoundary, { canStore: true, evictedVideoIds: [] });
 
-  const multipleEvictions = (planner as (files: unknown, options: unknown) => unknown)([
+  const multipleEvictions = planYouTubeVideoCacheCleanup([
     { videoId: "oldest", size: 3 * gib, mtimeMs: nowMs - 3_000 },
     { videoId: "middle", size: 3 * gib, mtimeMs: nowMs - 2_000 },
     { videoId: "newest", size: 16 * gib, mtimeMs: nowMs - 1_000 },
@@ -331,11 +325,9 @@ test("planYouTubeVideoCacheCleanup keeps an exact 20 GiB total and evicts multip
 });
 
 test("planYouTubeVideoCacheCleanup does not evict retained files for a single video larger than the cache", () => {
-  const planner = (videoStore as Record<string, unknown>).planYouTubeVideoCacheCleanup;
-  assert.equal(typeof planner, "function");
   const nowMs = Date.UTC(2026, 7, 16, 0, 0, 0);
   const gib = 1024 ** 3;
-  const result = (planner as (files: unknown, options: unknown) => unknown)([
+  const result = planYouTubeVideoCacheCleanup([
     { videoId: "retained", size: 10 * gib, mtimeMs: nowMs - 1_000 },
   ], { nowMs, retentionDays: 30, maxBytes: 20 * gib, incomingBytes: 21 * gib });
   assert.deepEqual(result, { canStore: false, evictedVideoIds: [] });

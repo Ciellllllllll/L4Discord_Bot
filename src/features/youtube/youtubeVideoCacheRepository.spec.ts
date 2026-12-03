@@ -122,19 +122,12 @@ test("VPS cache references can be retrieved for one video", async () => {
   }]);
 });
 
-test("video cache repair candidates list only VPS references and the global cache lock uses one session", async () => {
+test("global cache lock runs its callback on one session and releases it", async () => {
   const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
   let released = false;
   const client = {
     query: async (sql: string, params?: unknown[]) => {
       calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
-      if (sql.includes("FROM youtube_video_cache_references") && sql.includes("media_mode = 'vps'")) {
-        return { rows: [{
-          message_id: "message-1", video_id: "video-1", guild_id: "guild-1", channel_id: "channel-1",
-          youtube_url: "https://www.youtube.com/watch?v=video-1", media_mode: "vps", last_error: null,
-          created_at: new Date("2026-08-10T00:00:00Z"), updated_at: new Date("2026-08-10T00:00:00Z"),
-        }], rowCount: 1 };
-      }
       return { rows: [], rowCount: 1 };
     },
     release: () => { released = true; },
@@ -144,8 +137,6 @@ test("video cache repair candidates list only VPS references and the global cach
     query: client.query,
     connect: async () => { connectCalls += 1; return client; },
   } as never);
-  assert.equal((await repo.listVideoCacheRepairCandidates(1))[0]?.mediaMode, "vps");
-  assert.deepEqual(calls.at(-1)?.params, [1]);
   const value = await repo.withVideoCacheLock(async (lockedRepo) => {
     assert.ok(lockedRepo instanceof PostgresYouTubeVideoCacheRepository);
     await lockedRepo.upsertVideoCacheReference({
@@ -160,12 +151,9 @@ test("video cache repair candidates list only VPS references and the global cach
     return "saved";
   });
   assert.equal(value, "saved");
-  assert.deepEqual(calls.map((call) => call.sql).slice(0, 2), [
-    "SELECT message_id, video_id, guild_id, channel_id, youtube_url, media_mode, last_error, created_at, updated_at FROM youtube_video_cache_references WHERE media_mode = 'vps' ORDER BY updated_at ASC LIMIT $1",
-    "SELECT pg_advisory_lock(hashtext('youtube_video_cache'))",
-  ]);
-  assert.match(calls[2]?.sql ?? "", /INSERT INTO youtube_video_cache_references/);
-  assert.equal(calls[3]?.sql, "SELECT pg_advisory_unlock(hashtext('youtube_video_cache'))");
+  assert.equal(calls[0]?.sql, "SELECT pg_advisory_lock(hashtext('youtube_video_cache'))");
+  assert.match(calls[1]?.sql ?? "", /INSERT INTO youtube_video_cache_references/);
+  assert.equal(calls[2]?.sql, "SELECT pg_advisory_unlock(hashtext('youtube_video_cache'))");
   assert.equal(connectCalls, 1);
   assert.equal(released, true);
 });

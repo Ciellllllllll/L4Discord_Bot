@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRuntimeResourceLifecycle, createRuntimeShutdown, initializeJapaneseRuntime, respondToInteractionError, shouldStartYouTubeVideoCacheMaintenance, shutdownModerationFlowRuntimes, startClientReadyBackgroundServices, startPreviewStateCleanup } from "./registerRuntimeHandlers.js";
+import { createRuntimeResourceLifecycle, createRuntimeShutdown, initializeJapaneseRuntime, respondToInteractionError, shouldStartYouTubeVideoCacheMaintenance, startClientReadyBackgroundServices, startPreviewStateCleanup } from "./registerRuntimeHandlers.js";
 
 test("preview state cleanup runs common and legacy cleanup immediately and every hour", async () => {
   const calls: string[] = [];
@@ -218,7 +218,6 @@ test("runtime lifecycle runs moderation flow cleanup before destroying the Disco
   await lifecycle.shutdown();
 
   assert.deepEqual(calls, ["flows", "vc", "client"]);
-  assert.equal(typeof shutdownModerationFlowRuntimes, "function");
 });
 
 test("closed lifecycle prevents clientReady background services from starting", async () => {

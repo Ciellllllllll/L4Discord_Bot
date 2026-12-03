@@ -140,9 +140,6 @@ async function disableExecutionPollMessage(
   await disablePollMessage(channel, messageId, payload);
 }
 
-export function beginPoll1(ctx: ExecutionFlowDeps, flowId: string, state: ExecutionFlowState): Promise<boolean> {
-  return executionOrchestrator.beginPoll1(ctx, flowId, state, executionTargetTracker.get(flowId)?.guildId);
-}
 /** 初回の事前承認投稿は、Discord APIの副作用より先にCAS予約を確定する。 */
 export async function beginInitialPrecheck(
   ctx: ExecutionFlowDeps,
@@ -187,13 +184,6 @@ export async function beginInitialPrecheck(
   return true;
 }
 
-export function transitionPoll1ToNext(ctx: ExecutionFlowDeps, flowId: string): Promise<void> {
-  return executionOrchestrator.transitionPoll1(ctx, flowId, executionTargetTracker.get(flowId)?.guildId ?? "unknown");
-}
-
-export function transitionPoll2ToAdmin(ctx: ExecutionFlowDeps, flowId: string): Promise<void> {
-  return executionOrchestrator.transitionPoll2(ctx, flowId, executionTargetTracker.get(flowId)?.guildId ?? "unknown");
-}
 export const executionOrchestrator = createTwoStagePollRuntime<ExecutionFlowDeps, ExecutionFlowState, (typeof POLL1_KEYS)[number], (typeof POLL2_KEYS)[number]>({
   namespace: "execution",
   kind: EXECUTION_FLOW_KIND,

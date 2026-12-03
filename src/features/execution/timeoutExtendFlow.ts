@@ -28,7 +28,6 @@ import {
   timeoutExtendTimers,
   teAdminWaitDeadlineMs,
   type TimeoutExtendFlowDeps,
-  type OpenTimeoutExtendFlowRow,
 } from "./timeoutExtendFlowCore.js";
 import {
   buildResolvedDetailJa,
@@ -51,26 +50,6 @@ export async function shutdownTimeoutExtendFlowRuntime(): Promise<void> {
   await timeoutExtendOrchestrator.shutdown();
 }
 
-export async function abortTeFlow(
-  ctx: TimeoutExtendFlowDeps,
-  flowId: string,
-  state: TimeoutExtendFlowState,
-  heading: string,
-  guildId?: string,
-  expected?: OpenTimeoutExtendFlowRow,
-): Promise<boolean> {
-  return timeoutExtendOrchestrator.abort(ctx, flowId, state, heading, guildId, expected ? {
-    id: expected.id,
-    guildId: expected.guild_id,
-    status: expected.status,
-    messageId: expected.message_id,
-    state,
-    rawState: expected.state,
-    stateRevision: expected.state_revision,
-    updatedAt: expected.updated_at,
-  } : undefined);
-}
-
 export async function reconcileTimeoutExtendFlows(ctx: TimeoutExtendFlowDeps): Promise<void> {
   await timeoutExtendOrchestrator.reconcile(ctx);
 }
@@ -87,16 +66,6 @@ async function disableTimeoutExtendPollMessage(
   await disablePollMessage(channel, messageId, payload);
 }
 
-export function beginTePoll1(ctx: TimeoutExtendFlowDeps, flowId: string, guildId: string, state: TimeoutExtendFlowState): Promise<boolean> {
-  return timeoutExtendOrchestrator.beginPoll1(ctx, flowId, state, guildId);
-}
-export function transitionTePoll1ToNext(ctx: TimeoutExtendFlowDeps, flowId: string, guildId: string): Promise<void> {
-  return timeoutExtendOrchestrator.transitionPoll1(ctx, flowId, guildId);
-}
-
-export function transitionTePoll2ToAdmin(ctx: TimeoutExtendFlowDeps, flowId: string, guildId: string): Promise<void> {
-  return timeoutExtendOrchestrator.transitionPoll2(ctx, flowId, guildId);
-}
 export const timeoutExtendOrchestrator = createTwoStagePollRuntime<TimeoutExtendFlowDeps, TimeoutExtendFlowState, (typeof TE_POLL1_KEYS)[number], (typeof TE_POLL2_KEYS)[number]>({
   namespace: "timeoutExtend",
   kind: TIMEOUT_EXTEND_FLOW_KIND,
