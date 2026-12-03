@@ -108,7 +108,7 @@ export async function summarizePreviewContent(
     deps.log?.warn({ reason: "request_error", err: String(err) }, "preview summary failed");
     throw new PreviewSummaryError("summary request failed", { cause: err });
   }
-  let parsed: Record<string, unknown> | null = null;
+  let parsed: Record<string, unknown> | null;
   try {
     parsed = asRecord(parsePreviewTranslationJsonResponse(result.content));
   } catch (err) {

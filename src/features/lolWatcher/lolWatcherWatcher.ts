@@ -274,7 +274,7 @@ async function handleCompletedGame(
 ): Promise<boolean> {
   if (await repo.hasNotification(accountKeyNorm, game.gameId)) return false;
   const active = await findActiveGameForCompleted(repo, accountKeyNorm, game.gameId);
-  let completed = false;
+  let completed: boolean;
   if (active) {
     const linkedGame = withDeepLolDetailUrl(ctx, { accountKey, accountKeyNorm, account, game });
     const edited = await editCompletedEmbed(ctx, repo, thread, active, accountKey, account, linkedGame);

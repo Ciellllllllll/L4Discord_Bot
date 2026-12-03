@@ -236,7 +236,6 @@ async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: Game
 async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: AbortSignal): Promise<number> {
   const repo = createGameDealRepository(ctx);
   const configuredChannelId = configuredGameDealChannelId(ctx);
-  let detectedCount = 0;
 
   const subscriptions = await repo.listActiveSubscriptions();
   const hits = await checkSubscriptions(ctx, subscriptions, { signal }).catch((err) => {
@@ -245,7 +244,6 @@ async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: Abo
     return [] as GameDealSubscriptionHit[];
   });
   const grouped = await groupSubscriptionNotificationHits(hits, repo, signal);
-  detectedCount = grouped.detectedCount;
 
   for (const group of grouped.groups.values()) {
     throwIfAborted(signal);
@@ -286,7 +284,7 @@ async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: Abo
       });
     if (sent) await repo.setNotificationMessage(notificationId, sent.id);
   }
-  return detectedCount;
+  return grouped.detectedCount;
 }
 
 export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFAULT_TICK_INTERVAL_MS): GameDealWatcherController {

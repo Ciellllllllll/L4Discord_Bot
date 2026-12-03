@@ -359,7 +359,7 @@ export async function createTicketFromIntakeForm(
     return { ok: false, message: "チケット作成に失敗しました。時間をおいて再度お試しください。" };
   }
 
-  let full: ModmailThreadRow | null = null;
+  let full: ModmailThreadRow | null;
   try {
     const parentId = resolveModmailParentChannelId(ctx.config);
     if (!parentId) throw new Error("modmail parent channel is not configured");

@@ -217,7 +217,7 @@ function buildDetailMetaCard(row: LogRow): ComponentCardBuilder {
 
   if (url) card.addFields({ name: "Discord メッセージURL", value: `[開く](${url})` });
 
-  let replyRef: Record<string, unknown> | null = null;
+  let replyRef: Record<string, unknown> | null;
   try {
     const p = row.reply_ref_json ? JSON.parse(row.reply_ref_json) : null;
     replyRef = p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
@@ -239,7 +239,7 @@ function buildDetailMetaCard(row: LogRow): ComponentCardBuilder {
     card.addFields({ name: "返信情報", value: replyText || "-" });
   }
 
-  let embedSummaries: { type?: string; title?: string | null; description?: string | null }[] = [];
+  let embedSummaries: { type?: string; title?: string | null; description?: string | null }[];
   try {
     const p = row.embeds_json ? JSON.parse(row.embeds_json) : [];
     embedSummaries = Array.isArray(p) ? p : [];
