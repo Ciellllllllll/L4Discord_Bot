@@ -77,7 +77,7 @@ export const PERMANENT_UI_VERSION: Record<string, string> = {
   message_log_panel: "1.2.1",
   user_contact_panel: "1.2.0",
   ai_query_history_admin: "1.2.1",
-  reminder_hub: "1.2.1",
+  reminder_hub: "1.2.2",
   automod_panel: "1.2.1",
 };
 

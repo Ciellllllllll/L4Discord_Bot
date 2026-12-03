@@ -8,5 +8,5 @@ export function isVersionAllowed(botVersion: string, introducedIn: string): bool
 }
 
 export function versionBlockedMessage(): string {
-  return "現在のVerではそのコマンドは使用できません！";
+  return "現在のVerではそのコマンドは使用できません。";
 }

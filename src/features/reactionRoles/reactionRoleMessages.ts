@@ -43,7 +43,7 @@ export function buildEntryRows(entry: ReactionRoleEntry): ActionRowBuilder<Butto
 
 export function buildEntryEmbed(entry: ReactionRoleEntry): ComponentCardBuilder {
   return new ComponentCardBuilder()
-    .setTitle(entry.title || "Reaction Role")
+    .setTitle(entry.title || "リアクションロール")
     .setDescription(entry.description || "ボタンを押してロールを付与/解除します。")
 }
 

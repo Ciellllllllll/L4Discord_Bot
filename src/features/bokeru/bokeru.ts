@@ -169,7 +169,7 @@ async function handleStart(interaction: ChatInputCommandInteraction, ctx: Bokeru
   await setBokeruRoundMessage(ctx.mainPgPool, roundId, message.id);
   // 遅延応答の編集では通知が飛ばないため、メンションは新規メッセージで送る
   await interaction.followUp({
-    content: `<@&${BOKERU_NOTIFY_ROLE_ID}> 新しいお題が出ました！`,
+    content: `<@&${BOKERU_NOTIFY_ROLE_ID}> 新しいお題が出ました。`,
     allowedMentions: { roles: [BOKERU_NOTIFY_ROLE_ID] },
   }).catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to notify role"));
   // ponytail: プロセス内タイマー。再起動で失われた分は finalizeDueBokeruRounds が30秒以内に拾う

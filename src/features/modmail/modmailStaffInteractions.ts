@@ -169,10 +169,10 @@ async function handleModmailIntakeCancelButton(interaction: ButtonInteraction, c
 
   const cancelled = await cancelModmailIntake(ctx, parsed.partA, parsed.partB);
   const embed = new ComponentCardBuilder()
-    .setTitle(cancelled ? "Modmail 受付待機をキャンセルしました" : "Modmail 受付待機は終了済みです")
+    .setTitle(cancelled ? "お問い合わせの受付待機をキャンセルしました" : "お問い合わせの受付待機は終了済みです")
     .setDescription(
       cancelled
-        ? "受付待機をキャンセルしました。再度開始する場合は、サーバー内の「Modmailを始める」からやり直してください。"
+        ? "受付待機をキャンセルしました。再度開始する場合は、サーバー内の「お問い合わせを始める」からやり直してください。"
         : "この受付待機は既にキャンセル済み、またはチケット作成済みです。",
     )
     .setTimestamp(new Date());
@@ -262,7 +262,7 @@ async function handleReplyAttachmentButton(interaction: ButtonInteraction, ctx: 
     return true;
   }
   if (!interaction.guild || !interaction.channel?.isThread()) {
-    await replyEphemeral(interaction, "Modmail スレッド内で使用してください。");
+    await replyEphemeral(interaction, "お問い合わせのスレッド内で使用してください。");
     return true;
   }
   const reply = await replyById(ctx, parsed.partA);

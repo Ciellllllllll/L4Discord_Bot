@@ -49,7 +49,7 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
     }
     await message.reply({
       content:
-        "**OWNER向け:** **ADMIN 用**（メッセージログ・リアクションロール管理など）、**VC 用**（仮チャンネル作成）、**Modmail 用**（お問い合わせ）の送信先をそれぞれ選ぶには、下のボタンから続行してください。",
+        "**OWNER向け:** **ADMIN 用**（メッセージログ・リアクションロール管理など）、**VC 用**（仮チャンネル作成）、**お問い合わせ用**の送信先をそれぞれ選ぶには、下のボタンから続行してください。",
       components: [buildSetupEntryButtonRow()],
     });
     ctx.log.info({ command: "setup", userId: message.author.id, outcome: "setup_prompt_sent" }, "prefix command");
@@ -158,7 +158,7 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
   if (lower === "reply") {
     if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "reply"))) return true;
     if (!message.channel?.isThread()) {
-      await message.reply("Modmail の !reply はチケットスレッド内でのみ使用できます。");
+      await message.reply("!reply はお問い合わせのスレッド内でのみ使用できます。");
       ctx.log.info({ command: "reply", userId: message.author.id, outcome: "not_thread" }, "prefix command");
       return true;
     }

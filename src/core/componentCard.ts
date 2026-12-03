@@ -148,7 +148,10 @@ export class ComponentCardBuilder {
     }
     let footer = "";
     if (this.data.footer?.text || this.data.timestamp) {
-      footer = [this.data.footer?.text, this.data.timestamp].filter(Boolean).join(" / ");
+      footer = [this.data.footer?.text, this.data.timestamp].filter(Boolean).join(" / ")
+        .split("\n")
+        .map((line) => line ? `-# ${line}` : line)
+        .join("\n");
     }
     return { body: lines.join("\n").slice(0, 4000), footer };
   }

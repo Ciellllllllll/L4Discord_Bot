@@ -121,12 +121,12 @@ export async function handleSetupChannelSelect(
     const row = new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(
       new ChannelSelectMenuBuilder()
         .setCustomId(`panels:chMm:${sid}`)
-        .setPlaceholder("Modmail / お問い合わせパネルを置くチャンネル")
+        .setPlaceholder("お問い合わせパネルを置くチャンネル")
         .setMinValues(1)
         .setMaxValues(1)
         .setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
     );
-    await editWizard("**3/3** **Modmail 用**パネルを設置するテキストチャンネルを選んでください。", [row]);
+    await editWizard("**3/3** **お問い合わせ用**パネルを設置するテキストチャンネルを選んでください。", [row]);
     return true;
   }
 

@@ -49,7 +49,10 @@ function run(): void {
     .toContainer();
   const timestampedText = collectText(timestamped);
   assert.equal(timestampedText.includes("2026-07-07T17:39:17.888Z"), false);
-  assert.match(timestampedText, /<t:1783445957:f>/);
+  assert.match(timestampedText, /^-# <t:1783445957:f>$/m);
+
+  const multiLineFooter = collectText(new ComponentCardBuilder().setFooter({ text: "一行目\n二行目" }).toContainer());
+  assert.equal(multiLineFooter, "-# 一行目\n-# 二行目");
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()

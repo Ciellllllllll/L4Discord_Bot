@@ -26,7 +26,7 @@ export function buildSubscriptionDealEmbed(hit: GameDealSubscriptionHit): Compon
   const embed = new ComponentCardBuilder()
     .setTitle(hit.platform === "steam" ? "Steam無料情報" : "Epic Games 無料配布")
     .setThumbnail(hit.platform === "steam" ? STEAM_LOGO_URL : EPIC_GAMES_STORE_LOGO_URL)
-    .setDescription(`**${hit.title}**\n登録したゲームが割引されています!`)
+    .setDescription(`**${hit.title}**\n登録したゲームが割引されています。`)
     .addFields(
       { name: "ストア", value: platform, inline: true },
       { name: "通常価格", value: priceText(hit.originalPrice), inline: true },
@@ -42,7 +42,7 @@ export function buildSubscriptionButtons(notificationId: string): ActionRowBuild
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`gameDeals:purchase:${notificationId}`)
-      .setLabel("購入しました!")
+      .setLabel("購入しました")
       .setStyle(ButtonStyle.Success),
   );
 }

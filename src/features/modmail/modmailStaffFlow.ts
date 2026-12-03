@@ -354,7 +354,7 @@ export async function closeModmailTicketFull(
   const thread = guild ? await guild.channels.fetch(input.threadId).catch(() => null) : null;
   if (thread?.isThread()) {
     const code = ticketDisplayCode(input.ticketId);
-    await thread.setName(`Modmail-${code}_対応完了`).catch(() => undefined);
+    await thread.setName(`お問い合わせ-${code}_対応完了`).catch(() => undefined);
     await thread.setLocked(true).catch(() => undefined);
     await thread.setArchived(true).catch(() => undefined);
   }
