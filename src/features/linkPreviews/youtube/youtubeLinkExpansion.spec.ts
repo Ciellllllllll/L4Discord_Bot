@@ -9,7 +9,11 @@ import {
   sendYouTubeLinkExpansion,
 } from "./youtubeLinkExpansion.js";
 import { PREVIEW_YOUTUBE_MEDIA_REFRESH_ID } from "./youtubeMediaRefresh.js";
-import type { YouTubeReplyTarget } from "./youtubePreviewSource.js";
+import {
+  fetchYouTubePreview,
+  fetchYouTubeVideoDescription,
+  type YouTubeReplyTarget,
+} from "./youtubePreviewSource.js";
 
 const target: YouTubeReplyTarget = {
   kind: "video",
@@ -64,6 +68,93 @@ const [descriptionPayload] = await buildYouTubeReplyPayloads([descriptionTarget]
 assert.deepEqual(descriptionPayload?.detectedSteamLinks, [
   "https://store.steampowered.com/app/730/Counter_Strike_2/",
 ]);
+
+// 長い説明文は AI にだけ渡し、カードと保存データには短くした文を使う
+// 確認する経路: 直接の構築、先出しあり、Discord の Embed（先出しあり・なし）、Embed で API が失敗
+for (const route of ["build", "staged", "native", "native-staged", "native-failed"] as const) {
+  const isNative = route.startsWith("native");
+  const longDescription = `${"長い説明".repeat(100)}末尾の要点`;
+  const longTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: `${target.canonicalUrl}-long-${route}`,
+    id: `video-long-${route}`,
+  };
+  let aiInput = "";
+  let savedState = "";
+  const requestedPaths: string[] = [];
+  const fetcher = async (url: unknown) => {
+    requestedPaths.push(new URL(String(url)).pathname);
+    if (route === "native-failed") {
+      return new Response("", { status: 500 });
+    }
+    return new Response(JSON.stringify({ items: [{
+      snippet: { title: "動画", description: longDescription, channelId: "channel-long" },
+      contentDetails: {},
+      statistics: {},
+    }] }), { status: 200 });
+  };
+  const nativeEmbed: APIEmbed | null = isNative
+    ? { type: EmbedType.Video, title: "動画", description: longDescription.slice(0, 200) }
+    : null;
+  const aiRouter = {
+    async chat(_guildId: string, _task: string, messages: Array<{ content: string }>) {
+      aiInput = messages[1]!.content;
+      return { model: "test-model", content: JSON.stringify({ translations: {
+        description: {
+          shouldTranslate: true, sourceLanguage: "ja", confidence: 1, translatedText: "要約",
+        },
+      } }) };
+    },
+  } as never;
+  const config = { GUILD_ID: "guild-1", YOUTUBE_DATA_API_KEY: "key" } as never;
+  if (route !== "build") {
+    await sendYouTubeLinkExpansion({
+      guildId: "guild-1", channelId: "channel-1", reply: async () => ({ id: "reply-summary" }),
+    } as never, { items: [{ target: longTarget, nativeEmbed }] } as never, {
+      db: {}, config, aiRouter, log: { warn() {} }, fetcher,
+      ...(route === "native" ? {} : { replyInitial: async () => true }),
+      mediaResolver: async () => ({ status: "fallback", reason: "resolver_failed" }),
+      saveState: async (_db: unknown, state: unknown) => { savedState = JSON.stringify(state); },
+    } as never);
+  } else {
+    const [payload] = await buildYouTubeReplyPayloads([longTarget], {
+      apiKey: "key", fetcher, config, aiRouter, guildId: "guild-1", mediaMode: "none",
+    });
+    savedState = JSON.stringify(payload?.previewState);
+  }
+  assert.equal(aiInput.includes("末尾の要点"), route !== "native-failed", route);
+  if (isNative) {
+    assert.deepEqual(requestedPaths, ["/youtube/v3/videos"], route);
+  }
+  assert.equal(savedState.includes("要約"), true, route);
+  assert.equal(savedState.includes("末尾の要点"), false, route);
+}
+
+// oEmbed の結果だけが残っているときは、説明文を Data API に問い合わせ直す
+{
+  const recoveredTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: `${target.canonicalUrl}-recovered`,
+    id: "video-recovered",
+  };
+  let isDataApiDown = true;
+  const options = {
+    apiKey: "key",
+    fetcher: async (url: unknown) => {
+      if (new URL(String(url)).pathname === "/oembed") {
+        return new Response(JSON.stringify({ title: "動画" }));
+      }
+      return isDataApiDown
+        ? new Response("", { status: 500 })
+        : new Response(JSON.stringify({
+          items: [{ snippet: { title: "動画", description: "全文" } }],
+        }));
+    },
+  };
+  assert.equal((await fetchYouTubePreview(recoveredTarget, options)).status, "ok");
+  isDataApiDown = false;
+  assert.equal(await fetchYouTubeVideoDescription(recoveredTarget, options), "全文");
+}
 
 for (const preview of [
   { kind: "playlist" as const, url: "https://www.youtube.com/playlist?list=PL1234567890", title: "Playlist" },

@@ -42,6 +42,7 @@ import {
   type YouTubeSourceFetchOptions,
 } from "./youtubePreviewSource.js";
 import { extractSteamLinks } from "../steam/steamPreviewSource.js";
+import { resolveSummaryDescription } from "./youtubeSummaryDescription.js";
 import { addYouTubeMediaRefreshButton } from "./youtubeMediaRefresh.js";
 import { DEFAULT_YOUTUBE_MEDIA_ATTACHMENT_MAX_BYTES, downloadYouTubeMediaAttachment, replaceYouTubePreviewMedia, YOUTUBE_MEDIA_ATTACHMENT_FILENAME } from "./youtubeMediaAttachment.js";
 
@@ -79,6 +80,8 @@ export type YouTubePreviewBuildOptions = YouTubeSourceFetchOptions & {
   config?: Pick<AppConfig, "DEEPSEEK_API_KEY"> & Partial<AppConfig>;
   aiRouter?: AiProviderRouter;
   guildId?: string;
+  summaryDescription?: string;
+  summaryTarget?: YouTubeReplyTarget;
   translate?: (document: PreviewDocument) => Promise<PreviewDocumentTranslations>;
 };
 
@@ -178,6 +181,7 @@ async function translateDocument(document: PreviewDocument, options: YouTubePrev
     if (!options.config) return { translations: {} };
     return await translatePreviewDocument(document, {
       config: options.config, log: options.log as never, router: options.aiRouter, guildId: options.guildId,
+      summaryDescription: await resolveSummaryDescription(document, options),
     });
   } catch (error) {
     options.log?.warn?.({ error }, "youtube preview translation skipped");
@@ -240,7 +244,7 @@ export async function buildYouTubeReplyPayloads(
     const resolution = options.mediaMode || !["video", "oembed"].includes(result.preview.kind)
       ? {}
       : await resolveMedia(target, options);
-    const payload = await buildDocumentPayload(document, options, resolution);
+    const payload = await buildDocumentPayload(document, { ...options, summaryDescription: result.preview.description }, resolution);
     return {
       ...payload,
       detectedSteamLinks: extractSteamLinks(result.preview.description ?? ""),
@@ -286,13 +290,13 @@ async function loadYouTubeDraft(
     const options: YouTubePreviewBuildOptions = {
       apiKey: deps.config.YOUTUBE_DATA_API_KEY, requestTimeoutMs: deps.config.YOUTUBE_REQUEST_TIMEOUT_MS,
       config: deps.config, aiRouter: deps.aiRouter, guildId: message.guildId ?? deps.config.GUILD_ID,
-      log: deps.log, translate: deps.translate,
+      log: deps.log, translate: deps.translate, ...(item.nativeEmbed ? { summaryTarget: item.target } : {}),
       ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
     };
     const draft = (document: PreviewDocument, description: string, preview?: YouTubePreviewResult): YouTubeDraft => ({
       payload: payloadFromDocument(document, { translations: {} }, { hideRefreshButton: true }),
       ...(preview ? { preview } : {}),
-      translations: translateDocument(document, options),
+      translations: translateDocument(document, { ...options, summaryDescription: description }),
       steamLinks: extractSteamLinks(description),
     });
     if (item.nativeEmbed) {
@@ -368,7 +372,7 @@ export async function sendYouTubeLinkExpansion(
             : await resolveFinalFallback().then((media) => media ? { media } : { failureReason: finalFallbackReason });
         payload = await buildDocumentPayload(nativeYouTubeEmbedToDocument(item.nativeEmbed!, item.target.canonicalUrl), {
           config: deps.config, aiRouter: deps.aiRouter, guildId: message.guildId ?? deps.config.GUILD_ID,
-          log: deps.log, translate,
+          log: deps.log, translate, apiKey: deps.config.YOUTUBE_DATA_API_KEY, summaryTarget: item.target,
           attachmentSizeLimitBytes: deps.attachmentSizeLimitBytes,
           ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
           ...(usableCachedMedia ? { mediaMode: usableCachedMedia.mediaMode, mediaUrlOverride: usableCachedMedia.mediaUrl } : {}),
