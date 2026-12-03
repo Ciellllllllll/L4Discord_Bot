@@ -14,13 +14,6 @@ export type YouTubeWatchSubscription = {
   updatedAt: string;
 };
 
-export type YouTubeMediaRepairCandidate = {
-  subscriptionId: string;
-  discordChannelId: string;
-  discordMessageId: string;
-  entry: YouTubeFeedEntry;
-};
-
 export type YouTubeVideoCacheReferenceRecoveryCandidate = {
   subscriptionId: string;
   guildId: string;
@@ -119,39 +112,6 @@ export class PostgresYouTubeWatcherRepository {
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11::text IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END)
       ON CONFLICT (subscription_id, video_id) DO UPDATE SET title = EXCLUDED.title, channel_title = EXCLUDED.channel_title, published_at = EXCLUDED.published_at, video_url = EXCLUDED.video_url, thumbnail_url = EXCLUDED.thumbnail_url, discord_message_id = COALESCE(EXCLUDED.discord_message_id, youtube_watch_posts.discord_message_id), status = EXCLUDED.status, error_message = EXCLUDED.error_message, durable_media_url = COALESCE(EXCLUDED.durable_media_url, youtube_watch_posts.durable_media_url), media_finalized_at = COALESCE(EXCLUDED.media_finalized_at, youtube_watch_posts.media_finalized_at), updated_at = CURRENT_TIMESTAMP`,
       [subscriptionId, entry.videoId, entry.title, entry.channelTitle, entry.publishedAt, entry.videoUrl, entry.thumbnailUrl, input.messageId ?? null, input.status, input.error ?? null, input.durableMediaUrl ?? null]);
-  }
-
-  async listMediaRepairCandidates(limit: number): Promise<YouTubeMediaRepairCandidate[]> {
-    const result = await this.pool.query(`
-      SELECT p.subscription_id, s.discord_channel_id, p.discord_message_id, p.video_id, p.title,
-        p.channel_title, p.published_at, p.video_url, p.thumbnail_url
-      FROM youtube_watch_posts p
-      JOIN youtube_watch_subscriptions s ON s.id = p.subscription_id
-      WHERE p.status = 'sent' AND p.discord_message_id IS NOT NULL AND p.media_finalized_at IS NULL
-      ORDER BY p.published_at ASC
-      LIMIT $1
-    `, [limit]);
-    return result.rows.map((row) => ({
-      subscriptionId: row.subscription_id as string,
-      discordChannelId: row.discord_channel_id as string,
-      discordMessageId: row.discord_message_id as string,
-      entry: {
-        videoId: row.video_id as string,
-        title: row.title as string,
-        channelTitle: row.channel_title as string,
-        publishedAt: new Date(row.published_at).toISOString(),
-        videoUrl: row.video_url as string,
-        thumbnailUrl: row.thumbnail_url as string | null,
-      },
-    }));
-  }
-
-  async finalizeMediaRepair(subscriptionId: string, videoId: string, durableMediaUrl: string | null): Promise<void> {
-    await this.pool.query(`
-      UPDATE youtube_watch_posts
-      SET durable_media_url = $1, media_finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE subscription_id = $2 AND video_id = $3
-    `, [durableMediaUrl, subscriptionId, videoId]);
   }
 
   async listVideoCacheReferenceRecoveryCandidates(limit: number): Promise<YouTubeVideoCacheReferenceRecoveryCandidate[]> {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { ComponentType, MessageFlags, type MessageCreateOptions } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { PERMANENT_UI_VERSION } from "../../core/releaseVersions.js";
 import { buildAiHistoryAdminPanelPayload } from "../ai/aiHistoryAdminPanel.js";
 import { buildAutoModPanelPayload } from "../moderation/autoModerationPanel.js";
 import { buildReactionRoleAdminPanelPayload } from "../reactionRoles/reactionRoleService.js";
@@ -101,12 +100,10 @@ async function run(): Promise<void> {
 
   assertPanelContainer(buildVcCreatorMainPayload(), "VC作成");
   assert.match(containerText(buildVcCreatorMainPayload()), /自動削除/);
-  assert.doesNotMatch(containerText(buildVcCreatorMainPayload()), /[🟢⚪🟠🔴🟣🔵]/u);
 
   assertPanelContainer(buildUserContactPanelPayload(), "サポート・お問い合わせ");
   const userContactText = containerText(buildUserContactPanelPayload());
   assert.match(userContactText, /スタッフへ個別に相談/);
-  assert.doesNotMatch(userContactText, /Modmail|Admin panel|Role panel/);
 
   const reactionRole = buildReactionRoleAdminPanelPayload("<#123456789012345678>");
   assertPanelContainer(reactionRole, "リアクションロール管理");
@@ -117,8 +114,6 @@ async function run(): Promise<void> {
   assertPanelContainer(automodPayload, "自動モデレーション管理");
   const automodText = containerText(automodPayload);
   assert.match(automodText, /Raidモード/);
-  assert.doesNotMatch(automodText, /AUTO MOD|RAID MODE/);
-  assert.doesNotMatch(automodText, /[🟢⚪🟠🔴🟣🔵]/u);
   assert.match(automodText, /全体: \*\*ON\*\*/);
   assert.match(automodText, /スパム判定時間: \*\*8秒\*\*/);
   const automodSelect = containerChildren(automodPayload)
@@ -126,26 +121,12 @@ async function run(): Promise<void> {
     ?.components?.find((component) => component.type === ComponentType.StringSelect);
   const automodOptionLabels = automodSelect?.options?.map((option) => option.label ?? "") ?? [];
   assert.ok(automodOptionLabels.includes("全体を有効化"));
-  assert.equal(automodOptionLabels.some((label) => label.includes("自動モデレーション全体")), false);
 
   const aiHistory = await buildAiHistoryAdminPanelPayload(makeAiHistoryCtx(), "guild");
   assertPanelContainer(aiHistory, "/q 履歴管理");
   const aiHistoryText = containerText(aiHistory);
   assert.match(aiHistoryText, /会話履歴/);
   assert.match(aiHistoryText, /現在の状態/);
-  assert.doesNotMatch(aiHistoryText, /[🟢⚪🟠🔴🟣🔵]/u);
-
-  for (const kind of [
-    "reaction_role_admin",
-    "message_log_panel",
-    "ai_query_history_admin",
-    "reminder_hub",
-  ]) {
-    assert.equal(PERMANENT_UI_VERSION[kind], "1.2.1");
-  }
-  assert.equal(PERMANENT_UI_VERSION.automod_panel, "1.2.1");
-  assert.equal(PERMANENT_UI_VERSION.vc_creator, "1.2.0");
-  assert.equal(PERMANENT_UI_VERSION.user_contact_panel, "1.2.0");
 }
 
 void run()

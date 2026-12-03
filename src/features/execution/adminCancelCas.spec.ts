@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { abortFlow } from "./executionFlow.js";
-import { abortTeFlow } from "./timeoutExtendFlow.js";
+import { timeoutExtendOrchestrator } from "./timeoutExtendFlow.js";
 
 function executionState(adminButtonFired: boolean) {
   return {
@@ -61,6 +61,14 @@ async function assertClaimedFlowIsNotCancelled(
 }
 
 await assertClaimedFlowIsNotCancelled(abortFlow, "execution_flow", executionState(false), executionState(true));
-await assertClaimedFlowIsNotCancelled(abortTeFlow, "timeout_extend", timeoutState(false), timeoutState(true));
+await assertClaimedFlowIsNotCancelled(
+  (ctx, id, state, heading, guildId, row: {
+    id: string; guild_id: string; status: string; message_id: string | null;
+    state: string; state_revision: number; updated_at: Date;
+  }) => timeoutExtendOrchestrator.abort(ctx, id, state, heading, guildId, {
+    id: row.id, guildId: row.guild_id, status: row.status, messageId: row.message_id,
+    state, rawState: row.state, stateRevision: row.state_revision, updatedAt: row.updated_at,
+  }),
+  "timeout_extend", timeoutState(false), timeoutState(true));
 
 console.log("adminCancelCas.spec.ts: all assertions passed");

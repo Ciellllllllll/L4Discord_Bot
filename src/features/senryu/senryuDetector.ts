@@ -178,9 +178,3 @@ export function pickSenryuCandidate(
   }
   return best;
 }
-
-// 後方互換: 厳密 5/7/5 かつ先頭候補のみ。許容・複数候補からの選抜は pickSenryuCandidate を使う。
-
-export function detectFirst575(tokens: KuromojiToken[]): SenryuCandidate | null {
-  return pickSenryuCandidate(tokens, { moraTolerance: 0, bestCandidate: false });
-}

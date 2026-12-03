@@ -16,7 +16,6 @@ import {
 import { parseSearchFilterInputs, snowflakeFromDb, type SearchSession } from "./messageLogFilters.js";
 import {
   buildExportTextPostgres,
-  exportMessageLogsPostgres,
   fetchLogByIdPostgres,
   fetchLogsForExportPostgres,
   searchMessageLogsPostgres,
@@ -31,8 +30,6 @@ import {
 } from "./messageLogRenderer.js";
 
 export const PANEL_BUTTON_ID = "message_logs_open";
-export type { SearchSession };
-export { exportMessageLogsPostgres, searchMessageLogsPostgres };
 
 const MAX_EXPORT_ROWS = 5000;
 const SESSION_TTL_MS = 30 * 60 * 1000;

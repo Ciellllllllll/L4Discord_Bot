@@ -11,11 +11,9 @@ import {
 } from "./senryuText.js";
 import {
   buildSenryuAiReviewUserBlock,
-  formatKuromojiSpanForAiReview,
   parseSenryuAiReviewVerdict,
 } from "./senryuAiReview.js";
 import {
-  detectFirst575,
   extractAll575,
   pickSenryuCandidate,
   senryuCandidate575MismatchScore,
@@ -71,6 +69,7 @@ async function run(): Promise<void> {
   assert.equal(countMora(seven), 7);
   assert.equal(countMora(five2), 5);
 
+  const exactFirst = { moraTolerance: 0, bestCandidate: false } as const;
   const threePhrase = [tok(five, five), tok(seven, seven), tok(five2, five2)];
   const punctBetween: KuromojiToken[] = [
     tok(five, five),
@@ -80,12 +79,9 @@ async function run(): Promise<void> {
     tok(five2, five2),
   ];
   assert.ok(extractAll575(punctBetween).length >= 1);
-  assert.equal(detectFirst575(punctBetween)?.formatted, `${five} ${seven} ${five2}`);
+  assert.equal(pickSenryuCandidate(punctBetween, exactFirst)?.formatted, `${five} ${seven} ${five2}`);
 
-  const all = extractAll575(threePhrase);
-  assert.ok(all.length >= 1);
-  const first575 = detectFirst575(threePhrase);
-  assert.equal(first575?.formatted, all[0]?.formatted);
+  const first575 = pickSenryuCandidate(threePhrase, exactFirst);
   assert.deepEqual(first575?.tokenSpan, { start: 0, end: 3 });
   assert.deepEqual(first575?.moraUsed, [5, 7, 5]);
 
@@ -94,7 +90,7 @@ async function run(): Promise<void> {
     tok("かきくけこあい", "カキクケコアイ"),
     tok("さしすせそ", "サシスセソ"),
   ];
-  const candJs = detectFirst575(threePhraseHiraSurface);
+  const candJs = pickSenryuCandidate(threePhraseHiraSurface, exactFirst);
   assert.ok(candJs);
   assert.equal(senryuCandidateMatchesJsHaiku575(threePhraseHiraSurface, candJs), true);
   assert.equal(
@@ -165,23 +161,11 @@ async function run(): Promise<void> {
   ];
   const multi = extractAll575(twoCandidates);
   assert.ok(multi.length >= 2);
-  assert.equal(detectFirst575(twoCandidates)?.formatted, multi[0]?.formatted);
   assert.deepEqual(multi[1]?.tokenSpan, { start: 4, end: 7 });
 
   assert.equal(parseSenryuAiReviewVerdict('{"verdict":"accept"}'), "accept");
   assert.equal(parseSenryuAiReviewVerdict("```json\n{\"verdict\":\"reject\"}\n```"), "reject");
   assert.equal(parseSenryuAiReviewVerdict("not json"), null);
-
-  const spanText = formatKuromojiSpanForAiReview(threePhrase, {
-    kamigo: five,
-    nakashichi: seven,
-    shimogo: five2,
-    formatted: `${five} ${seven} ${five2}`,
-    tokenSpan: { start: 0, end: 3 },
-    moraUsed: [5, 7, 5],
-  });
-  assert.ok(spanText.includes("候補:"));
-  assert.ok(spanText.includes(five));
 
   const reviewUser = buildSenryuAiReviewUserBlock("近傍だけ", threePhrase, {
     kamigo: five,

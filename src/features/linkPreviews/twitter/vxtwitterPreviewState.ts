@@ -1,7 +1,7 @@
 import type { Kysely } from "kysely";
 import type { Database } from "../../../core/db/types.js";
-import type { TweetPreview } from "./vxtwitterPreview.js";
-import type { VxTwitterTextTranslations } from "./vxtwitterTranslation.js";
+import type { TweetPreview } from "./twitterPreviewSource.js";
+import type { VxTwitterTextTranslations } from "./vxtwitterPreview.js";
 
 export type VxTwitterPreviewState = {
   messageId: string;

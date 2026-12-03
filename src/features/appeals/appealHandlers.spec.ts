@@ -72,7 +72,7 @@ function createHarness(initialRow?: Partial<AppealsRow>) {
     config: { OWNER_ID: "900", ADMIN_ROLE_ID: "", APPEAL_REVIEW_CHANNEL_ID: "300" },
     ticketDb, client,
     log: { warn: () => { events.push("warn"); } },
-    cancelPendingModmailReplies: async () => { events.push("cancel-modmail"); },
+    cancelPendingModmailReplies: async (_ctx: unknown, appealId: string) => { events.push(`cancel-modmail:${appealId === row.id}`); },
     linkAppealToDetecterIncident: async (_ctx: unknown, incidentId: string, appealId: string) => {
       events.push(`link:${incidentId}:${appealId === row.id}`);
     },
@@ -149,7 +149,7 @@ test("appeal approve removes the timeout before cancelling replies and saving th
   await handleAppealReviewButton(interaction as unknown as ButtonInteraction, harness.ctx);
 
   assert.deepEqual(harness.events, [
-    "untimeout:null:appeal approved AP-TEST01", "cancel-modmail",
+    "untimeout:null:appeal approved AP-TEST01", "cancel-modmail:true",
     "update:status,reviewer_id,review_note", "panel-edit", "dm",
   ]);
   assert.deepEqual(harness.replies, ["申請 AP-TEST01 を approved に更新しました。"]);
@@ -180,7 +180,7 @@ test("appeal reject from a hold thread closes the thread after notifying the use
   await handleAppealReviewButton(interaction as unknown as ButtonInteraction, harness.ctx);
 
   assert.deepEqual(harness.events, [
-    "cancel-modmail", "update:status,reviewer_id,review_note", "panel-edit", "dm", "archive", "lock",
+    "cancel-modmail:true", "update:status,reviewer_id,review_note", "panel-edit", "dm", "archive", "lock",
   ]);
 });
 

@@ -3,7 +3,6 @@ import { ComponentType, EmbedType, type APIEmbed } from "discord.js";
 import type { PreviewDocumentTranslations } from "../shared/previewTranslationGate.js";
 import {
   buildYouTubeComponentsOnlyFallbackPayload,
-  buildYouTubePreviewPayload,
   buildYouTubeReplyPayloads,
   prepareYouTubeLinkExpansion,
   sendYouTubeLinkExpansion,
@@ -64,16 +63,6 @@ const [descriptionPayload] = await buildYouTubeReplyPayloads([descriptionTarget]
 assert.deepEqual(descriptionPayload?.detectedSteamLinks, [
   "https://store.steampowered.com/app/730/Counter_Strike_2/",
 ]);
-
-for (const preview of [
-  { kind: "playlist" as const, url: "https://www.youtube.com/playlist?list=PL1234567890", title: "Playlist" },
-  { kind: "channel" as const, url: "https://www.youtube.com/@example", title: "Channel" },
-]) {
-  assert.equal(
-    JSON.stringify(buildYouTubePreviewPayload(preview)).includes(PREVIEW_YOUTUBE_MEDIA_REFRESH_ID),
-    false,
-  );
-}
 
 const events: string[] = [];
 const native: APIEmbed = {

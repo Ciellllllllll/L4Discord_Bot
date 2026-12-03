@@ -36,7 +36,6 @@ import {
   nativeYouTubeEmbedToDocument,
   safeYouTubeHttpsUrl,
   youTubePreviewToDocument,
-  type YouTubePreview,
   type YouTubePreviewResult,
   type YouTubeReplyTarget,
   type YouTubeSourceFetchOptions,
@@ -124,10 +123,6 @@ function payloadFromDocument(
     ...(state ? { previewState: state } : {}),
     ...(options.detectedSteamLinks?.length ? { detectedSteamLinks: options.detectedSteamLinks } : {}),
   };
-}
-
-export function buildYouTubePreviewPayload(preview: YouTubePreview, options: YouTubePreviewPayloadOptions = {}): YouTubePreviewPayload {
-  return payloadFromDocument(youTubePreviewToDocument(preview), { translations: {} }, options);
 }
 
 export function buildYouTubeFallbackReply(urls: readonly string[]): MessageCreateOptions {

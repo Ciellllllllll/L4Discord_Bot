@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
-import {
-  transitionPoll1ToNext,
-  transitionPoll2ToAdmin,
-} from "./executionFlow.js";
-import {
-  transitionTePoll1ToNext,
-  transitionTePoll2ToAdmin,
-} from "./timeoutExtendFlow.js";
+import { executionOrchestrator } from "./executionFlow.js";
+import { timeoutExtendOrchestrator } from "./timeoutExtendFlow.js";
 
 type PollRow = {
   id: string;
@@ -98,7 +92,7 @@ function createContext(row: PollRow) {
 {
   const row: PollRow = { id: "execution", guild_id: "guild", kind: "execution", status: "open", message_id: "poll1", state: executionPoll1State(), state_revision: 0, updated_at: new Date() };
   const { ctx, sent, disabled } = createContext(row);
-  await Promise.all([transitionPoll1ToNext(ctx as never, row.id), transitionPoll1ToNext(ctx as never, row.id)]);
+  await Promise.all([executionOrchestrator.transitionPoll1(ctx as never, row.id, row.guild_id), executionOrchestrator.transitionPoll1(ctx as never, row.id, row.guild_id)]);
   assert.equal(sent(), 1, "execution poll2 message is published by only the CAS winner");
   assert.equal(disabled(), 1, "execution old poll UI is disabled by only the CAS winner");
   assert.equal(row.state.phase, "poll2_pending");
@@ -108,7 +102,7 @@ function createContext(row: PollRow) {
 {
   const row: PollRow = { id: "execution-poll2", guild_id: "guild", kind: "execution", status: "open", message_id: "poll2", state: executionPoll2State(), state_revision: 0, updated_at: new Date() };
   const { ctx, sent, disabled } = createContext(row);
-  await Promise.all([transitionPoll2ToAdmin(ctx as never, row.id), transitionPoll2ToAdmin(ctx as never, row.id)]);
+  await Promise.all([executionOrchestrator.transitionPoll2(ctx as never, row.id, row.guild_id), executionOrchestrator.transitionPoll2(ctx as never, row.id, row.guild_id)]);
   assert.equal(sent(), 1, "execution admin request is published by only the CAS winner");
   assert.equal(disabled(), 1, "execution old duration poll UI is disabled by only the CAS winner");
   assert.equal(row.state.phase, "admin_pending");
@@ -118,7 +112,7 @@ function createContext(row: PollRow) {
 {
   const row: PollRow = { id: "timeout", guild_id: "guild", kind: "timeout_extend", status: "open", message_id: "poll1", state: timeoutPoll1State(), state_revision: 0, updated_at: new Date() };
   const { ctx, sent, disabled } = createContext(row);
-  await Promise.all([transitionTePoll1ToNext(ctx as never, row.id, row.guild_id), transitionTePoll1ToNext(ctx as never, row.id, row.guild_id)]);
+  await Promise.all([timeoutExtendOrchestrator.transitionPoll1(ctx as never, row.id, row.guild_id), timeoutExtendOrchestrator.transitionPoll1(ctx as never, row.id, row.guild_id)]);
   assert.equal(sent(), 1, "timeout admin request is published by only the CAS winner");
   assert.equal(disabled(), 1, "timeout old poll UI is disabled by only the CAS winner");
   assert.equal(row.state.phase, "admin_pending");
@@ -128,7 +122,7 @@ function createContext(row: PollRow) {
 {
   const row: PollRow = { id: "timeout-poll2", guild_id: "guild", kind: "timeout_extend", status: "open", message_id: "poll2", state: timeoutPoll2State(), state_revision: 0, updated_at: new Date() };
   const { ctx, sent, disabled } = createContext(row);
-  await Promise.all([transitionTePoll2ToAdmin(ctx as never, row.id, row.guild_id), transitionTePoll2ToAdmin(ctx as never, row.id, row.guild_id)]);
+  await Promise.all([timeoutExtendOrchestrator.transitionPoll2(ctx as never, row.id, row.guild_id), timeoutExtendOrchestrator.transitionPoll2(ctx as never, row.id, row.guild_id)]);
   assert.equal(sent(), 1, "timeout duration admin request is published by only the CAS winner");
   assert.equal(disabled(), 1, "timeout old duration poll UI is disabled by only the CAS winner");
   assert.equal(row.state.phase, "admin_pending");

@@ -1,69 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  collectTwitterReplyTargets,
   fetchFixTweetPreview,
   normalizeFixTweetResponse,
-  parseXStatusUrl,
   tweetPreviewToDocument,
 } from "./twitterPreviewSource.js";
-
-test("X URLを正規化し、同じ転送先を重複させない", () => {
-  assert.deepEqual(parseXStatusUrl("https://twitter.com/user/status/123?s=20"), {
-    id: "123",
-    screenName: "user",
-    originalUrl: "https://twitter.com/user/status/123?s=20",
-    vxUrl: "https://vxtwitter.com/user/status/123?s=20",
-  });
-  assert.deepEqual(collectTwitterReplyTargets([
-    "x.com/user/status/123",
-    "https://x.com/user/status/123",
-    "https://fxtwitter.com/other/status/456",
-    "https://x.com/profile",
-  ]).map((target) => target.vxUrl), [
-    "https://vxtwitter.com/user/status/123",
-    "https://vxtwitter.com/other/status/456",
-    "https://vxtwitter.com/profile",
-  ]);
-  assert.equal(parseXStatusUrl("https://example.com/user/status/123"), null);
-});
-
-test("FxTwitter応答を本文・引用・媒体を含むTweetPreviewへ正規化する", () => {
-  const result = normalizeFixTweetResponse({
-    code: 200,
-    tweet: {
-      id: "123",
-      url: "https://twitter.com/main/status/123",
-      text: "Hello world",
-      created_timestamp: Date.parse("2026-07-07T08:00:01.000Z") / 1000,
-      likes: 10,
-      retweets: 2,
-      replies: 1,
-      views: 300,
-      possibly_sensitive: true,
-      author: {
-        name: "Main User",
-        screen_name: "main",
-        avatar_url: "https://pbs.twimg.com/profile_images/main.jpg",
-      },
-      media: { all: [{ type: "photo", url: "https://pbs.twimg.com/media/main.jpg", altText: "main alt" }] },
-      quote: {
-        id: "999",
-        url: "https://twitter.com/quote/status/999",
-        text: "Quoted hello",
-        author: { name: "Quote User", screen_name: "quote" },
-        media: { all: [{ type: "video", url: "https://video.twimg.com/quote.mp4" }] },
-      },
-    },
-  });
-  assert.equal(result.status, "ok");
-  if (result.status !== "ok") return;
-  assert.equal(result.tweet.author.screenName, "main");
-  assert.equal(result.tweet.media[0]?.description, "main alt");
-  assert.equal(result.tweet.media[0]?.sensitive, true);
-  assert.equal(result.tweet.quote?.author.screenName, "quote");
-  assert.equal(result.tweet.quote?.media[0]?.kind, "video");
-});
 
 test("TweetPreview文書は本文と引用だけを翻訳対象にし、固定情報と媒体を維持する", () => {
   const normalized = normalizeFixTweetResponse({
@@ -141,17 +82,6 @@ test("FxTwitter取得は巨大な応答やエラー応答の本文を丸ごと�
     async () => new Response(errorBody.stream, { status: 503 }),
   ), { status: "fallback", reason: "http_503" });
   assert.equal(errorBody.read(), false);
-});
-
-test("FxTwitter取得はHTTP失敗と不正JSONをfallbackへ変換する", async () => {
-  assert.equal((await fetchFixTweetPreview(
-    { id: "1", screenName: "u" },
-    async () => new Response("no", { status: 503 }),
-  )).status, "fallback");
-  assert.equal((await fetchFixTweetPreview(
-    { id: "1", screenName: "u" },
-    async () => new Response("{", { status: 200 }),
-  )).status, "fallback");
 });
 
 const articleCard = {

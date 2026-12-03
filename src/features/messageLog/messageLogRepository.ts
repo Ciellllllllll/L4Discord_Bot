@@ -166,14 +166,3 @@ export async function buildExportTextPostgres(
     .join("\n\n----------------------------------------\n\n");
   return `${header.join("\n")}${body}`;
 }
-
-export async function exportMessageLogsPostgres(
-  pool: Pool,
-  attachmentPool: Pool | undefined,
-  session: SearchSession,
-  botUserId: string,
-  limit: number,
-): Promise<{ total: number; rows: LogRow[]; content: string }> {
-  const result = await fetchLogsForExportPostgres(pool, session, botUserId, limit);
-  return { ...result, content: await buildExportTextPostgres(attachmentPool, session, result.rows, result.total) };
-}

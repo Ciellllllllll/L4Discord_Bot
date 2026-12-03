@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { abortTeFlow } from "./timeoutExtendFlow.js";
+import { timeoutExtendOrchestrator } from "./timeoutExtendFlow.js";
 
 const state = {
   phase: "poll1_pending" as const,
@@ -39,7 +39,7 @@ const ctx = {
   log: { error: () => undefined, warn: () => undefined },
 };
 
-assert.equal(await abortTeFlow(ctx as never, row.id, state, "stopped", row.guild_id), true);
+assert.equal(await timeoutExtendOrchestrator.abort(ctx as never, row.id, state, "stopped", row.guild_id), true);
 assert.equal(editPayloads[0]?.components?.length, 1, "中止後も既存投票ボタン行を残す");
 const button = (editPayloads[0]?.components?.[0] as { toJSON(): { components: Array<{ custom_id: string; disabled: boolean }> } }).toJSON().components[0]!;
 assert.equal(button.custom_id, "te_vote:timeout-flow:extend");

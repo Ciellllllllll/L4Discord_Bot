@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beginPoll1 } from "./executionFlow.js";
+import { executionOrchestrator } from "./executionFlow.js";
 
 const state = {
   phase: "poll1_pending" as const, invoker_id: "invoker", target_id: "target", channel_id: "channel",
@@ -27,7 +27,7 @@ const ctx = {
   log: { error: () => undefined, warn: () => undefined },
 };
 
-const started = await beginPoll1(ctx as never, "flow", state);
+const started = await executionOrchestrator.beginPoll1(ctx as never, "flow", state, "guild");
 assert.equal(started, false);
 assert.equal(sent, 0, "poll1 phase CASに敗北した場合は投票メッセージを送信しない");
 

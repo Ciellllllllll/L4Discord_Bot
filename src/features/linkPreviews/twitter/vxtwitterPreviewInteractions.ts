@@ -21,9 +21,10 @@ import {
 } from "./vxtwitterPreviewState.js";
 import {
   vxTwitterTranslationsToPreviewBundle,
+  type VxTwitterTextTranslations,
 } from "./vxtwitterPreview.js";
 import { asRecord, stringValue } from "../shared/urlUtils.js";
-import type { TranslationDecision, VxTwitterTextTranslations } from "./vxtwitterTranslation.js";
+import type { TranslationDecision } from "../shared/previewTranslationGate.js";
 
 const LEGACY_SHOW_ORIGINAL_ID = "vxpreview:show-original";
 const LEGACY_SHOW_TRANSLATION_ID = "vxpreview:show-translation";

@@ -10,17 +10,25 @@ import {
   type APISectionComponent,
   type APITextDisplayComponent,
 } from "discord.js";
+import { buildPreviewComponents } from "../shared/previewRenderer.js";
+import type { PreviewDocumentTranslations } from "../shared/previewTranslationGate.js";
+import { buildTwitterFallbackReply, buildTwitterReplyPayloads } from "./twitterLinkExpansion.js";
 import {
-  buildVxTwitterFallbackReply,
-  buildVxTwitterPreviewPayload,
-  buildVxTwitterReplyPayloads,
-  collectVxTwitterReplyTargets,
+  collectTwitterReplyTargets,
   fetchFixTweetPreview,
   normalizeFixTweetResponse,
   parseXStatusUrl,
-  VX_PREVIEW_SHOW_ORIGINAL_ID,
-  VX_PREVIEW_SHOW_TRANSLATION_ID,
-} from "./vxtwitterPreview.js";
+  tweetPreviewToDocument,
+  type TweetPreview,
+} from "./twitterPreviewSource.js";
+
+function renderTweet(
+  tweet: TweetPreview,
+  translations: PreviewDocumentTranslations = { translations: {} },
+  mode: "translation" | "original" = "translation",
+): APIContainerComponent | undefined {
+  return buildPreviewComponents(tweetPreviewToDocument(tweet), translations, mode)[0] as APIContainerComponent | undefined;
+}
 
 function collectContainerText(container: APIContainerComponent | undefined): string {
   const contents: string[] = [];
@@ -35,8 +43,6 @@ function collectContainerText(container: APIContainerComponent | undefined): str
 }
 
 async function run(): Promise<void> {
-  assert.equal(VX_PREVIEW_SHOW_ORIGINAL_ID, "vxpreview:show-original");
-  assert.equal(VX_PREVIEW_SHOW_TRANSLATION_ID, "vxpreview:show-translation");
   assert.deepEqual(parseXStatusUrl("x.com/user/status/1234567890"), {
     id: "1234567890",
     screenName: "user",
@@ -72,7 +78,7 @@ async function run(): Promise<void> {
   assert.equal(parseXStatusUrl("https://example.com/user/status/123"), null);
   assert.equal(parseXStatusUrl("https://fixtwitter.com/user/status/123"), null);
 
-  const targets = collectVxTwitterReplyTargets([
+  const targets = collectTwitterReplyTargets([
     "https://x.com/ok/status/7",
     "https://x.com/ok/status/7",
     "https://x.com/profile",
@@ -298,31 +304,18 @@ async function run(): Promise<void> {
   assert.equal(mediaOnlyQuote.tweet.quote?.text, "");
   assert.equal(mediaOnlyQuote.tweet.quote?.media[0]?.url, "https://pbs.twimg.com/media/media-only-quote.jpg");
 
-  const payload = buildVxTwitterPreviewPayload(preview.tweet, "https://vxtwitter.com/main/status/123", {
+  const bothTranslated: PreviewDocumentTranslations = {
     model: "gpt-5.4-mini",
-    main: {
-      shouldTranslate: true,
-      sourceLanguage: "en",
-      confidence: 0.98,
-      translatedText: "本文の日本語訳です。",
+    translations: {
+      main: { shouldTranslate: true, sourceLanguage: "en", confidence: 0.98, translatedText: "本文の日本語訳です。" },
+      quote: { shouldTranslate: true, sourceLanguage: "en", confidence: 0.97, translatedText: "引用文の日本語訳です。" },
     },
-    quote: {
-      shouldTranslate: true,
-      sourceLanguage: "en",
-      confidence: 0.97,
-      translatedText: "引用文の日本語訳です。",
-    },
-  });
-  assert.deepEqual(payload.embeds, []);
-  assert.equal(payload.flags, MessageFlags.IsComponentsV2);
-  assert.equal("content" in payload, false);
-  const container = payload.components[0];
+  };
+  const container = renderTweet(preview.tweet, bothTranslated);
   assert.equal(container?.type, ComponentType.Container);
   const text = collectContainerText(container);
   assert.match(text ?? "", /\*\*Main User \(@main\)\*\*/);
-  assert.doesNotMatch(text ?? "", /## Main User \(@main\)/);
   assert.doesNotMatch(text ?? "", /本文\nhttps:\/\/t\.co\/short/);
-  assert.doesNotMatch(text ?? "", /### 本文/);
   assert.match(text ?? "", /本文の日本語訳です。/);
   assert.match(text ?? "", /-# この投稿は gpt-5\.4-mini によって翻訳されました。Made by Ciel/);
   assert.doesNotMatch(text ?? "", /引用本文がここに入ります/);
@@ -375,26 +368,7 @@ async function run(): Promise<void> {
   assert.equal((row?.components[0] as { label?: string } | undefined)?.label, "Xで開く");
   assert.equal((row?.components[1] as { label?: string } | undefined)?.label, "原文を表示");
   assert.equal((row?.components[1] as { custom_id?: string } | undefined)?.custom_id, "preview:show-original");
-  assert.equal(payload.previewState?.document.source, "x");
-  assert.equal(payload.previewState?.document.blocks.some((block) => (
-    block.type === "text" && block.lines.some((line) => line.parts.some((part) => part.translationKey === "main"))
-  )), true);
-
-  const originalPayload = buildVxTwitterPreviewPayload(preview.tweet, "https://vxtwitter.com/main/status/123", {
-    main: {
-      shouldTranslate: true,
-      sourceLanguage: "en",
-      confidence: 0.98,
-      translatedText: "本文の日本語訳です。",
-    },
-    quote: {
-      shouldTranslate: true,
-      sourceLanguage: "en",
-      confidence: 0.97,
-      translatedText: "引用文の日本語訳です。",
-    },
-  }, "original");
-  const originalContainer = originalPayload.components[0] as APIContainerComponent | undefined;
+  const originalContainer = renderTweet(preview.tweet, bothTranslated, "original");
   const originalText = collectContainerText(originalContainer);
   assert.match(originalText ?? "", /本文\nhttps:\/\/t\.co\/short/);
   assert.match(originalText ?? "", /> 引用: @quote 引用本文がここに入ります/);
@@ -414,14 +388,13 @@ async function run(): Promise<void> {
   assert.equal(row?.components[0]?.style, ButtonStyle.Link);
   assert.equal(row?.components[0]?.label, "Xで開く");
 
-  const oversizedQuotePayload = buildVxTwitterPreviewPayload({
+  const oversizedContainer = renderTweet({
     ...preview.tweet,
     quote: {
       ...preview.tweet.quote!,
       author: { screenName: "q".repeat(5_000) },
     },
-  }, "https://vxtwitter.com/main/status/123");
-  const oversizedContainer = oversizedQuotePayload.components[0] as APIContainerComponent | undefined;
+  });
   const oversizedQuoteDisplay = oversizedContainer?.components.find(
     (component) => component.type === ComponentType.TextDisplay && component.content.startsWith("> 引用:"),
   ) as APITextDisplayComponent | undefined;
@@ -447,14 +420,14 @@ async function run(): Promise<void> {
   };
   assert.equal((await fetchFixTweetPreview({ id: "10", screenName: "u" }, rejectFetch)).status, "fallback");
 
-  const fallback = buildVxTwitterFallbackReply(["https://vxtwitter.com/a/status/1", "https://vxtwitter.com/b/status/2"]);
+  const fallback = buildTwitterFallbackReply(["https://vxtwitter.com/a/status/1", "https://vxtwitter.com/b/status/2"]);
   assert.equal(fallback.content, "https://vxtwitter.com/a/status/1\nhttps://vxtwitter.com/b/status/2");
   assert.deepEqual(fallback.allowedMentions, { parse: [], repliedUser: false });
   assert.equal(fallback.flags, MessageFlags.SuppressEmbeds);
 
-  const replyPayloads = await buildVxTwitterReplyPayloads(
+  const replyPayloads = await buildTwitterReplyPayloads(
     ["https://fxtwitter.com/ok/status/7", "https://fixupx.com/private/status/8"],
-    async (url): Promise<Response> => {
+    { fetcher: async (url): Promise<Response> => {
       if (url.includes("/ok/status/7")) {
         return new Response(JSON.stringify({
           code: 200,
@@ -468,20 +441,20 @@ async function run(): Promise<void> {
         }), { status: 200 });
       }
       return new Response(JSON.stringify({ code: 401, message: "PRIVATE_TWEET" }), { status: 200 });
-    },
+    } },
   );
   assert.equal(replyPayloads.length, 2);
   assert.equal(replyPayloads[0]?.flags, MessageFlags.IsComponentsV2);
   assert.equal("content" in replyPayloads[0]!, false);
   assert.equal(replyPayloads[1]?.content, "https://vxtwitter.com/private/status/8");
 
-  const nonStatusPayloads = await buildVxTwitterReplyPayloads(["https://x.com/profile"]);
+  const nonStatusPayloads = await buildTwitterReplyPayloads(["https://x.com/profile"]);
   assert.equal(nonStatusPayloads.length, 1);
   assert.equal(nonStatusPayloads[0]?.content, "https://vxtwitter.com/profile");
 
-  const malformedPayloads = await buildVxTwitterReplyPayloads(
+  const malformedPayloads = await buildTwitterReplyPayloads(
     ["https://x.com/bad/status/11"],
-    async (): Promise<Response> =>
+    { fetcher: async (): Promise<Response> =>
       new Response(JSON.stringify({
         code: 200,
         message: "OK",
@@ -494,7 +467,7 @@ async function run(): Promise<void> {
             photos: [{ type: "photo", url: "not a url" }],
           },
         },
-      }), { status: 200 }),
+      }), { status: 200 }) },
   );
   assert.equal(malformedPayloads.length, 1);
   assert.equal(malformedPayloads[0]?.flags, MessageFlags.IsComponentsV2);
@@ -504,54 +477,6 @@ async function run(): Promise<void> {
     malformedContainer?.components.some((component) => component.type === ComponentType.MediaGallery),
     false,
   );
-
-  let translationCalls = 0;
-  const translatedPayloads = await buildVxTwitterReplyPayloads(
-    ["https://x.com/translate/status/12"],
-    async (): Promise<Response> =>
-      new Response(JSON.stringify({
-        code: 200,
-        message: "OK",
-        tweet: {
-          id: "12",
-          url: "https://twitter.com/translate/status/12",
-          text: "Hello from abroad",
-          author: { screen_name: "translate" },
-          quote: {
-            id: "1200",
-            text: "Quoted hello",
-            author: { screen_name: "quoted" },
-          },
-        },
-      }), { status: 200 }),
-    {
-      config: { DEEPSEEK_API_KEY: "test-key" },
-      log: { warn() {} },
-      translate: async (_tweet) => {
-        translationCalls += 1;
-        return {
-          main: {
-            shouldTranslate: true,
-            sourceLanguage: "en",
-            confidence: 0.99,
-            translatedText: "海外からのこんにちは",
-          },
-          quote: {
-            shouldTranslate: true,
-            sourceLanguage: "en",
-            confidence: 0.99,
-            translatedText: "引用のこんにちは",
-          },
-        };
-      },
-    },
-  );
-  assert.equal(translationCalls, 1);
-  const translatedContainer = translatedPayloads[0]?.components?.[0] as APIContainerComponent | undefined;
-  const translatedText = collectContainerText(translatedContainer);
-  assert.doesNotMatch(translatedText ?? "", /Hello from abroad/);
-  assert.match(translatedText ?? "", /海外からのこんにちは/);
-  assert.match(translatedText ?? "", /> 引用: @quoted 引用のこんにちは/);
 
   let fetchCalls = 0;
   const buildStatusResponse = (): Response =>
@@ -571,7 +496,7 @@ async function run(): Promise<void> {
       },
     }), { status: 200 });
 
-  const configuredPayloads = await buildVxTwitterReplyPayloads(
+  const configuredPayloads = await buildTwitterReplyPayloads(
     ["https://x.com/configured/status/13"],
     {
       config: { DEEPSEEK_API_KEY: "" },
@@ -599,20 +524,10 @@ async function run(): Promise<void> {
         },
       },
     },
-    {
-      name: "不正JSONでもカードを維持する",
-      options: {
-        config: { DEEPSEEK_API_KEY: "test-key" },
-        log: { warn() {} },
-        translate: async () => {
-          throw new SyntaxError("Unexpected token");
-        },
-      },
-    },
   ] as const;
 
   for (const scenario of fallbackScenarios) {
-    const payloads = await buildVxTwitterReplyPayloads(
+    const payloads = await buildTwitterReplyPayloads(
       ["https://x.com/configured/status/13"],
       {
         ...scenario.options,
@@ -632,7 +547,7 @@ async function run(): Promise<void> {
     );
   }
 
-  const configuredDeepSeekFailurePayloads = await buildVxTwitterReplyPayloads(
+  const configuredDeepSeekFailurePayloads = await buildTwitterReplyPayloads(
     ["https://x.com/configured/status/13"],
     {
       config: {

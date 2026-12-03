@@ -22,10 +22,6 @@ export function parseSenryuAiReviewVerdict(raw: string): SenryuAiReviewVerdict |
   return null;
 }
 
-export function formatKuromojiSpanForAiReview(tokens: KuromojiToken[], candidate: SenryuCandidate): string {
-  return [`候補: ${candidate.formatted}`, formatSenryuMorphemeTableForAiReview(tokens, candidate)].join("\n");
-}
-
 export function formatSenryuMorphemeTableForAiReview(tokens: KuromojiToken[], candidate: SenryuCandidate): string {
   const { start, end } = candidate.tokenSpan;
   const slice = tokens.slice(Math.max(0, start), Math.min(tokens.length, end));
