@@ -361,3 +361,35 @@ console.log("previewRenderer.spec.ts: all assertions passed");
   const withShortAction: PreviewDocument = { ...document, secondaryAction: { label: "記事を開く", url: shortUrl } };
   assert.equal(JSON.stringify(buildPreviewComponents(withShortAction, { translations: {} })).includes("記事を開く"), true);
 }
+
+// 長い説明文の要約は、帰属表示と切り替えボタンで要約だと分かり、原文にも戻せる
+{
+  const longText = "あ".repeat(101);
+  const summaryDocument: PreviewDocument = {
+    ...document,
+    blocks: [{
+      type: "text",
+      id: "card",
+      lines: [{ parts: [{ text: longText, translationKey: "description" }] }],
+    }],
+  };
+  const summary: PreviewDocumentTranslations = {
+    model: "test-model",
+    translations: {
+      description: {
+        shouldTranslate: true,
+        sourceLanguage: "ja",
+        confidence: 1,
+        translatedText: "短い要約",
+      },
+    },
+  };
+  const components = buildPreviewComponents(summaryDocument, summary);
+  assert.deepEqual(textContents(components), [
+    "短い要約",
+    "-# この投稿は test-model によって翻訳・要約されました。Made by Ciel",
+  ]);
+  const original = patchPreviewTextComponents(components, summaryDocument, summary, "original");
+  assert.equal(textContents(original)[0], longText);
+  assert.equal(findButton(original, PREVIEW_SHOW_TRANSLATION_ID)?.label, "翻訳・要約を表示");
+}

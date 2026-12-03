@@ -263,6 +263,37 @@ export async function fetchYouTubePreview(target: YouTubeReplyTarget, options: Y
   return result;
 }
 
+/** 動画の説明文だけを Data API から1回の問い合わせで取得する。取得済みのプレビューがあれば使う */
+export async function fetchYouTubeVideoDescription(
+  target: YouTubeReplyTarget,
+  options: YouTubeSourceFetchOptions,
+): Promise<string | undefined> {
+  const apiKey = options.apiKey?.trim();
+  if (!apiKey || target.kind !== "video" || !target.id) {
+    return undefined;
+  }
+  const now = options.nowMs?.() ?? Date.now();
+  const cached = previewCache.get(`${target.kind}:${target.canonicalUrl}`);
+  const cachedDescription = cached && cached.expiresAt > now && cached.result.status === "ok"
+    ? cached.result.preview.description
+    : undefined;
+  // oEmbed から作ったプレビューには説明文がないので、そのときは問い合わせる
+  if (cachedDescription) {
+    return cachedDescription;
+  }
+
+  const fetched = await fetchJson(
+    dataApiUrl("videos", { part: "snippet", id: target.id, key: apiKey }),
+    options.fetcher ?? fetch,
+    options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+  );
+  if (!fetched.ok) {
+    return undefined;
+  }
+  const video = normalizeYouTubeVideoResponse(fetched.value, target.canonicalUrl);
+  return video.status === "ok" ? video.preview.description : undefined;
+}
+
 function publishedAt(value: string | undefined): string | null {
   const timestamp = value ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) ? `<t:${Math.floor(timestamp / 1_000)}:D>` : null;
