@@ -104,6 +104,7 @@ async function run(): Promise<void> {
   assertPanelContainer(buildUserContactPanelPayload(), "サポート・お問い合わせ");
   const userContactText = containerText(buildUserContactPanelPayload());
   assert.match(userContactText, /スタッフへ個別に相談/);
+  assert.doesNotMatch(userContactText, /Modmail|Admin panel|Role panel/);
 
   const reactionRole = buildReactionRoleAdminPanelPayload("<#123456789012345678>");
   assertPanelContainer(reactionRole, "リアクションロール管理");

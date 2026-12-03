@@ -381,7 +381,7 @@ export class AiQueryService {
       const questionDisplay = ["### 質問", text.slice(0, 2000)].join("\n");
       const metadata = formatModelMetadata(answer);
       const truncationNotice = "表示上限のため質問・回答を一部省略しています。";
-      const answerLimit = 4000 - questionDisplay.length - "### 回答\n".length - metadata.length - truncationNotice.length;
+      const answerLimit = 4000 - questionDisplay.length - "### 回答\n".length - metadata.length - "-# ".length - truncationNotice.length;
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(`${HISTORY_CLEAR_Q_PREFIX}${guildId}:${userId}`)

@@ -74,7 +74,7 @@ export async function replySenryu(
   spoiler: boolean,
 ): Promise<void> {
   const lines = spoiler
-    ? [`川柳を検出しました！`, `||「${candidate.formatted}」||`]
-    : [`川柳を検出しました！`, `「${candidate.formatted}」`];
+    ? [`川柳を検出しました。`, `||「${candidate.formatted}」||`]
+    : [`川柳を検出しました。`, `「${candidate.formatted}」`];
   await message.reply({ content: lines.join("\n"), allowedMentions: { parse: [] } });
 }

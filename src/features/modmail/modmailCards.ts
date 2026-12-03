@@ -28,7 +28,7 @@ export function buildModmailThreadSummaryEmbed(row: ModmailThreadRow, data: Reco
   const subject = trimMax(String(data.subject ?? "(未設定)"), 1024);
   const body = trimMax(String(data.body ?? "(本文なし)"), 1024);
   return new ComponentCardBuilder()
-    .setTitle(`Modmail-${code}_対応中`)
+    .setTitle(`お問い合わせ-${code}_対応中`)
     .addFields(
       { name: "チケットID", value: code, inline: true },
       { name: "チケット作成日時", value: formatDiscordTime(row.created_at), inline: true },
@@ -42,10 +42,10 @@ export function buildModmailThreadSummaryEmbed(row: ModmailThreadRow, data: Reco
 
 export function buildParentTicketCard(row: ModmailThreadRow, data: Record<string, unknown>): ComponentCardBuilder {
   const code = ticketDisplayCode(row.id);
-  const title = trimMax(String(data.subject ?? `Modmail-${code}`), 256);
+  const title = trimMax(String(data.subject ?? `お問い合わせ-${code}`), 256);
   return new ComponentCardBuilder()
     .setTitle(title)
-    .setDescription(`Modmail-${code}_対応中`)
+    .setDescription(`お問い合わせ-${code}_対応中`)
     .setTimestamp(new Date());
 }
 

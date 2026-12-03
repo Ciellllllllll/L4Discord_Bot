@@ -45,7 +45,7 @@ export function buildEntrySelectRows(
   placeholder: string,
 ): ActionRowBuilder<StringSelectMenuBuilder>[] {
   const options = entries.slice(0, 25).map((entry) => ({
-    label: truncateText(`${entry.title || "Reaction Role"} (${entry.entryId})`, 100),
+    label: truncateText(`${entry.title || "リアクションロール"} (${entry.entryId})`, 100),
     description: truncateText(`ch:${entry.channelId} roles:${entry.roles.length}`, 100),
     value: entry.entryId,
   }));
@@ -65,7 +65,7 @@ function textInputPlaceholder(value: string, fallback: string): string {
 }
 
 export function showCreateModal(interaction: ButtonInteraction, defaultChannelId?: string): Promise<void> {
-  const modal = new ModalBuilder().setCustomId(ADMIN_CREATE_MODAL_ID).setTitle("Reaction Role 作成");
+  const modal = new ModalBuilder().setCustomId(ADMIN_CREATE_MODAL_ID).setTitle("リアクションロール作成");
 
   const channelInput = new TextInputBuilder()
     .setCustomId(RR_MODAL_CHANNEL)
@@ -81,7 +81,7 @@ export function showCreateModal(interaction: ButtonInteraction, defaultChannelId
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
     .setMaxLength(256)
-    .setPlaceholder("Reaction Role");
+    .setPlaceholder("リアクションロール");
 
   const descriptionInput = new TextInputBuilder()
     .setCustomId(RR_MODAL_DESCRIPTION)
@@ -111,7 +111,7 @@ export function showCreateModal(interaction: ButtonInteraction, defaultChannelId
 function showEditModal(interaction: StringSelectMenuInteraction, entry: ReactionRoleEntry): Promise<void> {
   const modal = new ModalBuilder()
     .setCustomId(`${ADMIN_EDIT_MODAL_PREFIX}${entry.entryId}`)
-    .setTitle("Reaction Role 編集");
+    .setTitle("リアクションロール編集");
 
   const channelInput = new TextInputBuilder()
     .setCustomId(RR_MODAL_CHANNEL)
@@ -128,7 +128,7 @@ function showEditModal(interaction: StringSelectMenuInteraction, entry: Reaction
     .setStyle(TextInputStyle.Short)
     .setRequired(false)
     .setMaxLength(256)
-    .setPlaceholder(entry.title || "Reaction Role");
+    .setPlaceholder(entry.title || "リアクションロール");
   if (entry.title) titleInput.setValue(entry.title.slice(0, 256));
 
   const descriptionInput = new TextInputBuilder()

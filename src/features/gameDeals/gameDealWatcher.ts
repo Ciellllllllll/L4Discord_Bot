@@ -269,7 +269,7 @@ async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: Abo
     });
     await channel
       .send({
-        content: `${users.map((userId) => `<@${userId}>`).join(" ")} 登録したゲームが割引されています!`,
+        content: `${users.map((userId) => `<@${userId}>`).join(" ")} 登録したゲームが割引されています。`,
         allowedMentions: { users },
       })
       .catch((err) => {

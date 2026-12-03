@@ -50,7 +50,7 @@ export function buildReminderHubPanelPayload(): ReminderHubPanelPayload {
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId("reminder_create").setLabel("リマインダー作成").setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId("todo_create").setLabel("TODO作成").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("notice_create").setLabel("運営お知らせ").setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId("notice_create").setLabel("運営お知らせ").setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -60,12 +60,9 @@ export function buildReminderHubPanelPayload(): ReminderHubPanelPayload {
   return buildContainerPanelPayload(
     [
       "## お知らせ関連管理",
-      "リマインダー、TODO、運営お知らせを作成・確認できます。",
-      "",
-      "**作成**   リマインダー   TODO   運営お知らせ",
-      "**管理**   確認・編集   即時投稿   削除",
-      "日時入力: `+10m` `+2h` `2026-03-20 09:00`",
-      "",
+      "リマインダーなどを、指定した日時に選んだチャンネルへ投稿します。",
+      "即時投稿と削除は「確認・編集」から行えます。",
+      "-# 日時の入力例: `+10m` `+2h` `2026-03-20 09:00`",
     ].join("\n"),
     [row1, row2],
   );

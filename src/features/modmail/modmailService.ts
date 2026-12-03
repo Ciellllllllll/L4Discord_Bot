@@ -158,7 +158,7 @@ export async function createStaffThread(
 
   const data = parseModmailRowData(row.data);
   const code = ticketDisplayCode(row.id);
-  const tname = `Modmail-${code}_対応中`.slice(0, 100);
+  const tname = `お問い合わせ-${code}_対応中`.slice(0, 100);
   const summaryEmbed = buildModmailThreadSummaryEmbed(row, data);
   const summaryPayload = {
     ...componentCardsPayload([summaryEmbed], [buildModmailCloseRow(row.id)]),
@@ -168,7 +168,7 @@ export async function createStaffThread(
 
   if (parent.type === ChannelType.GuildText || parent.type === ChannelType.GuildAnnouncement) {
     if (!parent.isTextBased()) return null;
-    const seed = await parent.send({ content: `Modmail Ticket #${code}`, allowedMentions: { parse: [] } }).catch(() => null);
+    const seed = await parent.send({ content: `お問い合わせ #${code}`, allowedMentions: { parse: [] } }).catch(() => null);
     if (!seed) return null;
 
     const thread = await seed.startThread({ name: tname, autoArchiveDuration: 1440, reason: "modmail ticket" }).catch(() => null);
@@ -323,7 +323,7 @@ export async function createTicketFromIntakeForm(
     return { ok: false, message: "現在対応中のチケットがあります。新規作成はできません。" };
   }
   if (!(await activeIntakeByGuildUser(ctx, gid, uid))) {
-    return { ok: false, message: "サーバー内の「Modmailを始める」から相談を開始してください。" };
+    return { ok: false, message: "サーバー内の「お問い合わせを始める」から相談を開始してください。" };
   }
 
   const guild = await ctx.client.guilds.fetch(gid).catch(() => null);

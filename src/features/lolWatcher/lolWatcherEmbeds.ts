@@ -39,7 +39,7 @@ export function buildLolWatcherCompletedEmbed(
   const isWin = game.result === "win";
   const titleIcon = game.aiScore !== null && game.aiScore >= 80 ? "👑" : isWin ? "🏆" : "🔥";
   const embed = new ComponentCardBuilder()
-    .setTitle(`${titleIcon} ${account.displayName} の試合が終了`)
+    .setTitle(`${titleIcon} ${account.displayName} の試合が終了（${isWin ? "勝利" : "敗北"}）`)
     .addFields(
       { name: "ゲームモード", value: game.queueName, inline: true },
       { name: "チャンピオン", value: game.championName, inline: true },
@@ -47,7 +47,7 @@ export function buildLolWatcherCompletedEmbed(
       { name: "AIスコア", value: game.aiScore === null ? "N/A" : String(game.aiScore), inline: true },
     )
     .setFooter({
-      text: `結果: ${isWin ? "勝利" : "敗北"} | 試合時間: ${formatDuration(game.durationSeconds)} | キル関与: ${game.killParticipationPercent}%`,
+      text: `試合時間: ${formatDuration(game.durationSeconds)} | キル関与: ${game.killParticipationPercent}%`,
     })
     .setTimestamp(new Date(game.endedAt));
   return applyOptionalMedia(embed, game.detailUrl, game.championImageUrl);
