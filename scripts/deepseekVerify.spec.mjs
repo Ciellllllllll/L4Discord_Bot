@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyVerdicts, buildVerifiedReview, findLocalImports, formatFiles, selectRelatedFiles } from "./deepseekVerify.mjs";
+import { applyVerdicts, buildVerifiedReview, findLocalImports, formatFiles, packFiles, selectRelatedFiles } from "./deepseekVerify.mjs";
 
 const contents = new Map([
   ["src/a.ts", 'import { b } from "./b.js";\nb();'],
@@ -31,8 +31,8 @@ test("keeps only confirmed findings whose quotes exist in the code", () => {
     { index: 4, verdict: "confirmed", evidence: [] },
   ], contents.get("src/b.ts"));
   assert.deepEqual(result.confirmed.map((comment) => comment.title), ["real"]);
-  assert.deepEqual(result.rejected.map((comment) => comment.title), ["false", "unsure", "invented", "empty"]);
-  assert.deepEqual(result.unverified.map((comment) => comment.title), ["missing"]);
+  assert.deepEqual(result.rejected.map((comment) => comment.title), ["false", "invented", "empty"]);
+  assert.deepEqual(result.unverified.map((comment) => comment.title), ["unsure", "missing"]);
 });
 
 test("treats malformed or contradictory answers as unverified", () => {
@@ -53,4 +53,30 @@ test("drops the original summary and risk when a finding is removed", () => {
   assert.equal(result.risk_level, "low");
   assert.doesNotMatch(result.summary, /重大/);
   assert.equal(buildVerifiedReview(review, { confirmed: [{ severity: "major" }], rejected: [], unverified: [] }).summary, review.summary);
+});
+
+test("accepts a single quote string and quotes copied with diff markers", () => {
+  for (const evidence of ["export function b() {}", ["+export function b() {}"]]) {
+    const result = applyVerdicts([{ title: "x" }], [{ index: 0, verdict: "confirmed", evidence }], contents.get("src/b.ts"));
+    assert.equal(result.confirmed.length, 1);
+  }
+});
+
+test("marks clean reviews and never shows an unchecked finding as low risk", () => {
+  const review = { summary: "SQLインジェクションの脆弱性があります", risk_level: "high" };
+  const none = { confirmed: [], rejected: [], unverified: [] };
+  assert.deepEqual(buildVerifiedReview(review, none), { summary: `採用した指摘はありません。
+変更内容: ${review.summary}`, risk_level: "low" });
+  assert.match(buildVerifiedReview(review, none, { remarks: ["補足。"] }).summary, /変更内容: SQL.*\n補足。$/);
+  assert.equal(buildVerifiedReview(review, none, { dropped: 1 }).risk_level, "unknown");
+  assert.equal(buildVerifiedReview(review, { ...none, unverified: [{}] }).risk_level, "unknown");
+  assert.match(buildVerifiedReview(review, none, { notes: ["未確認あり。"] }).summary, /未確認あり。$/);
+  assert.equal(buildVerifiedReview(review, { ...none, confirmed: [{ severity: "major" }], unverified: [{}] }).risk_level, "high");
+});
+
+test("packs files within the limit and reports the rest", () => {
+  const packed = packFiles([...contents.keys(), "src/missing.ts"], contents, 100);
+  assert.ok(packed.text.length <= 100);
+  assert.deepEqual([...packed.included, ...packed.omitted].sort(), ["src/a.ts", "src/b.ts", "src/c.ts", "src/missing.ts"]);
+  assert.ok(packed.included.length > 0 && packed.omitted.includes("src/missing.ts"));
 });
