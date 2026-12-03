@@ -7,8 +7,6 @@ on:
 
 permissions:
   contents: read
-  issues: read
-  pull-requests: write
 
 concurrency:
   # 実行が長くなることがあるため、ブランチ単位で取り消すと連続プッシュ時に
@@ -21,36 +19,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Resolve review target
-        id: target
-        uses: actions/github-script@v7
-        with:
-          script: |
-            let headSha = context.sha;
-            let beforeSha = context.payload.before || "";
-            let prNumber = "";
-            let prHtmlUrl = "";
-            let shouldRun = true;
-
-            core.setOutput("head-sha", headSha);
-            core.setOutput("before-sha", beforeSha);
-            core.setOutput("pr-number", prNumber);
-            core.setOutput("pr-html-url", prHtmlUrl);
-            core.setOutput("should-run", String(shouldRun));
-
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
-          fetch-depth: 0
-          ref: ${{ steps.target.outputs.head-sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22.23.5"
 
       - name: Run DeepSeek review
-        if: steps.target.outputs.should-run == 'true'
         continue-on-error: true
         # 推論に時間がかかることがあるため上限を設ける。
         # ジョブ単位だと continue-on-error が効かず失敗扱いになるため、ステップに付ける
@@ -69,11 +48,8 @@ jobs:
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_RUN_ID: ${{ github.run_id }}
 
-          PR_NUMBER: ${{ steps.target.outputs.pr-number }}
-          PR_HTML_URL: ${{ steps.target.outputs.pr-html-url }}
-
-          BEFORE_SHA: ${{ steps.target.outputs.before-sha }}
-          HEAD_SHA: ${{ steps.target.outputs.head-sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
 
           DISCORD_REVIEW_WEBHOOK_URL: ${{ secrets.DISCORD_REVIEW_WEBHOOK_URL }}
 
@@ -83,4 +59,3 @@ jobs:
           # 推論トークンも含む上限。12000 では推論だけで使い切り本文が空になったため、
           # high の公式既定値（64K）より余裕を持たせる
           MAX_DEEPSEEK_TOKENS: 131072
-          SKIP_PUSH_REVIEW_IF_OPEN_PR: true
