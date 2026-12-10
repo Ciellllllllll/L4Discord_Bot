@@ -45,6 +45,7 @@
   "overrides": {
     "cheerio": {
       "encoding-sniffer": "^1.0.2"
-    }
+    },
+    "css-what": "^8.1.0"
   }
 }
