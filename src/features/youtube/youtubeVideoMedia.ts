@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import { ClientType, Innertube, Platform } from "youtubei.js";
 import type { Types } from "youtubei.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,9 +30,15 @@ export type YouTubeStreamingClient = {
     videoId: string,
     options: YouTubeStreamingRequest,
   ) => Promise<YouTubeStreamingFormat>;
+  getBasicInfo?: (videoId: string) => Promise<{
+    playability_status?: { status?: string; reason?: string };
+  }>;
 };
 
-export type YouTubeClientFactory = () => Promise<YouTubeStreamingClient>;
+// reset() は、使い回している接続を捨てて、次の呼び出しで作り直させる。
+export type YouTubeClientFactory = (() => Promise<YouTubeStreamingClient>) & {
+  reset?: () => void;
+};
 
 export type ResolveYouTubeVideoMediaOptions = {
   timeoutMs?: number;
@@ -51,8 +58,13 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
-let defaultClientPromise: Promise<YouTubeStreamingClient> | undefined;
 let evaluatorInstalled = false;
+let mediaLogger: Pick<Logger, "warn"> | undefined;
+
+// 動画取得の失敗原因を残すログの出力先。呼び出し元が多いため、起動時に1回だけ受け取る。
+export function setYouTubeMediaLogger(logger: Pick<Logger, "warn">): void {
+  mediaLogger = logger;
+}
 
 function stripTrailingUrlPunctuation(urlText: string): string {
   let out = urlText.trim();
@@ -117,15 +129,29 @@ async function createDefaultClient(): Promise<YouTubeStreamingClient> {
   });
 }
 
-async function getDefaultClient(): Promise<YouTubeStreamingClient> {
-  defaultClientPromise ??= createDefaultClient();
-  try {
-    return await defaultClientPromise;
-  } catch (err) {
-    defaultClientPromise = undefined;
-    throw err;
-  }
+// YouTube への接続を1つ作って使い回す。作成に失敗したときと reset() の後は、作り直す。
+export function createReusableYouTubeClientFactory(
+  createClient: () => Promise<YouTubeStreamingClient>,
+): YouTubeClientFactory {
+  let clientPromise: Promise<YouTubeStreamingClient> | undefined;
+
+  const factory = async (): Promise<YouTubeStreamingClient> => {
+    clientPromise ??= createClient();
+    try {
+      return await clientPromise;
+    } catch (err) {
+      clientPromise = undefined;
+      throw err;
+    }
+  };
+  return Object.assign(factory, {
+    reset: () => {
+      clientPromise = undefined;
+    },
+  });
 }
+
+const getDefaultClient = createReusableYouTubeClientFactory(createDefaultClient);
 
 function makeCacheKey(videoId: string, maxBytes: number): string {
   return `${videoId}:${maxBytes}`;
@@ -172,6 +198,28 @@ function makeCacheResult(
   return result;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// 取得エラーの文面には拒否の理由が入らないため、失敗時だけ再生可否を問い合わせてログに添える。
+async function describePlayability(
+  client: YouTubeStreamingClient,
+  videoId: string,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  if (!client.getBasicInfo) {
+    return undefined;
+  }
+  try {
+    const info = await withTimeout(client.getBasicInfo(videoId), timeoutMs);
+    const { status, reason } = info.playability_status ?? {};
+    return [status, reason].filter(Boolean).join(": ") || undefined;
+  } catch (error) {
+    return `playability check failed: ${errorMessage(error)}`;
+  }
+}
+
 export async function resolveYouTubeVideoMedia(
   url: string,
   options: ResolveYouTubeVideoMediaOptions = {},
@@ -189,23 +237,30 @@ export async function resolveYouTubeVideoMedia(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
 
+  // 失敗理由をログに残してから、代替表示の結果を返す。
+  const errors: string[] = [];
+  const fail = (reason: string, playability?: string): ResolveYouTubeVideoMediaResult => {
+    mediaLogger?.warn(
+      { videoId, reason, errors, playability },
+      "youtube video media resolution failed",
+    );
+    return makeCacheResult(cacheKey, now, { status: "fallback", reason });
+  };
+
+  const factory = options.clientFactory ?? getDefaultClient;
   let client: YouTubeStreamingClient;
   try {
-    const factory = options.clientFactory ?? getDefaultClient;
     client = await withTimeout(factory(), Math.max(1, deadline - Date.now()));
   } catch (err) {
-    return makeCacheResult(cacheKey, now, {
-      status: "fallback",
-      reason: isTimeoutError(err) ? "timeout" : "inner_tube_error",
-    });
+    errors.push(`client: ${errorMessage(err)}`);
+    return fail(isTimeoutError(err) ? "timeout" : "inner_tube_error");
   }
 
   let sawFormat = false;
-  let lastError: unknown;
   for (const quality of QUALITY_ORDER) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
-      return makeCacheResult(cacheKey, now, { status: "fallback", reason: "timeout" });
+      return fail("timeout");
     }
 
     try {
@@ -219,17 +274,21 @@ export async function resolveYouTubeVideoMedia(
         return makeCacheResult(cacheKey, now, { status: "ok", mediaUrl: format.url });
       }
     } catch (err) {
+      errors.push(`${quality}: ${errorMessage(err)}`);
       if (isTimeoutError(err)) {
-        return makeCacheResult(cacheKey, now, { status: "fallback", reason: "timeout" });
+        return fail("timeout");
       }
-      lastError = err;
     }
   }
 
-  return makeCacheResult(cacheKey, now, {
-    status: "fallback",
-    reason: sawFormat || !lastError ? "no_suitable_format" : "inner_tube_error",
-  });
+  if (sawFormat || errors.length === 0) {
+    return makeCacheResult(cacheKey, now, { status: "fallback", reason: "no_suitable_format" });
+  }
+
+  // 全画質がエラーのときは接続が拒否されている可能性があるため、捨てて次の試行で作り直す。
+  factory.reset?.();
+  const playability = await describePlayability(client, videoId, Math.max(1, deadline - Date.now()));
+  return fail("inner_tube_error", playability);
 }
 
 export function isGoogleVideoMediaUrl(value: string): boolean {
