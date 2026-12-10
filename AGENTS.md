@@ -53,7 +53,7 @@ TypeScript と discord.js で書いた Discord Bot。設定と利用履歴は Po
 
 # ビルドと実行
 
-コマンドはリポジトリのルートで実行する。Node.js は `.mise.toml` で 22.23.5 に固定しているので、`mise exec --` を付ける。
+コマンドはリポジトリのルートで実行する。Node.js は `.mise.toml` で 22.24.0 に固定しているので、`mise exec --` を付ける。
 
 | 目的 | コマンド |
 |---|---|
