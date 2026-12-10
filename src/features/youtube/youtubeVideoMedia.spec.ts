@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import {
+  createReusableYouTubeClientFactory,
   resolveYouTubeVideoMedia,
   resolveYouTubeVideoMediaWithRetry,
+  setYouTubeMediaLogger,
   type YouTubeStreamingClient,
   type YouTubeStreamingFormat,
 } from "./youtubeVideoMedia.js";
@@ -271,6 +273,60 @@ async function run(): Promise<void> {
   );
   assert.deepEqual(exception, { status: "fallback", reason: "inner_tube_error" });
   assert.equal(exceptionAttempts, 2);
+
+  // 使い回している接続が拒否されたら、作り直して取得し、拒否の理由をログに残す
+  const warnings: unknown[] = [];
+  setYouTubeMediaLogger({ warn: (details: unknown) => { warnings.push(details); } });
+  const rejectedError = new Error("Streaming data not available");
+  const rejectedClient: YouTubeStreamingClient = {
+    ...makeClient({
+      "720p": rejectedError,
+      "480p": rejectedError,
+      "360p": rejectedError,
+      "240p": rejectedError,
+      "144p": rejectedError,
+    }, []),
+    getBasicInfo: async () => ({
+      playability_status: { status: "LOGIN_REQUIRED", reason: "sign in" },
+    }),
+  };
+  const freshClient = makeClient({
+    "720p": {
+      url: "https://rr.example.googlevideo.com/fresh.mp4",
+      mime_type: "video/mp4",
+      height: 360,
+      has_video: true,
+      has_audio: true,
+    },
+  }, []);
+  let createdClients = 0;
+  const reusableFactory = createReusableYouTubeClientFactory(async () => {
+    createdClients += 1;
+    return createdClients === 1 ? rejectedClient : freshClient;
+  });
+
+  const recovered = await resolveYouTubeVideoMediaWithRetry(
+    "https://www.youtube.com/watch?v=stale-client",
+    { clientFactory: reusableFactory },
+    { wait: async () => undefined },
+  );
+  assert.deepEqual(recovered, {
+    status: "ok",
+    mediaUrl: "https://rr.example.googlevideo.com/fresh.mp4",
+  });
+  assert.deepEqual(warnings, [{
+    videoId: "stale-client",
+    reason: "inner_tube_error",
+    errors: ["720p", "480p", "360p", "240p", "144p"]
+      .map((quality) => `${quality}: Streaming data not available`),
+    playability: "LOGIN_REQUIRED: sign in",
+  }]);
+
+  // 成功した接続は、次の動画でも使い回す
+  await resolveYouTubeVideoMedia("https://www.youtube.com/watch?v=reuse-client", {
+    clientFactory: reusableFactory,
+  });
+  assert.equal(createdClients, 2);
 }
 
 run()
