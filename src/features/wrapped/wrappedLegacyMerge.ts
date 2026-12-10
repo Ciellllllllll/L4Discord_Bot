@@ -22,7 +22,8 @@ export type LegacyMessageMergeResult = {
   weekdayCounts: number[];
 };
 
-// 既存 message_logs から新テレメトリ導入前の過去分を重複なく合算する（log_type = 'normal'・bigint 索引利用）。
+// 既存 message_logs から新テレメトリ導入前の過去分を重複なく合算する（log_type = 'normal'）。
+// guild_id / user_id は環境により text と bigint の両方があるため、パラメーターに型を付けず列の型へ合わせる。
 export async function loadLegacyMessageStats(params: {
   messageLogPgPool: PgQueryable;
   log: pino.Logger;
@@ -69,8 +70,8 @@ export async function loadLegacyMessageStats(params: {
           EXTRACT(DOW FROM (COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'))::int AS weekday_jst,
           TO_CHAR((COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'), 'YYYY-MM-DD') AS date_jst
         FROM message_logs
-        WHERE guild_id = $1::bigint
-          AND user_id = $2::bigint
+        WHERE guild_id = $1
+          AND user_id = $2
           AND log_type = 'normal'
           AND COALESCE(NULLIF(created_at, ''), time)::timestamptz >= $3::timestamptz
           AND COALESCE(NULLIF(created_at, ''), time)::timestamptz < $4::timestamptz
@@ -138,7 +139,7 @@ export async function loadLegacyMessageRankCounts(params: {
         `
           SELECT user_id::text AS user_id, COUNT(*)::text AS cnt
           FROM message_logs
-          WHERE guild_id = $1::bigint
+          WHERE guild_id = $1
             AND user_id IS NOT NULL
             AND log_type = 'normal'
             AND COALESCE(NULLIF(created_at, ''), time)::timestamptz >= $2::timestamptz
@@ -318,6 +319,7 @@ export async function loadLegacySenryuAndTimeoutCounts(params: {
     );
   }
 
+  // created_at は環境により text と timestamptz の両方があるため、timestamptz へ揃えて比較する。
   try {
     const timeoutRes = await params.mainPgPool.query<{ cnt: string }>(
       `
@@ -326,8 +328,8 @@ export async function loadLegacySenryuAndTimeoutCounts(params: {
         WHERE guild_id = $1
           AND target_id = $2
           AND action_type = 'timeout'
-          AND created_at >= $3::timestamptz
-          AND created_at < $4::timestamptz
+          AND created_at::timestamptz >= $3::timestamptz
+          AND created_at::timestamptz < $4::timestamptz
       `,
       [params.guildId, params.userId, params.startIso, params.endIso],
     );
