@@ -570,4 +570,71 @@ for (const media of [undefined, { mediaMode: "none" as const, lastError: "cache_
   assert.equal(JSON.stringify(sent[0]).includes(native.video!.proxy_url!), false);
 }
 
+// 動画保存が翻訳より先に終わったとき、sendYouTubeLinkExpansion が翻訳完了前に下書きへ動画を反映すること
+{
+  let releaseTranslation!: () => void;
+  const translationGate = new Promise<void>((resolve) => {
+    releaseTranslation = resolve;
+  });
+  const initialCalls: Array<{ key: string; payload: unknown }> = [];
+  const finalCalls: Array<{ key: string; payload: unknown }> = [];
+  const vpsUrl = "https://media.example/adhd/early-video.mp4";
+  const earlyTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: "https://www.youtube.com/watch?v=early-video",
+    id: "early-video",
+  };
+  const expansionPromise = sendYouTubeLinkExpansion(
+    { guildId: "guild-1", channelId: "channel-1" } as never,
+    {
+      items: [{
+        target: earlyTarget,
+        nativeEmbed: null,
+        pendingMedia: Promise.resolve({ mediaMode: "vps", mediaUrl: vpsUrl, lastError: null }),
+      }],
+    },
+    {
+      db: {} as never,
+      config: { YOUTUBE_DATA_API_KEY: "key", YOUTUBE_REQUEST_TIMEOUT_MS: 100 } as never,
+      log: { warn() {} },
+      fetcher: async () => new Response(JSON.stringify({
+        items: [{
+          snippet: {
+            title: "Original title",
+            description: "Original description",
+            thumbnails: { high: { url: "https://i.ytimg.com/early.jpg" } },
+          },
+          contentDetails: {},
+          statistics: {},
+        }],
+      }), { status: 200 }),
+      translate: async () => {
+        await translationGate;
+        return translated;
+      },
+      mediaResolver: async () => ({ status: "fallback", reason: "unused" }),
+      replyInitial: async (_message: unknown, key: string, payload: unknown) => {
+        initialCalls.push({ key, payload });
+        // 2回目の呼び出し（動画の即時反映）が来たら翻訳を解放する
+        if (initialCalls.length === 2) {
+          releaseTranslation();
+        }
+        return true;
+      },
+      replyExpansion: async (_message: unknown, key: string, payload: unknown) => {
+        finalCalls.push({ key, payload });
+        return { id: "final-early-video", components: [], edit: async () => undefined };
+      },
+      saveState: async () => undefined,
+    } as never,
+  );
+  await expansionPromise;
+  assert.equal(initialCalls.length, 2);
+  assert.equal(JSON.stringify(initialCalls[0]!.payload).includes(vpsUrl), false);
+  assert.equal(JSON.stringify(initialCalls[1]!.payload).includes(vpsUrl), true);
+  assert.equal(finalCalls.length, 1);
+  assert.equal(JSON.stringify(finalCalls[0]!.payload).includes("訳題"), true);
+  assert.equal(JSON.stringify(finalCalls[0]!.payload).includes(vpsUrl), true);
+}
+
 console.log("youtubeLinkExpansion.spec.ts: all assertions passed");

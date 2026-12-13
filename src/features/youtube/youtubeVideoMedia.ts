@@ -6,7 +6,6 @@ import { setTimeout as delay } from "node:timers/promises";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const QUALITY_ORDER = ["720p", "480p", "360p", "240p", "144p"] as const;
 const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"]);
 const YOUTU_BE_HOSTS = new Set(["youtu.be", "www.youtu.be"]);
 
@@ -74,7 +73,7 @@ function stripTrailingUrlPunctuation(urlText: string): string {
   return out;
 }
 
-function extractYouTubeVideoId(urlText: string): string | null {
+export function extractYouTubeVideoId(urlText: string): string | null {
   let parsed: URL;
   try {
     parsed = new URL(stripTrailingUrlPunctuation(urlText));
@@ -100,7 +99,7 @@ function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function numberValue(value: unknown): number | null {
+export function numberValue(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim().length > 0) {
     const parsed = Number(value);
@@ -120,12 +119,14 @@ function installJavaScriptEvaluator(): void {
   evaluatorInstalled = true;
 }
 
+// 動画の取得には、スマートフォン向けWeb（MWEB）の接続を使う。
+// ANDROID・IOS・WEB の接続では、映像と音声が一体の mp4 を YouTube が返さなくなったため。
 async function createDefaultClient(): Promise<YouTubeStreamingClient> {
   installJavaScriptEvaluator();
   return await Innertube.create({
     lang: "ja",
     location: "JP",
-    client_type: ClientType.ANDROID,
+    client_type: ClientType.MWEB,
   });
 }
 
@@ -153,6 +154,11 @@ export function createReusableYouTubeClientFactory(
 
 const getDefaultClient = createReusableYouTubeClientFactory(createDefaultClient);
 
+// Bot 起動時に接続を事前初期化しておき、最初の動画投稿での待ち時間を無くす。
+export function warmUpYouTubeVideoMedia(): void {
+  void getDefaultClient().catch(() => undefined);
+}
+
 function makeCacheKey(videoId: string, maxBytes: number): string {
   return `${videoId}:${maxBytes}`;
 }
@@ -164,10 +170,14 @@ class TimeoutError extends Error {
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  // タイムアウト後に元の Promise が遅れて reject しても未処理拒否にならないよう吸収する
+  promise.catch(() => undefined);
   return Promise.race([
     promise,
-    delay(timeoutMs, undefined, { ref: false }).then(() => { throw new TimeoutError(); }),
+    delay(timeoutMs, undefined, { ref: false }).then(() => {
+      throw new TimeoutError();
+    }),
   ]);
 }
 
@@ -256,36 +266,38 @@ export async function resolveYouTubeVideoMedia(
     return fail(isTimeoutError(err) ? "timeout" : "inner_tube_error");
   }
 
-  let sawFormat = false;
-  for (const quality of QUALITY_ORDER) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
+  // まず「最良」を1回だけ問い合わせ、サイズや解像度が上限を超えたときだけ 360p へ落とす。
+  for (const quality of ["best", "360p"] as const) {
+    if (deadline - Date.now() <= 0) {
       return fail("timeout");
     }
-
     try {
       const format = await withTimeout(client.getStreamingData(videoId, {
         type: "video+audio",
         format: "mp4",
         quality,
-      }), remainingMs);
-      sawFormat = true;
+      }), Math.max(1, deadline - Date.now()));
       if (isSuitableFormat(format, maxBytes)) {
         return makeCacheResult(cacheKey, now, { status: "ok", mediaUrl: format.url });
       }
+      if (quality === "best") {
+        continue;
+      }
+      return makeCacheResult(cacheKey, now, { status: "fallback", reason: "no_suitable_format" });
     } catch (err) {
-      errors.push(`${quality}: ${errorMessage(err)}`);
+      const message = errorMessage(err);
+      errors.push(`${quality}: ${message}`);
       if (isTimeoutError(err)) {
         return fail("timeout");
       }
+      if (/no matching formats/i.test(message)) {
+        return makeCacheResult(cacheKey, now, { status: "fallback", reason: "no_suitable_format" });
+      }
+      break;
     }
   }
 
-  if (sawFormat || errors.length === 0) {
-    return makeCacheResult(cacheKey, now, { status: "fallback", reason: "no_suitable_format" });
-  }
-
-  // 全画質がエラーのときは接続が拒否されている可能性があるため、捨てて次の試行で作り直す。
+  // 取得がエラーのときは接続が拒否されている可能性があるため、捨てて次の試行で作り直す。
   factory.reset?.();
   const playability = await describePlayability(client, videoId, Math.max(1, deadline - Date.now()));
   return fail("inner_tube_error", playability);

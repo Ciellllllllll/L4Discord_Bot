@@ -1,9 +1,14 @@
-import { constants, createWriteStream } from "node:fs";
+import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { access, mkdir, open, readdir, rename, rm, stat, statfs as nodeStatfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import {
+  downloadAndMuxAdaptiveYouTubeVideo,
+  downloadYouTubeVideoPart,
+  isFfmpegAvailable,
+  resolveAdaptiveWithFfmpegCheck,
+} from "./youtubeAdaptiveMux.js";
+import type { resolveYouTubeAdaptiveVideoMedia } from "./youtubeAdaptiveMedia.js";
 import { resolveYouTubeVideoMedia } from "./youtubeVideoMedia.js";
 
 export type PersistedYouTubeVideo =
@@ -31,6 +36,10 @@ export type PersistYouTubeVideoOptions = {
   commitEviction?: (markerPath: string) => Promise<void>;
   fetcher?: typeof fetch;
   mediaResolver?: typeof resolveYouTubeVideoMedia;
+  adaptiveMediaResolver?: typeof resolveYouTubeAdaptiveVideoMedia;
+  adaptiveMuxer?: typeof downloadAndMuxAdaptiveYouTubeVideo;
+  onAdaptiveFallback?: (reason: string) => void;
+  checkFfmpeg?: () => Promise<boolean>;
   statfs?: (path: string) => Promise<StatFsResult>;
 };
 
@@ -43,6 +52,10 @@ const DEFAULT_CACHE_MAX_BYTES = 20 * 1024 * 1024 * 1024;
 const DEFAULT_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STALE_PART_MS = 60 * 60 * 1000;
+// 保存する動画の上限。360p は timeoutMs 内（既定 10 秒）で保存できる 100MB、
+// 720p は timeoutMs の 40% 予算に合わせて 50MB を上限とする。
+const MAX_PERSIST_BYTES = 100 * 1000 * 1000;
+const MAX_ADAPTIVE_PERSIST_BYTES = Math.floor(MAX_PERSIST_BYTES * 0.5);
 
 export function planYouTubeVideoCacheCleanup(
   files: readonly YouTubeVideoCacheFile[],
@@ -247,25 +260,39 @@ async function verifyPublicVideo(
   timeoutMs: number,
   expectedSize: number,
 ): Promise<{ status: "cached"; mediaUrl: string } | { status: "fallback"; reason: string }> {
-  let head: Response;
-  try {
-    head = await fetchWithTimeout(fetcher, mediaUrl, { method: "HEAD" }, timeoutMs);
-  } catch {
+  // HEAD と先頭1バイトの Range 確認を並列に送り、公開確認の往復を1回分に短縮する。
+  const [headResult, rangeResult] = await Promise.allSettled([
+    fetchWithTimeout(fetcher, mediaUrl, { method: "HEAD" }, timeoutMs),
+    fetchWithTimeout(fetcher, mediaUrl, { headers: { Range: "bytes=0-0" } }, timeoutMs),
+  ]);
+  const cancelSettled = async (result: PromiseSettledResult<Response>): Promise<void> => {
+    if (result.status === "fulfilled") {
+      await result.value.body?.cancel().catch(() => undefined);
+    }
+  };
+  if (headResult.status === "rejected") {
+    await cancelSettled(rangeResult);
     return { status: "fallback", reason: "public_unavailable" };
   }
-  if (!head.ok) return { status: "fallback", reason: `public_http_${head.status}` };
+  const head = headResult.value;
+  await head.body?.cancel().catch(() => undefined);
+  if (!head.ok) {
+    await cancelSettled(rangeResult);
+    return { status: "fallback", reason: `public_http_${head.status}` };
+  }
   if (!isMp4ContentType(head.headers.get("content-type"))) {
+    await cancelSettled(rangeResult);
     return { status: "fallback", reason: "invalid_public_content_type" };
   }
   if (head.headers.get("accept-ranges")?.toLowerCase() !== "bytes") {
+    await cancelSettled(rangeResult);
     return { status: "fallback", reason: "public_byte_ranges_unavailable" };
   }
-  let range: Response;
-  try {
-    range = await fetchWithTimeout(fetcher, mediaUrl, { headers: { Range: "bytes=0-0" } }, timeoutMs);
-  } catch {
+  if (rangeResult.status === "rejected") {
     return { status: "fallback", reason: "public_range_unavailable" };
   }
+  const range = rangeResult.value;
+  await range.body?.cancel().catch(() => undefined);
   if (range.status !== 206) return { status: "fallback", reason: `public_range_http_${range.status}` };
   if (!isMp4ContentType(range.headers.get("content-type"))) {
     return { status: "fallback", reason: "invalid_public_content_type" };
@@ -296,7 +323,12 @@ export async function persistYouTubeVideo(
   const cacheMaxBytes = options.cacheMaxBytes ?? DEFAULT_CACHE_MAX_BYTES;
   const retentionDays = options.retentionDays ?? DEFAULT_RETENTION_DAYS;
   const moveFile = options.moveFile ?? rename;
-  const initialCleanup = await cleanupYouTubeVideoCache({
+  const resolver = options.mediaResolver ?? resolveYouTubeVideoMedia;
+  const adaptiveResolver = options.adaptiveMediaResolver;
+  const checkFfmpeg = options.checkFfmpeg ?? isFfmpegAvailable;
+
+  // 既存ファイルが無いときは整理とURL解決を並列化する。未処理の拒否にならないよう先に捕まえる。
+  const cleanupPromise = cleanupYouTubeVideoCache({
     directory: options.directory,
     // 保存前は保持期限・中断残骸だけを整理する。容量evictionは新規動画の
     // 公開確認後に限り、失敗した保存で既存動画を失わないようにする。
@@ -307,121 +339,151 @@ export async function persistYouTubeVideo(
     removeFile: options.removeFile,
     commitEviction: options.commitEviction,
   });
-  const evictedVideoIds = initialCleanup.evictedVideoIds;
-  if (await pathExists(finalPath)) {
-    const verified = await verifyPublicVideo(mediaUrl, fetcher, options.timeoutMs, (await stat(finalPath)).size);
-    if (verified.status === "cached") return { ...verified, evictedVideoIds };
-    const resolver = options.mediaResolver ?? resolveYouTubeVideoMedia;
-    const resolved = await resolver(input.videoUrl, {
-      timeoutMs: options.timeoutMs,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
+  cleanupPromise.catch(() => undefined);
+
+  const reuseExistingIfValid = async (
+    evictedVideoIds: string[],
+    resolveFallback?: () => ReturnType<typeof resolveYouTubeVideoMedia>,
+  ): Promise<PersistedYouTubeVideo | undefined> => {
+    const existingStat = await stat(finalPath).catch(() => null);
+    if (!existingStat?.isFile()) {
+      return undefined;
+    }
+    const verified = await verifyPublicVideo(mediaUrl, fetcher, options.timeoutMs, existingStat.size);
+    if (verified.status === "cached") {
+      return { ...verified, evictedVideoIds };
+    }
+    const resolved = resolveFallback
+      ? await resolveFallback()
+      : await resolver(input.videoUrl, {
+        timeoutMs: options.timeoutMs,
+        maxBytes: Number.MAX_SAFE_INTEGER,
+      });
     return resolved.status === "ok"
       ? fallback(verified.reason, evictedVideoIds, resolved.mediaUrl)
       : fallback(verified.reason, evictedVideoIds);
-  }
-
-  const resolver = options.mediaResolver ?? resolveYouTubeVideoMedia;
-  const resolved = await resolver(input.videoUrl, {
-    timeoutMs: options.timeoutMs,
-    maxBytes: Number.MAX_SAFE_INTEGER,
-  });
-  if (resolved.status !== "ok") {
-    return fallback(`media_resolver_${resolved.reason}`, evictedVideoIds);
-  }
-
-  const downloadSignal = AbortSignal.timeout(options.timeoutMs);
-  let response: Response;
-  try {
-    response = await fetcher(resolved.mediaUrl, {
-      headers: { Accept: "video/mp4,video/*;q=0.9,*/*;q=0.1" },
-      signal: downloadSignal,
-    });
-  } catch {
-    return fallback("download_error", evictedVideoIds, resolved.mediaUrl);
-  }
-  const cancelDownload = async (): Promise<void> => {
-    await response.body?.cancel().catch(() => undefined);
   };
-  if (!response.ok) {
-    await cancelDownload();
-    return fallback(`source_http_${response.status}`, evictedVideoIds, resolved.mediaUrl);
-  }
-  if (!isMp4ContentType(response.headers.get("content-type"))) {
-    await cancelDownload();
-    return fallback("invalid_source_content_type", evictedVideoIds, resolved.mediaUrl);
-  }
-  const contentLength = Number(response.headers.get("content-length"));
-  if (!Number.isSafeInteger(contentLength) || contentLength <= 0) {
-    await cancelDownload();
-    return fallback("missing_source_content_length", evictedVideoIds, resolved.mediaUrl);
-  }
-  if (!response.body) {
-    return fallback("missing_source_body", evictedVideoIds, resolved.mediaUrl);
+
+  let initialCleanup: { evictedVideoIds: string[] } | undefined;
+  if (await pathExists(finalPath)) {
+    initialCleanup = await cleanupPromise;
+    const reused = await reuseExistingIfValid(initialCleanup.evictedVideoIds);
+    if (reused) {
+      return reused;
+    }
   }
 
-  const cachedFiles = await readCachedVideos(options.directory);
-  const capacityPlan = planYouTubeVideoCacheCleanup(cachedFiles, {
-    nowMs,
-    retentionDays,
-    maxBytes: cacheMaxBytes,
-    incomingBytes: contentLength,
+  // 360p URL 解決は必要になった時点（720p が使えない・失敗した時点）でのみ開始し、
+  // 720p 成功時の不要な InnerTube 通信とノイズログを避ける。
+  let mediaResolvePromise: ReturnType<typeof resolveYouTubeVideoMedia> | undefined;
+  const getFallbackMedia = (): ReturnType<typeof resolveYouTubeVideoMedia> => {
+    mediaResolvePromise ??= resolver(input.videoUrl, {
+      timeoutMs: options.timeoutMs,
+      maxBytes: Number.MAX_SAFE_INTEGER,
+    }).catch(() => ({ status: "fallback" as const, reason: "inner_tube_error" }));
+    return mediaResolvePromise;
+  };
+  const resolveFallbackUrl = async (): Promise<string | undefined> => {
+    const resolved = await getFallbackMedia();
+    return resolved.status === "ok" ? resolved.mediaUrl : undefined;
+  };
+  const adaptivePromise = resolveAdaptiveWithFfmpegCheck({
+    videoUrl: input.videoUrl,
+    timeoutMs: options.timeoutMs,
+    maxBytes: Math.min(MAX_ADAPTIVE_PERSIST_BYTES, cacheMaxBytes),
+    adaptiveResolver,
+    checkFfmpeg,
   });
-  if (!capacityPlan.canStore) {
-    await cancelDownload();
-    return fallback("video_exceeds_cache_capacity", evictedVideoIds, resolved.mediaUrl);
+
+  const [settledCleanup, adaptiveResolved] = await Promise.all([
+    initialCleanup ? Promise.resolve(initialCleanup) : cleanupPromise,
+    adaptivePromise,
+  ]);
+  const evictedVideoIds = settledCleanup.evictedVideoIds;
+  // cleanup 内の recoverEvictions で復旧された既存ファイルがあればそのまま再利用する。
+  if (!initialCleanup) {
+    const recoveredReuse = await reuseExistingIfValid(evictedVideoIds, getFallbackMedia);
+    if (recoveredReuse) {
+      return recoveredReuse;
+    }
   }
 
   const getStatFs = options.statfs ?? nodeStatfs;
-  const disk = await getStatFs(options.directory);
+  const [cachedFiles, disk] = await Promise.all([
+    readCachedVideos(options.directory),
+    getStatFs(options.directory),
+  ]);
   const freeBytes = Number(disk.bavail) * Number(disk.bsize);
-  if (!Number.isFinite(freeBytes) || freeBytes < contentLength + options.minFreeBytes) {
-    await cancelDownload();
-    return fallback("insufficient_disk_space", evictedVideoIds, resolved.mediaUrl);
-  }
+
+  const evaluateStoreCapacity = (incomingBytes: number, requiredDiskBytes: number) => {
+    const plan = planYouTubeVideoCacheCleanup(cachedFiles, {
+      nowMs, retentionDays, maxBytes: cacheMaxBytes, incomingBytes,
+    });
+    if (!plan.canStore) {
+      return { plan, error: "video_exceeds_cache_capacity" as const };
+    }
+    if (!Number.isFinite(freeBytes) || freeBytes < requiredDiskBytes + options.minFreeBytes) {
+      return { plan, error: "insufficient_disk_space" as const };
+    }
+    return { plan, error: null };
+  };
 
   await rm(partPath, { force: true });
+  let renamedToFinal = false;
   try {
-    let receivedBytes = 0;
-    const enforceContentLength = new Transform({
-      transform(chunk, _encoding, callback) {
-        receivedBytes += Buffer.byteLength(chunk);
-        callback(receivedBytes > contentLength ? new Error("source exceeds content-length") : null, chunk);
-      },
+    const partResult = await downloadYouTubeVideoPart({
+      partPath,
+      timeoutMs: options.timeoutMs,
+      maxPersistBytes: MAX_PERSIST_BYTES,
+      maxAdaptiveBytes: Math.min(MAX_ADAPTIVE_PERSIST_BYTES, cacheMaxBytes),
+      adaptive: adaptiveResolved,
+      resolveFallbackMedia: getFallbackMedia,
+      fetcher,
+      checkFfmpeg,
+      adaptiveMuxer: options.adaptiveMuxer,
+      onAdaptiveFallback: options.onAdaptiveFallback,
+      checkCapacity: (incoming, required) => evaluateStoreCapacity(incoming, required).error,
+      isMp4ContentType,
     });
-    await pipeline(
-      Readable.fromWeb(response.body as never),
-      enforceContentLength,
-      createWriteStream(partPath, { flags: "wx" }),
-      { signal: downloadSignal },
-    );
-    if ((await stat(partPath)).size !== contentLength) {
-      return fallback("incomplete_download", evictedVideoIds, resolved.mediaUrl);
+    if (partResult.status !== "ok") {
+      return fallback(partResult.reason, evictedVideoIds, partResult.googleFallbackUrl);
+    }
+    const savedSize = partResult.sizeBytes;
+    const { plan: capacityPlan, error: capacityError } = evaluateStoreCapacity(savedSize, savedSize);
+    if (capacityError) {
+      return fallback(capacityError, evictedVideoIds, await resolveFallbackUrl());
+    }
+
+    if ((await stat(partPath)).size !== savedSize) {
+      return fallback("incomplete_download", evictedVideoIds, await resolveFallbackUrl());
     }
     await rename(partPath, finalPath);
+    renamedToFinal = true;
+
+    const verified = await verifyPublicVideo(mediaUrl, fetcher, options.timeoutMs, savedSize);
+    if (verified.status === "cached") {
+      try {
+        evictedVideoIds.push(...await evictVideos(
+          cachedFiles,
+          capacityPlan.evictedVideoIds,
+          moveFile,
+          options.removeFile,
+          options.commitEviction,
+        ));
+        return { ...verified, evictedVideoIds };
+      } catch {
+        await rm(finalPath, { force: true }).catch(() => undefined);
+        return fallback("cache_eviction_error", evictedVideoIds, await resolveFallbackUrl());
+      }
+    }
+    await rm(finalPath, { force: true }).catch(() => undefined);
+    return fallback(verified.reason, evictedVideoIds, await resolveFallbackUrl());
   } catch {
-    return fallback("download_error", evictedVideoIds, resolved.mediaUrl);
+    if (renamedToFinal) {
+      await rm(finalPath, { force: true }).catch(() => undefined);
+    }
+    return fallback("download_error", evictedVideoIds, await resolveFallbackUrl());
   } finally {
     await rm(partPath, { force: true }).catch(() => undefined);
   }
-
-  const localSize = (await stat(finalPath)).size;
-  const verified = await verifyPublicVideo(mediaUrl, fetcher, options.timeoutMs, localSize);
-  if (verified.status === "cached") {
-    try {
-      evictedVideoIds.push(...await evictVideos(
-        cachedFiles,
-        capacityPlan.evictedVideoIds,
-        moveFile,
-        options.removeFile,
-        options.commitEviction,
-      ));
-      return { ...verified, evictedVideoIds };
-    } catch {
-      await rm(finalPath, { force: true }).catch(() => undefined);
-      return fallback("cache_eviction_error", evictedVideoIds, resolved.mediaUrl);
-    }
-  }
-  await rm(finalPath, { force: true }).catch(() => undefined);
-  return fallback(verified.reason, evictedVideoIds, resolved.mediaUrl);
 }

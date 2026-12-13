@@ -5,6 +5,7 @@ import { MessageFlags } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError as isUnknownDiscordResourceError } from "../../core/discordErrors.js";
 import { replacePreviewMedia } from "../../core/previewMedia.js";
+import { resolveYouTubeAdaptiveVideoMedia } from "./youtubeAdaptiveMedia.js";
 import {
   isGoogleVideoMediaUrl as isGoogleVideoUrl,
   resolveYouTubeVideoMedia,
@@ -43,6 +44,7 @@ export async function cacheYouTubeVideoForPost(
     persistVideo?: typeof persistYouTubeVideo;
     resolveMedia?: (url: string) => Promise<{ status: "ok"; mediaUrl: string } | { status: "fallback"; reason: string }>;
     mediaResolver?: typeof resolveYouTubeVideoMedia;
+    adaptiveMediaResolver?: typeof resolveYouTubeAdaptiveVideoMedia;
     attachmentSizeLimitBytes?: number;
   } = {},
 ): Promise<YouTubeVideoCachePostMedia> {
@@ -52,8 +54,13 @@ export async function cacheYouTubeVideoForPost(
   const maintenance = deps.maintenance ?? createYouTubeVideoCacheMaintenanceForContext(ctx);
   const baseMediaResolver = deps.mediaResolver ?? resolveYouTubeVideoMedia;
   let mediaResolution: ReturnType<typeof resolveYouTubeVideoMediaWithRetry> | undefined;
+  let settledMediaResolution: Awaited<ReturnType<typeof resolveYouTubeVideoMediaWithRetry>> | undefined;
   const mediaResolver: typeof resolveYouTubeVideoMedia = (url, options) => {
-    mediaResolution ??= resolveYouTubeVideoMediaWithRetry(url, options, { resolver: baseMediaResolver });
+    mediaResolution ??= resolveYouTubeVideoMediaWithRetry(url, options, { resolver: baseMediaResolver })
+      .then((result) => {
+        settledMediaResolution = result;
+        return result;
+      });
     return mediaResolution;
   };
   const resolveMedia = deps.resolveMedia ?? (deps.attachmentSizeLimitBytes === undefined
@@ -90,6 +97,15 @@ export async function cacheYouTubeVideoForPost(
         cacheMaxBytes: ctx.config.ADHD_VIDEO_CACHE_MAX_BYTES,
         retentionDays: ctx.config.ADHD_VIDEO_RETENTION_DAYS,
         mediaResolver,
+        // テストで独自の mediaResolver を差し替えたときだけ 720p 実通信を抑止し、
+        // 本番の既定 resolver（Watcher 経路を含む）や明示指定時は 720p 解決を有効にする。
+        adaptiveMediaResolver: deps.adaptiveMediaResolver
+          ?? (deps.mediaResolver && deps.mediaResolver !== resolveYouTubeVideoMedia
+            ? undefined
+            : resolveYouTubeAdaptiveVideoMedia),
+        onAdaptiveFallback: (reason) => {
+          ctx.log.warn({ videoId: input.videoId, reason }, "youtube 720p adaptive failed; falling back to 360p");
+        },
       });
       try {
         await maintenance.fallbackVideos(persisted.evictedVideoIds, lockedRepo);
@@ -102,7 +118,8 @@ export async function cacheYouTubeVideoForPost(
         } catch (error) {
           ctx.log.warn({ err: error, videoId: input.videoId }, "youtube cached video restore failed");
         }
-        const resolved = mediaResolution ? await mediaResolution : undefined;
+        // 720p が先に成功したときに遅い 360p 解決の完了を待たないよう、完了済みの結果だけ参照する。
+        const resolved = settledMediaResolution;
         return {
           mediaMode: "vps",
           mediaUrl: persisted.mediaUrl,

@@ -678,3 +678,20 @@ void test("a card whose source is deleted while it is being saved does not stay"
   assert.equal(f.repository.sources.size, 0);
   assert.equal(f.repository.responses.size, 0);
 });
+
+void test("replyInitial updates an existing draft before final completion and refuses after completion", async () => {
+  const f = fixture();
+  const results: boolean[] = [];
+  const tracker = stagedTracker(f, async (t, message) => {
+    results.push(await t.replyInitial(message, "youtube:0", card("draft")));
+    results.push(await t.replyInitial(message, "youtube:0", card("draft with video")));
+    await t.reply(message, "youtube:0", card("translated with video"));
+    results.push(await t.replyInitial(message, "youtube:0", card("stale draft")));
+  });
+  await tracker.onCreate(f.source);
+  assert.deepEqual(results, [true, true, false]);
+  assert.equal(f.sent(), 1);
+  assert.equal(f.edits.length, 2);
+  assert.deepEqual(f.edits[0]!.payload.components, card("draft with video").components);
+  assert.deepEqual(f.edits[1]!.payload.components, card("translated with video").components);
+});

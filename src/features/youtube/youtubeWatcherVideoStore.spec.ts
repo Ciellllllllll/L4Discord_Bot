@@ -372,6 +372,34 @@ test("persistYouTubeVideo evicts filesystem-oldest files, ignores parts for capa
   }
 });
 
+test("persistYouTubeVideo skips downloading a video too large to store in time", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adhd-video-store-"));
+  try {
+    const mediaUrl = "https://rr.example.googlevideo.com/videoplayback?clen=834135059";
+    let sourceRequests = 0;
+    const result = await persistYouTubeVideo({ videoId: "too-large", videoUrl: "https://youtu.be/too-large" }, {
+      directory,
+      publicBaseUrl,
+      timeoutMs: 1_000,
+      minFreeBytes: 0,
+      mediaResolver: async () => ({ status: "ok", mediaUrl }),
+      fetcher: async () => {
+        sourceRequests += 1;
+        return new Response(null, { status: 500 });
+      },
+    });
+    assert.deepEqual(result, {
+      status: "fallback",
+      reason: "video_too_large",
+      googleVideoUrl: mediaUrl,
+      evictedVideoIds: [],
+    });
+    assert.equal(sourceRequests, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("persistYouTubeVideo falls back without evicting retained files for an oversized video", async () => {
   const directory = await mkdtemp(join(tmpdir(), "adhd-video-store-"));
   try {
@@ -740,6 +768,196 @@ test("cleanupYouTubeVideoCache removes expired and over-capacity videos, stale p
     assert.deepEqual(result.evictedVideoIds, ["expired", "oldest"]);
     assert.deepEqual((await readdir(directory)).sort(), ["newest.mp4"]);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistYouTubeVideo redownloads an expired cached file without ENOENT", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adhd-video-expired-"));
+  try {
+    const expiredPath = join(directory, "expired-vid.mp4");
+    await writeFile(expiredPath, "old-bytes");
+    const now = Date.UTC(2026, 7, 16, 0, 0, 0);
+    await utimes(expiredPath, now / 1000 - 31 * 24 * 60 * 60, now / 1000 - 31 * 24 * 60 * 60);
+
+    const result = await persistYouTubeVideo(
+      { videoId: "expired-vid", videoUrl: "https://youtu.be/expired-vid" },
+      {
+        directory,
+        publicBaseUrl,
+        timeoutMs: 1_000,
+        minFreeBytes: 0,
+        now: () => now,
+        statfs: async () => ({ bavail: 1000, bsize: 1 } as never),
+        mediaResolver: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/fresh.mp4" }),
+        fetcher: async (input, init) => {
+          const url = String(input);
+          if (url.includes("googlevideo.com")) {
+            return new Response(Buffer.from("fresh-video"), {
+              status: 200,
+              headers: { "content-type": "video/mp4", "content-length": "11" },
+            });
+          }
+          return verifiedPublicResponse(init, 11);
+        },
+      },
+    );
+    assert.deepEqual(result, {
+      status: "cached",
+      mediaUrl: "https://media.example/adhd/expired-vid.mp4",
+      evictedVideoIds: ["expired-vid"],
+    });
+    assert.equal((await readFile(expiredPath)).toString(), "fresh-video");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistYouTubeVideo falls back to 360p when 720p adaptive fails", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adhd-video-adaptive-fb-"));
+  try {
+    let adaptiveFetches = 0;
+    const result = await persistYouTubeVideo(
+      { videoId: "adaptive-fb", videoUrl: "https://youtu.be/adaptive-fb" },
+      {
+        directory,
+        publicBaseUrl,
+        timeoutMs: 1_000,
+        minFreeBytes: 0,
+        checkFfmpeg: async () => true,
+        statfs: async () => ({ bavail: 100_000_000, bsize: 1 } as never),
+        adaptiveMediaResolver: async () => ({
+          status: "ok",
+          videoUrl: "https://rr.example.googlevideo.com/720p.mp4",
+          videoBytes: 5_000_000,
+          audioUrl: "https://rr.example.googlevideo.com/audio.m4a",
+          audioBytes: 500_000,
+          shortSide: 720,
+        }),
+        mediaResolver: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/360p.mp4" }),
+        fetcher: async (input, init) => {
+          const url = String(input);
+          if (url.includes("720p.mp4") || url.includes("audio.m4a")) {
+            adaptiveFetches += 1;
+            return new Response(null, { status: 403 });
+          }
+          if (url.includes("360p.mp4")) {
+            return new Response(Buffer.from("fallback-360p"), {
+              status: 200,
+              headers: { "content-type": "video/mp4", "content-length": "13" },
+            });
+          }
+          return verifiedPublicResponse(init, 13);
+        },
+      },
+    );
+    assert.ok(adaptiveFetches > 0);
+    assert.deepEqual(result, {
+      status: "cached",
+      mediaUrl: "https://media.example/adhd/adaptive-fb.mp4",
+      evictedVideoIds: [],
+    });
+    assert.equal((await readFile(join(directory, "adaptive-fb.mp4"))).toString(), "fallback-360p");
+    // 一時ファイルが残っていないこと
+    assert.deepEqual(await readdir(directory), ["adaptive-fb.mp4"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistYouTubeVideo stores muxed 720p video and survives 360p resolver errors without losing evictions", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adhd-video-adaptive-ok-"));
+  try {
+    const expiredPath = join(directory, "old-vid.mp4");
+    await writeFile(expiredPath, "old");
+    const now = Date.UTC(2026, 7, 16, 0, 0, 0);
+    await utimes(expiredPath, now / 1000 - 31 * 24 * 60 * 60, now / 1000 - 31 * 24 * 60 * 60);
+
+    const result = await persistYouTubeVideo(
+      { videoId: "adaptive-ok", videoUrl: "https://youtu.be/adaptive-ok" },
+      {
+        directory,
+        publicBaseUrl,
+        timeoutMs: 2_000,
+        minFreeBytes: 0,
+        now: () => now,
+        checkFfmpeg: async () => true,
+        statfs: async () => ({ bavail: 100_000_000, bsize: 1 } as never),
+        mediaResolver: async () => {
+          throw new Error("mweb temporary error");
+        },
+        adaptiveMediaResolver: async () => ({
+          status: "ok",
+          videoUrl: "https://rr.example.googlevideo.com/720p.mp4",
+          videoBytes: 1_000,
+          audioUrl: "https://rr.example.googlevideo.com/audio.m4a",
+          audioBytes: 200,
+          shortSide: 720,
+        }),
+        adaptiveMuxer: async (muxInput) => {
+          await writeFile(muxInput.outputPath, "muxed-720p-mp4");
+          return { status: "ok", sizeBytes: 14 };
+        },
+        fetcher: async (_input, init) => verifiedPublicResponse(init, 14),
+      },
+    );
+    assert.deepEqual(result, {
+      status: "cached",
+      mediaUrl: "https://media.example/adhd/adaptive-ok.mp4",
+      evictedVideoIds: ["old-vid"],
+    });
+    assert.equal((await readFile(join(directory, "adaptive-ok.mp4"))).toString(), "muxed-720p-mp4");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistYouTubeVideo completes 720p adaptive without waiting for a slow 360p resolver", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "adhd-video-adaptive-fast-"));
+  let releaseSlowResolver!: () => void;
+  const slowResolverGate = new Promise<void>((resolve) => {
+    releaseSlowResolver = resolve;
+  });
+  try {
+    let slowFinished = false;
+    const result = await persistYouTubeVideo(
+      { videoId: "adaptive-fast", videoUrl: "https://youtu.be/adaptive-fast" },
+      {
+        directory,
+        publicBaseUrl,
+        timeoutMs: 2_000,
+        minFreeBytes: 0,
+        checkFfmpeg: async () => true,
+        statfs: async () => ({ bavail: 100_000_000, bsize: 1 } as never),
+        mediaResolver: async () => {
+          await slowResolverGate;
+          slowFinished = true;
+          return { status: "ok", mediaUrl: "https://rr.example.googlevideo.com/slow-360p.mp4" };
+        },
+        adaptiveMediaResolver: async () => ({
+          status: "ok",
+          videoUrl: "https://rr.example.googlevideo.com/720p.mp4",
+          videoBytes: 1_000,
+          audioUrl: "https://rr.example.googlevideo.com/audio.m4a",
+          audioBytes: 200,
+          shortSide: 720,
+        }),
+        adaptiveMuxer: async (muxInput) => {
+          await writeFile(muxInput.outputPath, "fast-720p-mp4");
+          return { status: "ok", sizeBytes: 13 };
+        },
+        fetcher: async (_input, init) => verifiedPublicResponse(init, 13),
+      },
+    );
+    // 360p 解決が終わる前に 720p 保存が完了していること
+    assert.equal(slowFinished, false);
+    assert.deepEqual(result, {
+      status: "cached",
+      mediaUrl: "https://media.example/adhd/adaptive-fast.mp4",
+      evictedVideoIds: [],
+    });
+  } finally {
+    releaseSlowResolver();
     await rm(directory, { recursive: true, force: true });
   }
 });

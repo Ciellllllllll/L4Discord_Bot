@@ -23,7 +23,8 @@ import { copyAutomodFromGuildSettingsIfMissing } from "./features/moderation/cop
 import { bindPostgresSenryuRepository } from "./features/senryu/senryuMessageHandler.js";
 import { VcTemporaryChannelManager } from "./features/vc/vcTemporaryChannelManager.js";
 import { createPostgresVcTempPersistence } from "./features/vc/vcTempPersistence.js";
-import { setYouTubeMediaLogger } from "./features/youtube/youtubeVideoMedia.js";
+import { setYouTubeAdaptiveLogger, warmUpYouTubeAdaptiveClient } from "./features/youtube/youtubeAdaptiveMedia.js";
+import { setYouTubeMediaLogger, warmUpYouTubeVideoMedia } from "./features/youtube/youtubeVideoMedia.js";
 
 let mainStarted = false;
 
@@ -36,8 +37,13 @@ async function main(): Promise<void> {
 
   const config = loadConfig();
   const log = createLogger(config);
-  // YouTube の動画取得に失敗した原因を、Bot のログに残す。
+  // YouTube の動画取得に失敗した原因を、Bot のログに残し、本番のみ接続を事前初期化する。
   setYouTubeMediaLogger(log);
+  setYouTubeAdaptiveLogger(log);
+  if (config.BOT_PROFILE === "production" && config.YOUTUBE_PREVIEW_ENABLED) {
+    warmUpYouTubeVideoMedia();
+    warmUpYouTubeAdaptiveClient();
+  }
   process.on("unhandledRejection", (reason) => {
     log.error({ err: reason }, "unhandled promise rejection");
   });

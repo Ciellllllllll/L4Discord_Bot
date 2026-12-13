@@ -1,6 +1,6 @@
 import { replacePreviewMedia } from "../../../core/previewMedia.js";
 import { AttachmentBuilder, type APIMessageTopLevelComponent } from "discord.js";
-import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
+import { fetchGoogleVideoBuffer } from "../../youtube/googleVideoDownload.js";
 import { safeYouTubeHttpsUrl } from "./youtubePreviewSource.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -26,10 +26,6 @@ export type YouTubeMediaAttachment = {
   files: AttachmentBuilder[];
 };
 
-async function cancelBody(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
-}
-
 export async function downloadYouTubeMediaAttachment(
   mediaUrl: string,
   options: YouTubeMediaAttachmentOptions = {},
@@ -39,30 +35,24 @@ export async function downloadYouTubeMediaAttachment(
 
   const maxBytes = options.attachmentSizeLimitBytes ?? DEFAULT_YOUTUBE_MEDIA_ATTACHMENT_MAX_BYTES;
   try {
-    const response = await (options.fetcher ?? fetch)(url, {
+    const downloaded = await fetchGoogleVideoBuffer(url, {
+      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
       signal: AbortSignal.timeout(options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
       headers: { Accept: "video/mp4,video/*;q=0.9,*/*;q=0.1" },
+      maxBytes,
+      beforeWrite: ({ contentType }) => {
+        const normalized = contentType?.toLowerCase() ?? "";
+        return normalized && !normalized.startsWith("video/")
+          ? "invalid_source_content_type"
+          : null;
+      },
     });
-    if (!response.ok) {
-      await cancelBody(response);
+    if (!downloaded) {
       return undefined;
     }
-    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-    if (contentType && !contentType.startsWith("video/")) {
-      await cancelBody(response);
-      return undefined;
-    }
-    const contentLength = Number(response.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      await cancelBody(response);
-      return undefined;
-    }
-
-    const buffer = Buffer.from(await readResponseArrayBufferWithLimit(response, maxBytes));
-    if (buffer.byteLength === 0) return undefined;
     return {
       mediaUrl: `attachment://${YOUTUBE_MEDIA_ATTACHMENT_FILENAME}`,
-      files: [new AttachmentBuilder(buffer, { name: YOUTUBE_MEDIA_ATTACHMENT_FILENAME })],
+      files: [new AttachmentBuilder(downloaded.buffer, { name: YOUTUBE_MEDIA_ATTACHMENT_FILENAME })],
     };
   } catch {
     return undefined;

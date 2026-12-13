@@ -463,7 +463,14 @@ assert.deepEqual(cacheCallOrder, [
   "restore:video-1:https://media.example/adhd/video-1.mp4",
   "lock:end",
 ]);
-const { mediaResolver: _persistedMediaResolver, ...persistedBaseOptions } = persistedOptions ?? {};
+const {
+  mediaResolver: _persistedMediaResolver,
+  adaptiveMediaResolver: persistedAdaptiveMediaResolver,
+  onAdaptiveFallback: persistedOnAdaptiveFallback,
+  ...persistedBaseOptions
+} = persistedOptions ?? {};
+assert.equal(typeof persistedAdaptiveMediaResolver, "function");
+assert.equal(typeof persistedOnAdaptiveFallback, "function");
 assert.deepEqual(persistedBaseOptions, {
   directory: "C:\\adhd-videos",
   publicBaseUrl: "https://media.example/adhd/",
@@ -472,6 +479,35 @@ assert.deepEqual(persistedBaseOptions, {
   cacheMaxBytes: 2_000,
   retentionDays: 7,
 });
+
+// 本番の Watcher 経路（resolveYouTubeVideoMedia をそのまま渡す場合）でも 720p 解決が有効であること
+let watcherProdAdaptiveResolver: unknown;
+const { resolveYouTubeVideoMedia } = await import("../youtube/youtubeVideoMedia.js");
+await cacheYouTubeWatcherVideo({
+  config: {
+    BOT_PROFILE: "production",
+    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
+    ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
+    YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
+    ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
+    ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
+    ADHD_VIDEO_RETENTION_DAYS: 7,
+  },
+  log: { warn: () => undefined },
+} as never, entry, {
+  withVideoCacheLock: async (run) => await run({} as never),
+}, {
+  mediaResolver: resolveYouTubeVideoMedia,
+  persistVideo: async (_input, options) => {
+    watcherProdAdaptiveResolver = options.adaptiveMediaResolver;
+    return { status: "cached", mediaUrl: "https://media.example/adhd/video-1.mp4", evictedVideoIds: [] };
+  },
+  maintenance: {
+    fallbackVideos: async () => undefined,
+    restoreCachedVideo: async () => undefined,
+  },
+});
+assert.equal(typeof watcherProdAdaptiveResolver, "function");
 
 const referenceFallbackComponents = [{
   type: ComponentType.Container,

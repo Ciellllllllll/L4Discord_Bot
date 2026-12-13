@@ -13,7 +13,6 @@ import {
   sendYouTubeLinkExpansion,
   type YouTubePreviewBuildOptions,
 } from "./youtubeLinkExpansion.js";
-import { waitForNativeYouTubeEmbed } from "./youtubeNativeEmbedWait.js";
 import { collectYouTubeReplyTargets } from "./youtubePreviewSource.js";
 
 export type YouTubePreviewSiteDeps = {
@@ -55,12 +54,6 @@ export function createYouTubePreviewSite(
               videoId: target.id!,
               videoUrl: target.canonicalUrl,
             }, { attachmentSizeLimitBytes: attachmentSizeLimitForMessage(message) }),
-            waitForNative: async (target) => await waitForNativeYouTubeEmbed(
-              message,
-              target,
-              targets.length === 1,
-              ctx.client as unknown as { on?: (...args: unknown[]) => unknown; off?: (...args: unknown[]) => unknown },
-            ),
           });
         },
         shouldSuppress: () => targets.length > 0,
