@@ -22,7 +22,14 @@ import {
 import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import type { PreparedYouTubeExpansionItem, PreparedYouTubeLinkExpansion } from "./youtubeLinkPreparation.js";
+import {
+  resolvePreparedYouTubeItem,
+  sendInitialYouTubeDrafts,
+  trackSettlement,
+  type PreparedYouTubeExpansionItem,
+  type PreparedYouTubeLinkExpansion,
+  type YouTubeDraft,
+} from "./youtubeLinkPreparation.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
 import type { ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
@@ -268,13 +275,6 @@ export type SendYouTubeExpansionDeps = {
   createCacheReferenceRepo?: () => PostgresYouTubeVideoCacheRepository;
 };
 
-type YouTubeDraft = {
-  payload?: YouTubePreviewPayload;
-  preview?: YouTubePreviewResult;
-  translations?: Promise<PreviewDocumentTranslations>;
-  steamLinks: string[];
-};
-
 /** 動画を待たずに出すカードを作り、翻訳を始める。完成形の書き込みと競合しないよう「動画を再取得」は完成まで付けない。 */
 async function loadYouTubeDraft(
   message: Message,
@@ -288,12 +288,22 @@ async function loadYouTubeDraft(
       log: deps.log, translate: deps.translate, ...(item.nativeEmbed ? { summaryTarget: item.target } : {}),
       ...(deps.fetcher ? { fetcher: deps.fetcher } : {}),
     };
-    const draft = (document: PreviewDocument, description: string, preview?: YouTubePreviewResult): YouTubeDraft => ({
-      payload: payloadFromDocument(document, { translations: {} }, { hideRefreshButton: true }),
-      ...(preview ? { preview } : {}),
-      translations: translateDocument(document, { ...options, summaryDescription: description }),
-      steamLinks: extractSteamLinks(description),
-    });
+    const draft = (
+      document: PreviewDocument,
+      description: string,
+      preview?: YouTubePreviewResult,
+    ): YouTubeDraft => {
+      const tracked = trackSettlement(
+        translateDocument(document, { ...options, summaryDescription: description }),
+      );
+      return {
+        payload: payloadFromDocument(document, { translations: {} }, { hideRefreshButton: true }),
+        ...(preview ? { preview } : {}),
+        translations: tracked.promise,
+        translationsSettled: tracked.isSettled,
+        steamLinks: extractSteamLinks(description),
+      };
+    };
     if (item.nativeEmbed) {
       return draft(nativeYouTubeEmbedToDocument(item.nativeEmbed, item.target.canonicalUrl), item.nativeEmbed.description ?? "");
     }
@@ -314,20 +324,13 @@ export async function sendYouTubeLinkExpansion(
 ): Promise<string[]> {
   const detectedSteamLinks: string[] = [];
   const { replyInitial } = deps;
-  const drafts = replyInitial
-    ? await Promise.all(plan.items.map((item) => loadYouTubeDraft(message, item, deps)))
-    : [];
-  if (replyInitial) {
-    for (const [index, draft] of drafts.entries()) {
-      if (draft.payload) await replyInitial(message, `youtube:${index}`, draft.payload);
-    }
-    deps.onInitialSent?.(drafts.flatMap((draft) => draft.steamLinks));
-  }
+  const drafts = await sendInitialYouTubeDrafts(
+    message, plan.items, (item) => loadYouTubeDraft(message, item, deps), replyInitial, deps.onInitialSent,
+  );
   for (const [index, plannedItem] of plan.items.entries()) {
     try {
       const draft = drafts[index];
-      const pendingItemMedia = await plannedItem.pendingMedia;
-      const item = pendingItemMedia ? { ...plannedItem, media: pendingItemMedia } : plannedItem;
+      const item = await resolvePreparedYouTubeItem(message, `youtube:${index}`, plannedItem, draft, replyInitial);
       const draftTranslations = draft?.translations;
       const translate = draftTranslations ? () => draftTranslations : deps.translate;
       const useNative = item.nativeEmbed !== null;

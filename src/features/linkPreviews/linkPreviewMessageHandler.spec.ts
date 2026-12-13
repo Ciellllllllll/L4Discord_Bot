@@ -389,16 +389,6 @@ async function run(): Promise<void> {
     assert.equal(container?.components?.some((component) => component.content?.includes("YouTube動画")), true);
   }
 
-  const updateListeners: Array<(...args: unknown[]) => void> = [];
-  const delayedClient = {
-    on: (_event: string, listener: (...args: unknown[]) => void) => {
-      updateListeners.push(listener);
-    },
-    off: (_event: string, listener: (...args: unknown[]) => void) => {
-      const index = updateListeners.indexOf(listener);
-      if (index >= 0) updateListeners.splice(index, 1);
-    },
-  };
   let delayedFallbackCalled = false;
   const delayedReplies: unknown[] = [];
   const delayedMessage = {
@@ -410,32 +400,15 @@ async function run(): Promise<void> {
       delayedReplies.push(payload);
     },
   };
-  const delayedCtx = { ...(injectedCtx as Record<string, unknown>), client: delayedClient };
-  const delayedRun = new LinkPreviewMessageHandler(delayedCtx as never, {
+  // 公式 Embed が後から付くのを待たず、すぐ自前のカードを作る
+  await new LinkPreviewMessageHandler(injectedCtx as never, {
     buildYouTubeReplyPayloads: async () => {
       delayedFallbackCalled = true;
       return [];
     },
+    mediaResolver: async () => ({ status: "fallback", reason: "test_stub" }),
   }).onMessage(delayedMessage as never);
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  for (const listener of [...updateListeners]) {
-    listener({ id: delayedMessage.id }, { id: delayedMessage.id, embeds: [] });
-  }
-  assert.equal(delayedFallbackCalled, false);
-  const delayedEmbed = {
-    ...nativeEmbed,
-    url: "https://www.youtube.com/watch?v=delayed-native",
-    video: {
-      ...nativeEmbed.video,
-      proxy_url: "https://media.discordapp.net/attachments/delayed-native.mp4",
-    },
-  };
-  (delayedMessage as { embeds: unknown[] }).embeds = [{ toJSON: () => delayedEmbed }];
-  for (const listener of [...updateListeners]) {
-    listener({ id: delayedMessage.id }, delayedMessage);
-  }
-  await delayedRun;
-  assert.equal(delayedFallbackCalled, false);
+  assert.equal(delayedFallbackCalled, true);
   assert.equal(delayedReplies.length, 1);
 
   let dmYoutubeCalls = 0;

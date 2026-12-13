@@ -121,7 +121,14 @@ export class LinkExpansionTracker {
    */
   readonly replyInitial: ExpansionInitialReply = async (message, key, payload) => {
     const session = this.sessions.get(message.id);
-    if (!session || session.records.some((record) => record.expansion_key === key)) return false;
+    if (!session) {
+      return false;
+    }
+    const isCompletedWithoutDraft = !session.drafts.has(key)
+      && session.records.some((record) => record.expansion_key === key);
+    if (isCompletedWithoutDraft) {
+      return false;
+    }
     try {
       const response = await this.sendReply(message, key, payload, undefined, { retry: true });
       session.drafts.set(key, { signature: payloadSignature(payload), response });
@@ -152,7 +159,10 @@ export class LinkExpansionTracker {
     const draft = session.drafts.get(key);
     if (draft && !payload.files?.length && draft.signature === payloadSignature(payload)) {
       // 先出しした内容のまま完成したので、編集しない
-      if (!options?.retry) session.failures.delete(key);
+      if (!options?.retry) {
+        session.failures.delete(key);
+        session.drafts.delete(key);
+      }
       return draft.response;
     }
     try {
@@ -226,8 +236,12 @@ export class LinkExpansionTracker {
       if (session.deleted.has(message.id)) throw new Error("Expansion source was deleted");
       // 同じ描画での次の reply（完成形）が、新しいカードを作らずこのカードを編集するようにする
       session.records = [...session.records.filter((item) => item.expansion_key !== key), record];
-      if (options?.retry) session.failures.add(key);
-      else session.failures.delete(key);
+      if (options?.retry) {
+        session.failures.add(key);
+      } else {
+        session.failures.delete(key);
+        session.drafts.delete(key);
+      }
       return response;
     } catch (error) {
       if (error instanceof CyclicQuoteError) { session.seen.delete(key); throw error; }

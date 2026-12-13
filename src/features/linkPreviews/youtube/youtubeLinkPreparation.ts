@@ -1,9 +1,12 @@
-import type { APIEmbed, Message } from "discord.js";
+import type { APIEmbed, Message, MessageCreateOptions } from "discord.js";
 import type { YouTubeVideoCachePostMedia } from "../../youtube/youtubeVideoCacheService.js";
-import { waitForNativeYouTubeEmbed } from "./youtubeNativeEmbedWait.js";
-import type { YouTubeReplyTarget } from "./youtubePreviewSource.js";
+import type { PreviewDocumentTranslations } from "../shared/previewTranslationGate.js";
+import type { ExpansionInitialReply } from "../shared/stagedPreview.js";
+import { replaceYouTubePreviewMedia } from "./youtubeMediaAttachment.js";
+import { nativeEmbedForTarget } from "./youtubeNativeEmbedWait.js";
+import type { YouTubePreviewResult, YouTubeReplyTarget } from "./youtubePreviewSource.js";
 
-// YouTube のカードを作る前の準備（動画の保存と、公式 Embed の待機）。
+// YouTube のカードを作る前の準備（動画の保存と、投稿に付いている公式 Embed の検出）。
 
 export type PreparedYouTubeExpansionItem = {
   target: YouTubeReplyTarget;
@@ -13,6 +16,86 @@ export type PreparedYouTubeExpansionItem = {
   pendingMedia?: Promise<YouTubeVideoCachePostMedia>;
 };
 export type PreparedYouTubeLinkExpansion = { items: PreparedYouTubeExpansionItem[] };
+
+export type YouTubeDraft = {
+  payload?: MessageCreateOptions & { components: readonly unknown[] };
+  preview?: YouTubePreviewResult;
+  translations?: Promise<PreviewDocumentTranslations>;
+  translationsSettled?: () => boolean;
+  steamLinks: string[];
+};
+
+// 翻訳などの Promise が完了済みかを同期的に確認できるように包む。
+export function trackSettlement<T>(promise: Promise<T>): { promise: Promise<T>; isSettled: () => boolean } {
+  let settled = false;
+  const tracked = promise.finally(() => {
+    settled = true;
+  });
+  return { promise: tracked, isSettled: () => settled };
+}
+
+// 下書きカードを読み込んで先に送信し、見つかった Steam リンクを通知する。
+export async function sendInitialYouTubeDrafts(
+  message: Message,
+  items: readonly PreparedYouTubeExpansionItem[],
+  loadDraft: (item: PreparedYouTubeExpansionItem) => Promise<YouTubeDraft>,
+  replyInitial: ExpansionInitialReply | undefined,
+  onInitialSent?: (steamLinks: string[]) => void,
+): Promise<YouTubeDraft[]> {
+  if (!replyInitial) {
+    return [];
+  }
+  const drafts = await Promise.all(items.map((item) => loadDraft(item)));
+  for (const [index, draft] of drafts.entries()) {
+    if (draft.payload) {
+      await replyInitial(message, `youtube:${index}`, draft.payload);
+    }
+  }
+  onInitialSent?.(drafts.flatMap((draft) => draft.steamLinks));
+  return drafts;
+}
+
+// 動画の保存が翻訳より先に終わったとき、翻訳を待たずに下書きカードへ動画だけを即時反映する。
+export async function updateDraftWithEarlyVideo(
+  replyInitial: ExpansionInitialReply | undefined,
+  message: Message,
+  key: string,
+  draftPayload: (MessageCreateOptions & { components: readonly unknown[] }) | undefined,
+  media: YouTubeVideoCachePostMedia | undefined,
+  isTranslationSettled: (() => boolean) | undefined,
+): Promise<void> {
+  if (!replyInitial || !draftPayload || isTranslationSettled?.()) {
+    return;
+  }
+  if (media?.mediaMode !== "vps" || !media.mediaUrl) {
+    return;
+  }
+  await replyInitial(message, key, {
+    ...draftPayload,
+    components: replaceYouTubePreviewMedia(draftPayload.components, media.mediaUrl),
+  });
+}
+
+// 保存中の動画結果を待ち、翻訳より先に完了していれば下書きへ即時反映した item を返す。
+export async function resolvePreparedYouTubeItem(
+  message: Message,
+  key: string,
+  plannedItem: PreparedYouTubeExpansionItem,
+  draft: YouTubeDraft | undefined,
+  replyInitial: ExpansionInitialReply | undefined,
+): Promise<PreparedYouTubeExpansionItem> {
+  const pendingItemMedia = await plannedItem.pendingMedia;
+  const item = pendingItemMedia ? { ...plannedItem, media: pendingItemMedia } : plannedItem;
+  await updateDraftWithEarlyVideo(
+    replyInitial,
+    message,
+    key,
+    draft?.payload,
+    item.media,
+    draft?.translationsSettled,
+  );
+  return item;
+}
 
 export async function prepareYouTubeLinkExpansion(
   message: Message,
@@ -46,7 +129,7 @@ export async function prepareYouTubeLinkExpansion(
   }
   const native = new Map<string, APIEmbed | null>();
   await Promise.all(targets.map(async (target) => native.set(target.canonicalUrl,
-    await (deps.waitForNative?.(target) ?? waitForNativeYouTubeEmbed(message, target, targets.length === 1)))));
+    await (deps.waitForNative?.(target) ?? nativeEmbedForTarget(message, target, targets.length === 1)))));
   return { items: targets.map((target) => ({ target, nativeEmbed: native.get(target.canonicalUrl) ?? null, ...(media.has(target.canonicalUrl) ? { media: media.get(target.canonicalUrl)! } : {}),
     ...(pendingMedia.has(target.canonicalUrl) ? { pendingMedia: pendingMedia.get(target.canonicalUrl)! } : {}) })) };
 }
