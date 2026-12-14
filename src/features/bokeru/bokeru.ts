@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   MessageFlags,
@@ -16,7 +17,14 @@ import { parseCustomId } from "../../core/parseCustomId.js";
 import { BOKETE_THREAD_ID } from "../bokete/boketeSlash.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import { judgeBokeruAnswer } from "./bokeruJudge.js";
-import { loadBokeruOdaiList, pickBokeruOdai, type BokeruOdai } from "./bokeruOdai.js";
+import {
+  isLocalImageOdai,
+  loadBokeruOdaiList,
+  pickBokeruOdai,
+  readBokeruLocalImage,
+  type BokeruLocalImageFile,
+  type BokeruOdai,
+} from "./bokeruOdai.js";
 import {
   BOKERU_VOTE_POINTS,
   closeBokeruRound,
@@ -63,10 +71,23 @@ function quote(text: string, max = 60): string {
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
-function renderOdai(roundId: string, odai: BokeruOdai, closesAt: Date, open: boolean) {
+export function renderOdai(
+  roundId: string,
+  odai: BokeruOdai,
+  closesAt: Date,
+  open: boolean,
+  attachment?: BokeruLocalImageFile,
+) {
   const card = new ComponentCardBuilder().setTitle("Bokeru お題");
-  if (odai.type === "text") card.addTextDisplays(`# ${odai.text}`);
-  else card.setImage(odai.imageUrl);
+  if (odai.type === "text") {
+    card.addTextDisplays(`# ${odai.text}`);
+  } else if (isLocalImageOdai(odai)) {
+    if (attachment) {
+      card.setImage(`attachment://${attachment.attachmentName}`);
+    }
+  } else {
+    card.setImage(odai.imageUrl);
+  }
   const unix = Math.floor(closesAt.getTime() / 1000);
   card.addBottomTextDisplays(open ? `締切 <t:${unix}:R>（1人1回・👍1票=${BOKERU_VOTE_POINTS}点）` : "締め切りました");
   if (open) {
@@ -74,7 +95,15 @@ function renderOdai(roundId: string, odai: BokeruOdai, closesAt: Date, open: boo
       new ButtonBuilder().setCustomId(`bokeru:answer:${roundId}`).setLabel("回答する").setStyle(ButtonStyle.Primary),
     ));
   }
-  return { ...componentCardsPayload([card]), allowedMentions: NO_MENTIONS };
+  const files = attachment
+    ? [new AttachmentBuilder(attachment.buffer, { name: attachment.attachmentName })]
+    : undefined;
+  return {
+    ...componentCardsPayload([card]),
+    ...(files ? { files } : {}),
+    ...(!open && files ? { attachments: [] as [] } : {}),
+    allowedMentions: NO_MENTIONS,
+  };
 }
 
 function renderAnswer(answer: { id: string; user_id: string; text: string; ai_score: number | null; ai_comment: string | null }, votes: number) {
@@ -122,7 +151,16 @@ export async function finalizeBokeruRound(ctx: BokeruDeps, roundId: string): Pro
     return;
   }
   if (round.message_id && "messages" in channel) {
-    await channel.messages.edit(round.message_id, renderOdai(round.id, round.odai, round.closes_at, false))
+    // ローカル画像お題は編集時に再添付し、読み込み失敗時は結果発表を止めない
+    let attachment: BokeruLocalImageFile | undefined;
+    if (isLocalImageOdai(round.odai)) {
+      const { imagePath } = round.odai;
+      attachment = await readBokeruLocalImage(imagePath).catch((err) => {
+        ctx.log.warn({ err, roundId, imagePath }, "bokeru: failed to reload local odai image");
+        return undefined;
+      });
+    }
+    await channel.messages.edit(round.message_id, renderOdai(round.id, round.odai, round.closes_at, false, attachment))
       .catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to close odai message"));
   }
   await channel.send(renderResults(round.odai, results));
@@ -152,6 +190,17 @@ async function handleStart(interaction: ChatInputCommandInteraction, ctx: Bokeru
     return;
   }
   const odai = pickBokeruOdai(odaiList, await countBokeruOdaiUsage(ctx.mainPgPool, interaction.guildId));
+  // ローカル画像お題は DB 登録前に読み込み、失敗時に進行中ラウンドを残さない
+  let attachment: BokeruLocalImageFile | undefined;
+  if (isLocalImageOdai(odai)) {
+    try {
+      attachment = await readBokeruLocalImage(odai.imagePath);
+    } catch (err) {
+      ctx.log.error({ err, odaiId: odai.id, imagePath: odai.imagePath }, "bokeru: failed to load local odai image");
+      await interaction.editReply({ content: "お題の画像を読み込めませんでした。" });
+      return;
+    }
+  }
   const roundId = randomUUID();
   const closesAt = new Date(Date.now() + BOKERU_ROUND_MS);
   const created = await createBokeruRound(ctx.mainPgPool, {
@@ -165,7 +214,7 @@ async function handleStart(interaction: ChatInputCommandInteraction, ctx: Bokeru
     await interaction.editReply({ content: "進行中のお題があります。締切までお待ちください。" });
     return;
   }
-  const message = await interaction.editReply(renderOdai(roundId, odai, closesAt, true));
+  const message = await interaction.editReply(renderOdai(roundId, odai, closesAt, true, attachment));
   await setBokeruRoundMessage(ctx.mainPgPool, roundId, message.id);
   // 遅延応答の編集では通知が飛ばないため、メンションは新規メッセージで送る
   await interaction.followUp({
