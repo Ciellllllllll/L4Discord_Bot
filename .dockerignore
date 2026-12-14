@@ -5,6 +5,7 @@ node_modules
 dist
 data
 **/data
+oogiri-images
 .env
 .env.*
 !.env.example

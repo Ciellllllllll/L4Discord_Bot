@@ -1,6 +1,10 @@
 import type { AppConfig } from "../../core/config.js";
 import { deepseekChat, type DeepSeekMessage } from "../ai/deepseek.js";
-import type { BokeruOdai } from "./bokeruOdai.js";
+import {
+  isLocalImageOdai,
+  readBokeruLocalImage,
+  type BokeruOdai,
+} from "./bokeruOdai.js";
 
 // 画像入力に対応する DeepSeek モデル。DEEPSEEK_MODEL の設定とは独立して固定する。
 export const BOKERU_JUDGE_MODEL = "deepseek-flash";
@@ -17,7 +21,11 @@ const SYSTEM_PROMPT = [
   '{"score":数値,"comment":"コメント"}',
 ].join("\n");
 
-export function buildBokeruJudgeMessages(odai: BokeruOdai, answer: string): DeepSeekMessage[] {
+export function buildBokeruJudgeMessages(
+  odai: BokeruOdai,
+  answer: string,
+  resolvedImageUrl?: string,
+): DeepSeekMessage[] {
   const answerLine = `回答: ${JSON.stringify(answer)}`;
   if (odai.type === "text") {
     return [
@@ -25,13 +33,17 @@ export function buildBokeruJudgeMessages(odai: BokeruOdai, answer: string): Deep
       { role: "user", content: `お題: ${JSON.stringify(odai.text)}\n${answerLine}` },
     ];
   }
+  const imageUrl = resolvedImageUrl ?? (isLocalImageOdai(odai) ? "" : odai.imageUrl);
+  if (!imageUrl) {
+    throw new Error(`画像URLを解決できませんでした: ${odai.id}`);
+  }
   return [
     { role: "system", content: SYSTEM_PROMPT },
     {
       role: "user",
       content: [
         { type: "text", text: `お題は添付の画像です。この画像に一言添えるボケとして採点してください。\n${answerLine}` },
-        { type: "image_url", image_url: { url: odai.imageUrl } },
+        { type: "image_url", image_url: { url: imageUrl } },
       ],
     },
   ];
@@ -57,8 +69,16 @@ export async function judgeBokeruAnswer(
   odai: BokeruOdai,
   answer: string,
   chat: typeof deepseekChat = deepseekChat,
+  readImage: typeof readBokeruLocalImage = readBokeruLocalImage,
 ): Promise<BokeruJudgement | null> {
-  const { content } = await chat(config, buildBokeruJudgeMessages(odai, answer), {
+  // ローカル画像お題は data URI に変換して Vision API へ渡す
+  let resolvedImageUrl: string | undefined;
+  if (isLocalImageOdai(odai)) {
+    const image = await readImage(odai.imagePath);
+    resolvedImageUrl = `data:${image.mimeType};base64,${image.buffer.toString("base64")}`;
+  }
+
+  const { content } = await chat(config, buildBokeruJudgeMessages(odai, answer, resolvedImageUrl), {
     model: BOKERU_JUDGE_MODEL,
     thinking: false,
   });
