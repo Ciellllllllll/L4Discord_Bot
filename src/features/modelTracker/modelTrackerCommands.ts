@@ -81,7 +81,7 @@ async function handleOn(
 
   await repo.setChannel(guildId, interaction.channelId);
   await interaction.reply({
-    content: "このチャンネルに、AIの新しいモデルを通知します。確認は10分ごとに行います。",
+    content: "このチャンネルに、AIの新しいモデルを通知します。確認は1分ごとに行います。",
     flags: MessageFlags.Ephemeral,
   });
 }

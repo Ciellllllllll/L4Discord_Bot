@@ -15,5 +15,7 @@ export type ModelTrackerSource = {
   label: string;
   // 通知カードに出す情報源の種類（「公式API」「集約データ」など）。どれだけ確かな情報かの目安になる。
   badge: string;
+  // 応答が大きい、または相手のサイトに負荷をかけたくない情報源。確認の間隔を長くする。
+  isInfrequent?: boolean;
   fetchModels(signal: AbortSignal): Promise<TrackedModel[]>;
 };

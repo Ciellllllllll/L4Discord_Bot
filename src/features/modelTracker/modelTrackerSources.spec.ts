@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
+import { createVerify, generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { extractTypeUnionLiterals } from "./githubSdkSource.js";
+import {
+  createSignedToken,
+  decodeServiceAccountKey,
+  parseQuotaModels,
+} from "./googleQuotaSources.js";
 import { parseHuggingFaceRepositories } from "./huggingFaceSource.js";
 import { parseLiteLlmModels } from "./liteLlmSource.js";
+import { findUnreleasedModels } from "./inferenceCodeSource.js";
+import { findLatestLiveBenchRelease, parseLiveBenchTable } from "./liveBenchSource.js";
 import { parseModelsDevModels } from "./modelsDevSource.js";
+import type { ModelTrackerSource } from "./modelTrackerTypes.js";
+import { selectSourcesForScan } from "./modelTrackerWatcher.js";
+import { parseOfficialDocsModels } from "./officialDocsSources.js";
 import { parseOpenRouterModels } from "./openRouterSource.js";
 import {
   createVendorApiSources,
@@ -138,4 +149,139 @@ test("the same model gets the same key from OpenRouter and models.dev", () => {
   });
 
   assert.equal(fromOpenRouter!.key, fromModelsDev!.key);
+});
+
+test("quota models are read from every page, with vendors told apart by name", () => {
+  const quota = (dimensions: Record<string, string>) => ({ dimensionsInfos: [{ dimensions }] });
+  const quotaService = { label: "Quota", docsUrl: "https://example.com/quotas" };
+  const models = parseQuotaModels([
+    {
+      quotaInfos: [
+        quota({ region: "us-central1", base_model: "gemini-4-neon-2-qcd" }),
+        quota({ region: "us-east1", base_model: "gemini-4-neon-2-qcd" }),
+        quota({ region: "us-east1" }),
+      ],
+      nextPageToken: "next",
+    },
+    {
+      quotaInfos: [
+        quota({ base_model: "anthropic-claude-opus-5-6" }),
+        quota({ base_model: "anthropic-anthropic-ge-e2e-test" }),
+        quota({ model: "galleon" }),
+        quota({ model: "k3p9mfl8q2" }),
+      ],
+    },
+  ], quotaService);
+  assert.deepEqual(models.map((model) => model.key), [
+    "google:gemini-4-neon-2",
+    "anthropic:claude-opus-5-6",
+    "other:galleon",
+  ]);
+});
+
+test("quota token is signed with the service account key", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const keyFile = {
+    project_id: "my-project",
+    client_email: "tracker@my-project.iam.gserviceaccount.com",
+    private_key_id: "key-1",
+    private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+  const key = decodeServiceAccountKey(Buffer.from(JSON.stringify(keyFile)).toString("base64"));
+  const token = createSignedToken(key, new Date("2026-12-24T00:00:00Z"));
+
+  const [header, claims, signature] = token.split(".") as [string, string, string];
+  const verifier = createVerify("RSA-SHA256").update(`${header}.${claims}`);
+  assert.equal(verifier.verify(publicKey, signature, "base64url"), true);
+  const decodedClaims = JSON.parse(Buffer.from(claims, "base64url").toString());
+  assert.equal(decodedClaims.aud, "https://cloudquotas.googleapis.com/");
+  assert.equal(decodedClaims.exp - decodedClaims.iat, 3600);
+});
+
+test("a broken service account key fails without leaking its content", () => {
+  const encoded = Buffer.from("secret-value").toString("base64");
+  assert.throws(
+    () => decodeServiceAccountKey(encoded),
+    (error: Error) => !error.message.includes("secret"),
+  );
+});
+
+test("infrequent sources are checked only once every ten scans", () => {
+  const source = (id: string, isInfrequent: boolean): ModelTrackerSource => (
+    { id, label: id, badge: "test", isInfrequent, fetchModels: async () => [] }
+  );
+  const sources = [source("frequent", false), source("infrequent", true)];
+  const idsAt = (scanIndex: number) => (
+    selectSourcesForScan(sources, scanIndex).map((selected) => selected.id)
+  );
+
+  assert.deepEqual(idsAt(0), ["frequent", "infrequent"]);
+  assert.deepEqual(idsAt(1), ["frequent"]);
+  assert.deepEqual(idsAt(9), ["frequent"]);
+  assert.deepEqual(idsAt(10), ["frequent", "infrequent"]);
+});
+
+test("official docs yield model IDs but not page names or other vendors", () => {
+  const page = {
+    vendor: "moonshotai",
+    label: "Docs",
+    url: "https://example.com/llms.txt",
+    idPrefix: "kimi-",
+  };
+  const models = parseOfficialDocsModels([
+    "- [Kimi K3.2 Flash](https://example.com/docs/kimi-k3-2-flash-quickstart.md): use",
+    "  `kimi-k3.2-flash` or kimi-k3. See kimi-k3-quickstart, kimi-latest and grok-5.",
+  ].join("\n"), page);
+
+  assert.deepEqual(models.map((model) => model.modelId), ["kimi-k3.2-flash", "kimi-k3"]);
+  assert.throws(() => parseOfficialDocsModels("maintenance", page));
+});
+
+test("LiveBench reads the latest release and tells vendors apart", () => {
+  assert.equal(findLatestLiveBenchRelease('a="20261216",b="20261106"'), "20261216");
+  assert.throws(() => findLatestLiveBenchRelease("no releases"));
+
+  const models = parseLiveBenchTable("model,coding\nmistral-5-flash,70\ninkling-2-small,60\n");
+  assert.deepEqual(
+    models.map((model) => model.key),
+    ["mistral:mistral-5-flash", "other:inkling-2-small"],
+  );
+  assert.throws(() => parseLiveBenchTable("<!doctype html>"));
+});
+
+test("support code only yields versions newer than every released model", () => {
+  const titles = [
+    "Add qwen4 fuse op",
+    "[Model] Add Muse Glimmer 1.5 support",
+    "Update kimi_k25 launch command",
+    "Fix MiniMax FP8 and Qwen TP4 rows",
+    "[Docs] Add Mistral-Large-4-1T-A52B recipe",
+    "Fix Qwen-7B loading",
+  ];
+  const released = [
+    "qwen3.8-flash",
+    "muse-spark-1.3",
+    "kimi-k3",
+    "minimax-m3",
+    "Mistral Large 4",
+  ];
+  const pullRequests = titles.map((title) => ({ title, html_url: "https://example.com/pull/1" }));
+
+  const models = findUnreleasedModels(pullRequests, released);
+  assert.deepEqual(models.map((model) => model.key), ["qwen:qwen-4", "meta:muse-1-5-glimmer"]);
+  const nowReleased = [...released, "qwen4-max", "muse-glimmer-1.5"];
+  assert.deepEqual(findUnreleasedModels(pullRequests, nowReleased), []);
+});
+
+test("support code yields a new product of an already released version", () => {
+  const titles = [
+    "Add Nemotron 3.5 Super MTP support",
+    "Fix Nemotron 3.5 Lightning layers",
+    "Enable Nemotron 3.5 Flash-Attention",
+    "Add Nemotron 3 Ultra recipe",
+  ];
+  const pullRequests = titles.map((title) => ({ title, html_url: "https://example.com/pull/1" }));
+
+  const models = findUnreleasedModels(pullRequests, ["nemotron-3.5-lightning", "nemotron-3-super"]);
+  assert.deepEqual(models.map((model) => model.modelId), ["nemotron-3.5-super"]);
 });

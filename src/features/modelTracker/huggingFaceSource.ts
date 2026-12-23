@@ -3,7 +3,7 @@ import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-// 組織ごとに、新しく作られた順に取得する件数。10分ごとの確認で取りこぼさない程度の数。
+// 組織ごとに、新しく作られた順に取得する件数。1分ごとの確認で取りこぼさない程度の数。
 const RECENT_REPOSITORY_LIMIT = 50;
 
 // 監視する公式アカウント（Hugging Face の組織名 → 会社 ID）。

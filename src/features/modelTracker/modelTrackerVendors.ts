@@ -115,6 +115,33 @@ export function findKnownVendorId(alias: string): string | null {
   return vendor?.id ?? null;
 }
 
+// 会社名の項目が無い情報源で、モデル名の先頭から会社を見分けるための規則。
+const VENDOR_PATTERNS: readonly { vendor: string; pattern: RegExp }[] = [
+  {
+    vendor: "google",
+    pattern: /^(gemini|gemma|imagen|veo|lyria|genie|deep-research|learnlm|antigravity)/,
+  },
+  { vendor: "anthropic", pattern: /^claude/ },
+  { vendor: "openai", pattern: /^gpt/ },
+  { vendor: "xai", pattern: /^grok/ },
+  { vendor: "meta", pattern: /^(llama|muse)/ },
+  { vendor: "mistral", pattern: /^(mistral|mixtral|ministral|magistral|codestral|devstral)/ },
+  { vendor: "deepseek", pattern: /^deepseek/ },
+  { vendor: "qwen", pattern: /^qwen/ },
+  { vendor: "zai", pattern: /^glm/ },
+  { vendor: "moonshotai", pattern: /^kimi/ },
+  { vendor: "minimax", pattern: /^minimax/ },
+  { vendor: "cohere", pattern: /^command/ },
+  { vendor: "nvidia", pattern: /^nemotron/ },
+  { vendor: "amazon", pattern: /^(nova|ergo)-/ },
+];
+
+/** モデル名の先頭から会社を見分ける。見分けられなければ null。 */
+export function guessVendorId(modelId: string): string | null {
+  const normalized = modelId.toLowerCase();
+  return VENDOR_PATTERNS.find(({ pattern }) => pattern.test(normalized))?.vendor ?? null;
+}
+
 /** 通知に表示する会社名。一覧に無い会社は、情報源の表記をそのまま使う。 */
 export function vendorLabel(vendor: string): string {
   if (vendor === OTHER_VENDOR_ID) {

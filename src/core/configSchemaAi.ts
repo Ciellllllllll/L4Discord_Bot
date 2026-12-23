@@ -45,6 +45,11 @@ export const aiEnvShape = {
   // AI モデル追跡で、各社のモデル一覧を取得するためだけに使う（一覧の取得に利用料はかからない）。未設定なら取得しない。
   ANTHROPIC_API_KEY: z.preprocess((v) => (v === undefined || v === null ? "" : v), z.string().default("")),
   GEMINI_API_KEY: z.preprocess((v) => (v === undefined || v === null ? "" : v), z.string().default("")),
+  // AI モデル追跡で、Vertex AI と Gemini API のクォータの一覧を読むためだけに使う。サービスアカウントの鍵ファイル（JSON）を Base64 にした値。
+  GOOGLE_SERVICE_ACCOUNT_KEY_BASE64: z.preprocess(
+    (v) => (v === undefined || v === null ? "" : v),
+    z.string().default(""),
+  ),
   OPENROUTER_API_BASE: z.preprocess(
     (v) => (v === "" || v === undefined || v === null ? undefined : v),
     z.string().url().default("https://openrouter.ai/api/v1"),

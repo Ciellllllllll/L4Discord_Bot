@@ -20,12 +20,25 @@ export type ModelTrackerWatcherController = {
   stop(): Promise<void>;
 };
 
-const SCAN_INTERVAL_MS = 10 * 60 * 1000;
+// 公式の発表より早く気付けるよう、1分ごとに確認する。
+const SCAN_INTERVAL_MS = 60 * 1000;
+// 間隔を長くする情報源（isInfrequent）は、10回に1回（10分ごと）だけ確認する。
+const INFREQUENT_SCAN_EVERY = 10;
+// 全情報源がそろってから通知するため、1つの遅れで通知が止まらないよう、待つ時間を区切る。
+const SOURCE_TIMEOUT_MS = 20 * 1000;
 // 起動直後は他の初期化処理が重なるため、少し待ってから最初の確認をする。
 const START_DELAY_MS = 30 * 1000;
 
+/** 今回の確認で使う情報源を選ぶ。scanIndex は、起動してから何回目の確認か（0始まり）。 */
+export function selectSourcesForScan(
+  sources: readonly ModelTrackerSource[],
+  scanIndex: number,
+): ModelTrackerSource[] {
+  return sources.filter((source) => !source.isInfrequent || scanIndex % INFREQUENT_SCAN_EVERY === 0);
+}
+
 /**
- * すべての情報源を確認し、どの情報源でもまだ見ていなかったモデルを通知する。
+ * 渡された情報源を確認し、どの情報源でもまだ見ていなかったモデルを通知する。
  * 情報源の順に記録するので、同じモデルが同時に複数の情報源に出ても、通知は1回だけになる。
  */
 export async function scanModelTracker(
@@ -34,7 +47,10 @@ export async function scanModelTracker(
   sources: readonly ModelTrackerSource[],
 ): Promise<void> {
   // すべての情報源を同時に取得する。1つが失敗しても、他の情報源の結果は使う
-  const results = await Promise.allSettled(sources.map((source) => source.fetchModels(signal)));
+  const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
+  const results = await Promise.allSettled(
+    sources.map((source) => source.fetchModels(fetchSignal)),
+  );
   if (signal.aborted) {
     return;
   }
@@ -154,13 +170,16 @@ export function startModelTrackerWatcher(
   const abortController = new AbortController();
   const sources = createModelTrackerSources(ctx.config);
   let inFlight: Promise<void> | null = null;
+  let scanIndex = 0;
 
   // 前回の確認が終わっていなければ、今回は飛ばす（同じモデルを二重に処理しないため）
   const run = () => {
     if (inFlight || abortController.signal.aborted) {
       return;
     }
-    inFlight = scanModelTracker(ctx, abortController.signal, sources)
+    const scanSources = selectSourcesForScan(sources, scanIndex);
+    scanIndex += 1;
+    inFlight = scanModelTracker(ctx, abortController.signal, scanSources)
       .catch((err) => {
         if (!abortController.signal.aborted) {
           ctx.log.warn({ err }, "model tracker scan failed");
