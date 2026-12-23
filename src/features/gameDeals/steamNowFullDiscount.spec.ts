@@ -89,14 +89,16 @@ async function run(): Promise<boolean> {
 
   const originalFetch = globalThis.fetch;
   const logs: unknown[] = [];
+  const scanLogs: unknown[] = [];
   let searchUrl: string | null = null;
+  let searchResponse = { success: 1, results_html: searchHtml, total_count: 5 };
   const schemaName = tempSchemaName();
   const pool = await createPgPool(connectionString, schemaName);
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
     const url = input.toString();
     if (url.includes("/search/")) {
       searchUrl = url;
-      return new Response(searchHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      return Response.json(searchResponse);
     }
     if (url.includes("/api/appdetails")) {
       return Response.json(appdetailsResponse(url));
@@ -113,12 +115,16 @@ async function run(): Promise<boolean> {
         debug(fields: unknown) {
           logs.push(fields);
         },
-        info() {},
+        info(fields: unknown) {
+          scanLogs.push(fields);
+        },
         warn() {},
       } as unknown as pino.Logger,
     } as unknown as Pick<CoreDeps, "log" | "mainPgPool">;
     const items = await scanSteamNowFullDiscountItems(ctx);
     const parsedSearchUrl = new URL(searchUrl!);
+    assert.equal(parsedSearchUrl.pathname, "/search/results/");
+    assert.equal(parsedSearchUrl.searchParams.get("infinite"), "1");
     assert.equal(parsedSearchUrl.searchParams.get("hwtype"), "0");
     assert.equal(parsedSearchUrl.searchParams.get("maxprice"), "free");
     assert.equal(parsedSearchUrl.searchParams.get("category1"), "998");
@@ -142,6 +148,16 @@ async function run(): Promise<boolean> {
     assert.equal(logs.some((entry) => JSON.stringify(entry).includes("excluded_free_to_play")), true);
     assert.equal(logs.some((entry) => JSON.stringify(entry).includes("not_currently_free_in_appdetails")), true);
     assert.equal(logs.some((entry) => JSON.stringify(entry).includes("excluded_free_weekend_or_play_free")), true);
+
+    // 配布が1件もない回も、完了ログを残す。
+    searchResponse = { success: 1, results_html: "", total_count: 0 };
+    assert.deepEqual(await scanSteamNowFullDiscountItems(ctx), []);
+    assert.deepEqual(scanLogs.at(-1), {
+      searchResults: 0,
+      searchCandidates: 0,
+      itemCount: 0,
+      excludedReasons: {},
+    });
     return true;
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);
