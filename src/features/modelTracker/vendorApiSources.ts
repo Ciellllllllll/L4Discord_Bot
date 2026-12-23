@@ -7,6 +7,7 @@ import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 // 一覧は数百件程度なので、応答の上限は小さめにする。
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_DEEPSEEK_API_BASE = "https://api.deepseek.com";
+const OFFICIAL_API_BADGE = "公式API";
 const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models?limit=1000";
 const ANTHROPIC_API_VERSION = "2026-10-21";
 // Gemini は1ページ最大1000件。現在は数十件なので、1回の取得で全件が返る。
@@ -102,6 +103,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
     sources.push({
       id: "openai-api",
       label: "OpenAI API",
+      badge: OFFICIAL_API_BADGE,
       async fetchModels(signal) {
         const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "openai", "OpenAI API");
@@ -118,6 +120,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
     sources.push({
       id: "anthropic-api",
       label: "Anthropic API",
+      badge: OFFICIAL_API_BADGE,
       async fetchModels(signal) {
         const body = await fetchSourceJson(ANTHROPIC_MODELS_URL, options, signal);
         return parseAnthropicModels(body);
@@ -131,6 +134,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
     sources.push({
       id: "gemini-api",
       label: "Gemini API",
+      badge: OFFICIAL_API_BADGE,
       async fetchModels(signal) {
         const body = await fetchSourceJson(GEMINI_MODELS_URL, options, signal);
         return parseGeminiModels(body);
@@ -146,6 +150,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
     sources.push({
       id: "deepseek-api",
       label: "DeepSeek API",
+      badge: OFFICIAL_API_BADGE,
       async fetchModels(signal) {
         const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "deepseek", "DeepSeek API");

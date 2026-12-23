@@ -58,6 +58,7 @@ export function parseModelsDevModels(body: unknown): TrackedModel[] {
 export const modelsDevSource: ModelTrackerSource = {
   id: "models-dev",
   label: "models.dev",
+  badge: "集約データ",
   async fetchModels(signal) {
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
     const body = await fetchSourceJson(MODELS_DEV_URL, options, signal);

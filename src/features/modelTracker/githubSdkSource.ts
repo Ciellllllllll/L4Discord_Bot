@@ -41,7 +41,8 @@ export function extractTypeUnionLiterals(source: string, typeName: string): stri
 
 export const githubSdkSource: ModelTrackerSource = {
   id: "github-sdk",
-  label: "公式SDK（GitHub）",
+  label: "GitHub",
+  badge: "公式SDK",
   async fetchModels(signal): Promise<TrackedModel[]> {
     const entries: SourceModelEntry[] = [];
     for (const file of SDK_MODEL_FILES) {

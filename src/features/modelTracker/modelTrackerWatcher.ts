@@ -1,15 +1,18 @@
 import type { SendableChannels } from "discord.js";
-import { componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordUnknownChannelOrNotFound } from "../../core/discordErrors.js";
-import { buildNewModelsCard, groupNewModels, type NewModelGroup } from "./modelTrackerCards.js";
+import {
+  buildNewModelsMessage,
+  groupNewModels,
+  type NewModelGroup,
+} from "./modelTrackerCards.js";
 import {
   PostgresModelTrackerRepository,
   type ModelTrackerSetting,
 } from "./modelTrackerRepository.js";
 import { createModelTrackerSources } from "./modelTrackerSources.js";
 import type { ModelTrackerSource } from "./modelTrackerTypes.js";
-import { roleVendorId, vendorLabel } from "./modelTrackerVendors.js";
+import { roleVendorId } from "./modelTrackerVendors.js";
 
 export type ModelTrackerWatcherDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool">;
 
@@ -50,7 +53,7 @@ export async function scanModelTracker(
       continue;
     }
     const newModels = await repo.recordSourceModels(source.id, result.value);
-    groups.push(...groupNewModels(source.label, newModels));
+    groups.push(...groupNewModels(source, newModels));
   }
   if (groups.length === 0) {
     return;
@@ -102,8 +105,8 @@ async function fetchSendableChannel(
 }
 
 /**
- * 会社ごとに、ロールのメンション（設定があれば）と通知カードを送る。
- * 送り直すべきグループを返す。メンションだけの失敗は、カードが届けば十分なので含めない。
+ * 会社ごとに、通知カード（設定があればロールのメンション付き）を1通ずつ送る。
+ * 送れなかった、送り直すべきグループを返す。
  * 通知先チャンネルが削除されていたときは、送り直さない（空を返す）。
  */
 async function notifyNewModels(
@@ -125,11 +128,10 @@ async function notifyNewModels(
 
   const failedGroups: NewModelGroup[] = [];
   for (const group of groups) {
+    // ロールのメンションは、カードと同じメッセージに入れる（片方だけ届くことが無いように）
+    const roleId = setting.vendorRoles.get(roleVendorId(group.vendor)) ?? null;
     const sendError = await lookup.channel
-      .send({
-        ...componentCardsPayload([buildNewModelsCard(group, discoveredAt)]),
-        allowedMentions: { parse: [] },
-      })
+      .send(buildNewModelsMessage(group, discoveredAt, roleId))
       .then(() => null)
       .catch((err: unknown) => err);
     if (sendError !== null) {
@@ -140,21 +142,6 @@ async function notifyNewModels(
       }
       ctx.log.warn({ ...logBindings, err: sendError }, "model tracker notification send failed");
       failedGroups.push(group);
-      continue;
-    }
-
-    // カード（Components V2）には本文を付けられないため、メンションは別のメッセージで送る。
-    // カードが届いたときだけ送り、送り直しのたびにメンションが繰り返されないようにする
-    const roleId = setting.vendorRoles.get(roleVendorId(group.vendor));
-    if (roleId) {
-      await lookup.channel
-        .send({
-          content: `<@&${roleId}> ${vendorLabel(group.vendor)} の新しいモデルが見つかりました。`,
-          allowedMentions: { roles: [roleId] },
-        })
-        .catch((err) => {
-          ctx.log.warn({ err, guildId: setting.guildId }, "model tracker role mention send failed");
-        });
     }
   }
   return failedGroups;

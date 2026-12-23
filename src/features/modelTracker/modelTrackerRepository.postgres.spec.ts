@@ -58,10 +58,10 @@ async function assertSettings(repo: PostgresModelTrackerRepository): Promise<voi
 
 /**
  * 通知の送信に失敗したモデルは、次の確認でもう一度送られる。
- * カードが送れなかった回は、ロールのメンションも送らない（送り直しでメンションが重ならないように）。
+ * ロールのメンションはカードと同じメッセージに入るので、送り直しても重ならない。
  */
 async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
-  // 1回目の送信だけ失敗するチャンネル。メンション（content あり）とカードを分けて数える
+  // 1回目の送信だけ失敗するチャンネル。届いたメッセージと、その中のメンションを数える
   let sendCount = 0;
   const sentCards: unknown[] = [];
   const sentMentions: unknown[] = [];
@@ -69,12 +69,15 @@ async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
     isTextBased: () => true,
     isDMBased: () => false,
     isSendable: () => true,
-    async send(payload: { content?: string }) {
+    async send(payload: unknown) {
       sendCount += 1;
       if (sendCount === 1) {
         throw new Error("Missing Permissions");
       }
-      (payload.content ? sentMentions : sentCards).push(payload);
+      sentCards.push(payload);
+      if (JSON.stringify(payload).includes("<@&role-xai>")) {
+        sentMentions.push(payload);
+      }
     },
   };
   const ctx = {
@@ -87,6 +90,7 @@ async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
   const source: ModelTrackerSource = {
     id: "retry-source",
     label: "Retry",
+    badge: "テスト",
     fetchModels: async () => models,
   };
   const signal = new AbortController().signal;
@@ -143,6 +147,7 @@ async function assertDeletedChannelIsNotRetried(pool: Pool): Promise<void> {
   const source: ModelTrackerSource = {
     id: "deleted-channel-source",
     label: "Deleted",
+    badge: "テスト",
     fetchModels: async () => models,
   };
   const signal = new AbortController().signal;

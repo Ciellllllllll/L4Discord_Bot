@@ -55,6 +55,7 @@ export function parseLiteLlmModels(body: unknown): TrackedModel[] {
 export const liteLlmSource: ModelTrackerSource = {
   id: "litellm",
   label: "LiteLLM 価格表",
+  badge: "集約データ",
   async fetchModels(signal) {
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
     const body = await fetchSourceJson(LITELLM_PRICES_URL, options, signal);
