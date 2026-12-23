@@ -9,7 +9,7 @@ import {
   type MessageMentionOptions,
 } from "discord.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
-import { vendorAccentColor, vendorLabel, vendorLogoUrl } from "./modelTrackerVendors.js";
+import { modelPageUrl, vendorLabel, vendorLogoUrl } from "./modelTrackerVendors.js";
 
 // 1通に並べるモデルの上限。モデル ID は大きな見出しで出すため、多すぎると画面を占領する。
 const MAX_LISTED_MODELS = 10;
@@ -59,13 +59,13 @@ function textDisplay(content: string): APITextDisplayComponent {
   return { type: ComponentType.TextDisplay, content };
 }
 
-/** モデル ID を大きな見出しで並べる。リンクがあればリンクにする。上限を超えた分は件数だけ示す。 */
+/** モデル ID を、リンク付きの大きな見出しで並べる。上限を超えた分は件数だけ示す。 */
 function formatModelList(models: readonly TrackedModel[]): string {
   const lines: string[] = [];
   let listLength = 0;
   for (const model of models.slice(0, MAX_LISTED_MODELS)) {
     const id = escapeMarkdown(model.modelId);
-    const line = model.url ? `### • [${id}](${model.url})` : `### • ${id}`;
+    const line = `### • [${id}](${model.url ?? modelPageUrl(model.vendor, model.modelId)})`;
     if (listLength + line.length + 1 > MAX_MODEL_LIST_LENGTH) {
       break;
     }
@@ -92,9 +92,19 @@ function formatModelNames(models: readonly TrackedModel[]): string | null {
   return `-# ${escapeMarkdown(names.join(" · ")).slice(0, MAX_MODEL_NAMES_LENGTH)}`;
 }
 
+/** 検出日時を日本時間の文字列にする。枠付きの表示（`...`）の中では Discord の日時表記が使えないため。 */
+function formatDiscoveredAt(discoveredAt: Date): string {
+  const text = discoveredAt.toLocaleString("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  return `${text} JST`;
+}
+
 /**
  * 新しいモデルの通知メッセージ（Components V2）。
- * 左に会社の色の帯、右上に会社のロゴを置いたカードにする。roleId があれば、カードの上でメンションする。
+ * 左に見出し・検出日時・モデルの一覧、右に会社のロゴを置く。roleId があれば、カードの上でメンションする。
  * discoveredAt は Bot が見つけた時刻（公式の発表日ではない）。
  */
 export function buildNewModelsMessage(
@@ -102,37 +112,32 @@ export function buildNewModelsMessage(
   discoveredAt: Date,
   roleId: string | null,
 ): NewModelsMessage {
-  // カードの上半分: 見出し・検出日時と情報源・情報源の種類
+  // カードの本文: 見出し、検出日時と情報源、モデルの一覧（Section に入れられる文字の部品は3つまで）
   const title = `${vendorLabel(group.vendor)} の新しいモデル`;
-  const unixSeconds = Math.floor(discoveredAt.getTime() / 1000);
-  const headerTexts = [
+  const discoveredLine =
+    `**検出:** \`${formatDiscoveredAt(discoveredAt)}\` \`${group.sourceLabel}\``;
+  const modelTexts = [formatModelList(group.models), formatModelNames(group.models)];
+  const bodyTexts = [
     textDisplay(`# ${title}`),
-    textDisplay(
-      `**検出:** <t:${unixSeconds}:f> ・ \`${group.sourceLabel}\`\n\`${group.sourceBadge}\``,
-    ),
+    textDisplay(`${discoveredLine}\n\`${group.sourceBadge}\``),
+    textDisplay(modelTexts.filter(Boolean).join("\n")),
   ];
 
-  // ロゴがある会社は、見出しの右にロゴを置く（Section の右側の画像）
+  // ロゴがある会社は、本文の右にロゴを置く（Section の右側の画像）
   const logoUrl = vendorLogoUrl(group.vendor);
-  const header: APIContainerComponent["components"] = logoUrl
+  const body: APIContainerComponent["components"] = logoUrl
     ? [{
       type: ComponentType.Section,
-      components: headerTexts,
+      components: bodyTexts,
       accessory: { type: ComponentType.Thumbnail, media: { url: logoUrl } },
     }]
-    : headerTexts;
-
-  // カードの下半分: モデルの一覧・表示名・区切り線・フッター
-  const modelNames = formatModelNames(group.models);
+    : bodyTexts;
   const container: APIContainerComponent = {
     type: ComponentType.Container,
-    accent_color: vendorAccentColor(group.vendor),
     components: [
-      ...header,
-      textDisplay(formatModelList(group.models)),
-      ...(modelNames ? [textDisplay(modelNames)] : []),
+      ...body,
       { type: ComponentType.Separator, divider: true, spacing: SeparatorSpacingSize.Small },
-      textDisplay("-# AI Model Tracker ・ 10分ごとに各社の公開情報を確認しています"),
+      textDisplay("-# AI Model Tracker"),
     ],
   };
 

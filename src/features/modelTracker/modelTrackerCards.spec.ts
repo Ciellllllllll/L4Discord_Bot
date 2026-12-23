@@ -63,6 +63,37 @@ test("role mention is in the same message as the card and is the only allowed me
   assert.deepEqual(silent.allowedMentions, { parse: [] });
 });
 
+test("every model ID is a link even when the source has no URL", () => {
+  const model = (vendor: string, modelId: string, url: string | null): TrackedModel => ({
+    key: `${vendor}:${modelId}`,
+    vendor,
+    modelId,
+    name: null,
+    url,
+  });
+  const listText = (models: TrackedModel[]) => {
+    const message = buildNewModelsMessage(group(models[0]!.vendor, models), discoveredAt, null);
+    return collectTexts(message.components).join("\n");
+  };
+
+  // 日付付きの版は個別のページが無いため、本体のページにつなぐ
+  const openAi = listText([
+    model("openai", "gpt-6.4", null),
+    model("openai", "gpt-6.4-2026-12-01", null),
+  ]);
+  const openAiPage = "https://developers.openai.com/api/docs/models/gpt-6.4";
+  assert.ok(openAi.includes(`[gpt-6.4](${openAiPage})`));
+  assert.ok(openAi.includes(`[gpt-6.4-2026-12-01](${openAiPage})`));
+
+  // 公式のページが決まっていない会社は models.dev、情報源のリンクがあればそれを優先する
+  const xai = listText([
+    model("xai", "grok-6", null),
+    model("xai", "grok-6-mini", "https://openrouter.ai/x-ai/grok-6-mini"),
+  ]);
+  assert.ok(xai.includes("[grok-6](https://models.dev/models/xai/grok-6)"));
+  assert.ok(xai.includes("[grok-6-mini](https://openrouter.ai/x-ai/grok-6-mini)"));
+});
+
 test("known vendors get a logo thumbnail, unknown vendors do not", () => {
   const hasThumbnail = (vendor: string) => {
     const models = longModels(vendor).slice(0, 1);

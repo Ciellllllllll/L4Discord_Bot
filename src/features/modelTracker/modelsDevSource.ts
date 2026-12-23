@@ -49,7 +49,8 @@ export function parseModelsDevModels(body: unknown): TrackedModel[] {
         continue;
       }
       const name = typeof model?.name === "string" ? model.name : null;
-      entries.push({ vendor, modelId, name, url: null });
+      const url = `https://models.dev/models/${providerId}/${modelId}`;
+      entries.push({ vendor, modelId, name, url });
     }
   }
   return toTrackedModels("models.dev", entries);
