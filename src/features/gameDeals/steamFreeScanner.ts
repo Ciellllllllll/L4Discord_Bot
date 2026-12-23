@@ -117,8 +117,8 @@ export async function scanSteamNowFullDiscountItems(
 ): Promise<GameDealFreeItem[]> {
   const repo = createGameDealRepository(ctx);
   const store = new SteamStoreClient(ctx.log);
-  const searchItems = (await store.fetchSearchItems(undefined, { signal: options.signal })).filter(searchItemIsFullDiscount);
-  if (searchItems.length === 0) return [];
+  const searchResults = await store.fetchSearchItems(undefined, { signal: options.signal });
+  const searchItems = searchResults.filter(searchItemIsFullDiscount);
 
   const items: GameDealFreeItem[] = [];
   const excludedReasons: Record<string, number> = {};
@@ -148,8 +148,14 @@ export async function scanSteamNowFullDiscountItems(
     }
   }
 
+  // 配布がない回も記録し、取得が止まった場合と見分けられるようにする。
   ctx.log.info(
-    { searchCandidates: searchItems.length, itemCount: items.length, excludedReasons },
+    {
+      searchResults: searchResults.length,
+      searchCandidates: searchItems.length,
+      itemCount: items.length,
+      excludedReasons,
+    },
     "steam now full discount scan completed",
   );
   return items;

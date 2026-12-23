@@ -2,20 +2,49 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseSteamPagePreviewHtml, SteamStoreClient } from "./steamStoreClient.js";
 
-test("SteamStoreClient rejects a search page with rows that cannot be parsed", async () => {
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(
-    '<a class="search_result_row" data-ds-appid="123"><span class="title">Broken row</span></a>',
-    { status: 200, headers: { "Content-Type": "text/html" } },
-  );
+test("SteamStoreClient returns an empty list when the search has no results", async () => {
+  const warnings: unknown[] = [];
+  const client = new SteamStoreClient({ warn: (fields) => warnings.push(fields) });
+  const fetcher = async () => Response.json({
+    success: 1,
+    results_html: "\n<!-- List Items -->\n<!-- End List Items -->\n",
+    total_count: 0,
+    start: -1,
+  });
 
-  try {
+  assert.deepEqual(await client.fetchSearchItems(undefined, { fetcher }), []);
+  assert.equal(warnings.length, 0);
+});
+
+test("SteamStoreClient warns and rejects when search results cannot be read", async () => {
+  const brokenRow = '<a class="search_result_row" data-ds-appid="123"><span class="title">Broken row</span></a>';
+  const cases: Array<{ response: () => Response; expected: RegExp | { name: string } }> = [
+    {
+      response: () => Response.json({ success: 1, results_html: brokenRow, total_count: 1 }),
+      expected: /reported results but no valid items/,
+    },
+    {
+      response: () => Response.json({ success: 1, results_html: "<div>new markup</div>", total_count: 3 }),
+      expected: /reported results but no valid items/,
+    },
+    {
+      response: () => Response.json({ success: 2 }),
+      expected: /unexpected response/,
+    },
+    {
+      response: () => new Response("<html>maintenance</html>", { status: 200 }),
+      expected: { name: "SyntaxError" },
+    },
+  ];
+
+  for (const { response, expected } of cases) {
+    const warnings: unknown[] = [];
+    const client = new SteamStoreClient({ warn: (fields) => warnings.push(fields) });
     await assert.rejects(
-      new SteamStoreClient({ warn() {} } as never).fetchSearchItems(),
-      /Steam search page contained rows but no valid items/,
+      client.fetchSearchItems(undefined, { fetcher: async () => response() }),
+      expected,
     );
-  } finally {
-    globalThis.fetch = originalFetch;
+    assert.equal(warnings.length, 1);
   }
 });
 
@@ -38,10 +67,11 @@ test("SteamStoreClient propagates appdetails 403 and aborts, and parses the lega
       (error: unknown) => error instanceof DOMException && error.name === "AbortError",
     );
 
-    globalThis.fetch = async () => new Response(
-      '<a class="search_result_row" data-ds-appid="123" href="https://store.steampowered.com/app/123/Legacy_Game/"><span class="title">Legacy Game</span><div class="search_discount">-100%</div><div class="search_price">¥1,980<br>Free</div></a>',
-      { status: 200, headers: { "Content-Type": "text/html" } },
-    );
+    globalThis.fetch = async () => Response.json({
+      success: 1,
+      results_html: '<a class="search_result_row" data-ds-appid="123" href="https://store.steampowered.com/app/123/Legacy_Game/"><span class="title">Legacy Game</span><div class="search_discount">-100%</div><div class="search_price">¥1,980<br>Free</div></a>',
+      total_count: 1,
+    });
     const [item] = await client.fetchSearchItems();
     assert.deepEqual(item && {
       appid: item.appid,

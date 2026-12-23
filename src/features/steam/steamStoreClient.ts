@@ -2,7 +2,9 @@ import Bottleneck from "bottleneck";
 import { load, type CheerioAPI } from "cheerio";
 import type { SteamAppDetails, SteamSearchItem } from "./steamFreeTypes.js";
 
-const SEARCH_URL = "https://store.steampowered.com/search/?hwtype=0&maxprice=free&category1=998&specials=1&ndl=1&cc=jp&l=japanese";
+// 検索画面が続きの結果を読み込むときのURL。`infinite=1` で、件数と検索結果のHTMLだけがJSONで返る。
+const SEARCH_URL = "https://store.steampowered.com/search/results/?query&start=0&count=50&infinite=1"
+  + "&hwtype=0&maxprice=free&category1=998&specials=1&ndl=1&cc=jp&l=japanese";
 const APPDETAILS_URL = "https://store.steampowered.com/api/appdetails";
 const USER_AGENT = "L4DiscordBot/0.1 SteamFreeWatcher (+https://store.steampowered.com/)";
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -85,6 +87,12 @@ class SteamSearchUnavailableError extends Error {
     this.name = "SteamSearchUnavailableError";
   }
 }
+
+type SearchResultsResponse = {
+  success?: unknown;
+  total_count?: unknown;
+  results_html?: unknown;
+};
 
 type AppDetailsResponse = Record<
   string,
@@ -281,16 +289,22 @@ function parseSearchItem($: CheerioAPI, row: Parameters<CheerioAPI>[0]): SteamSe
   };
 }
 
-async function fetchText(url: string, opts: SteamStoreFetchOptions = {}): Promise<string> {
-  const res = await (opts.fetcher ?? fetch)(url, {
-    signal: opts.signal,
-    headers: STEAM_HTML_HEADERS,
-  });
-  if (!res.ok) {
-    const body = (await res.text().catch(() => "")).slice(0, 300);
-    throw new SteamHttpError(`Steam request failed: ${res.status}`, res.status, url, body);
+// Steam検索の応答を商品一覧へ変換する。「該当なし」と「読み取り失敗」を区別し、失敗は例外にする。
+function parseSearchResults(response: SearchResultsResponse): SteamSearchItem[] {
+  const { success, total_count: totalCount, results_html: resultsHtml } = response;
+  if (success !== 1 || typeof totalCount !== "number" || typeof resultsHtml !== "string") {
+    throw new Error("Steam search returned an unexpected response");
   }
-  return await res.text();
+
+  const $ = load(resultsHtml);
+  const items = $("a.search_result_row")
+    .toArray()
+    .map((row) => parseSearchItem($, row))
+    .filter((item): item is SteamSearchItem => item !== null);
+  if (totalCount > 0 && items.length === 0) {
+    throw new Error("Steam search reported results but no valid items");
+  }
+  return items;
 }
 
 async function fetchSteamPageText(url: string, opts: SteamStoreFetchOptions = {}): Promise<string> {
@@ -423,17 +437,11 @@ export class SteamStoreClient {
   async fetchSearchItems(limit = MAX_SEARCH_ITEMS, options: SteamStoreFetchOptions = {}): Promise<SteamSearchItem[]> {
     const byAppid = new Map<string, SteamSearchItem>();
     try {
-      const html = await steamSearchLimiter.schedule(() => withTimeout(
-        (signal) => fetchText(SEARCH_URL, { signal, fetcher: options.fetcher }),
+      const response = await steamSearchLimiter.schedule(() => withTimeout(
+        (signal) => fetchJson<SearchResultsResponse>(SEARCH_URL, { signal, fetcher: options.fetcher }),
         options.signal,
       ));
-      const $ = load(html);
-      const rows = $("a.search_result_row").toArray();
-      const parsedItems = rows.map((row) => parseSearchItem($, row)).filter((v): v is SteamSearchItem => v !== null);
-      if (rows.length > 0 && parsedItems.length === 0) {
-        throw new Error("Steam search page contained rows but no valid items");
-      }
-      for (const item of parsedItems) {
+      for (const item of parseSearchResults(response)) {
         if (!byAppid.has(item.appid)) byAppid.set(item.appid, item);
         if (byAppid.size >= limit) break;
       }
