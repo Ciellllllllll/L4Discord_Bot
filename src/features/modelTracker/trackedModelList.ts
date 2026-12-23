@@ -13,7 +13,10 @@ export type SourceModelEntry = {
  * 情報源から読み取ったモデルを、照合キーの重複を除いた一覧にする（どの情報源も最後にこれを通す）。
  * 空の一覧を正常として記録すると、次の取得で全モデルが新着扱いになるため、取得失敗として扱う。
  */
-export function toTrackedModels(sourceName: string, entries: readonly SourceModelEntry[]): TrackedModel[] {
+export function toTrackedModels(
+  sourceName: string,
+  entries: readonly SourceModelEntry[],
+): TrackedModel[] {
   const models = new Map<string, TrackedModel>();
   for (const entry of entries) {
     const key = modelKey(entry.vendor, entry.modelId);

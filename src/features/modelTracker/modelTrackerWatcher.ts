@@ -1,8 +1,12 @@
 import type { SendableChannels } from "discord.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { isDiscordUnknownChannelOrNotFound } from "../../core/discordErrors.js";
 import { buildNewModelsCard, groupNewModels, type NewModelGroup } from "./modelTrackerCards.js";
-import { PostgresModelTrackerRepository, type ModelTrackerSetting } from "./modelTrackerRepository.js";
+import {
+  PostgresModelTrackerRepository,
+  type ModelTrackerSetting,
+} from "./modelTrackerRepository.js";
 import { createModelTrackerSources } from "./modelTrackerSources.js";
 import type { ModelTrackerSource } from "./modelTrackerTypes.js";
 import { roleVendorId, vendorLabel } from "./modelTrackerVendors.js";
@@ -39,7 +43,10 @@ export async function scanModelTracker(
     const source = sources[i]!;
     const result = results[i]!;
     if (result.status === "rejected") {
-      ctx.log.warn({ err: result.reason, sourceId: source.id }, "model tracker source fetch failed");
+      ctx.log.warn(
+        { err: result.reason, sourceId: source.id },
+        "model tracker source fetch failed",
+      );
       continue;
     }
     const newModels = await repo.recordSourceModels(source.id, result.value);
@@ -53,54 +60,110 @@ export async function scanModelTracker(
   const modelCount = groups.reduce((total, group) => total + group.models.length, 0);
   ctx.log.info({ modelCount, groupCount: groups.length }, "model tracker found new models");
   const discoveredAt = new Date();
+  const failedKeys = new Set<string>();
   for (const setting of await repo.listSettings()) {
-    await notifyNewModels(ctx, setting, groups, discoveredAt);
+    for (const group of await notifyNewModels(ctx, setting, groups, discoveredAt)) {
+      group.models.forEach((model) => failedKeys.add(model.key));
+    }
+  }
+
+  // 送れなかったモデルは記録を消し、次の確認で送り直す。
+  // 通知先が複数のサーバーにあると、送れたサーバーにも、もう一度届く
+  if (failedKeys.size > 0) {
+    await repo.forgetModels([...failedKeys]);
+    ctx.log.warn({ modelCount: failedKeys.size }, "model tracker notification will be retried");
   }
 }
 
-async function fetchSendableChannel(ctx: Pick<CoreDeps, "client">, channelId: string): Promise<SendableChannels | null> {
-  const channel = await ctx.client.channels.fetch(channelId).catch(() => null);
+// 通知先チャンネルを探した結果。deleted は送り直しても届かないので、通知をあきらめる。
+type ChannelLookup =
+  | { status: "found"; channel: SendableChannels }
+  | { status: "deleted" }
+  | { status: "unavailable"; error?: unknown };
+
+async function fetchSendableChannel(
+  ctx: Pick<CoreDeps, "client">,
+  channelId: string,
+): Promise<ChannelLookup> {
+  let channel;
+  try {
+    channel = await ctx.client.channels.fetch(channelId);
+  } catch (error) {
+    // 権限不足や通信エラーは直る見込みがあるため、削除だけを見分ける
+    if (isDiscordUnknownChannelOrNotFound(error)) {
+      return { status: "deleted" };
+    }
+    return { status: "unavailable", error };
+  }
   if (!channel || !channel.isTextBased() || channel.isDMBased() || !channel.isSendable()) {
-    return null;
+    return { status: "unavailable" };
   }
-  return channel;
+  return { status: "found", channel };
 }
 
-/** 会社ごとに、ロールのメンション（設定があれば）と通知カードを送る。 */
+/**
+ * 会社ごとに、ロールのメンション（設定があれば）と通知カードを送る。
+ * 送り直すべきグループを返す。メンションだけの失敗は、カードが届けば十分なので含めない。
+ * 通知先チャンネルが削除されていたときは、送り直さない（空を返す）。
+ */
 async function notifyNewModels(
   ctx: ModelTrackerWatcherDeps,
   setting: ModelTrackerSetting,
   groups: readonly NewModelGroup[],
   discoveredAt: Date,
-): Promise<void> {
-  const channel = await fetchSendableChannel(ctx, setting.channelId);
-  if (!channel) {
-    ctx.log.warn({ guildId: setting.guildId, channelId: setting.channelId }, "model tracker channel unavailable");
-    return;
+): Promise<NewModelGroup[]> {
+  const logBindings = { guildId: setting.guildId, channelId: setting.channelId };
+  const lookup = await fetchSendableChannel(ctx, setting.channelId);
+  if (lookup.status === "deleted") {
+    ctx.log.warn(logBindings, "model tracker channel was deleted; notification skipped");
+    return [];
+  }
+  if (lookup.status === "unavailable") {
+    ctx.log.warn({ ...logBindings, err: lookup.error }, "model tracker channel unavailable");
+    return [...groups];
   }
 
+  const failedGroups: NewModelGroup[] = [];
   for (const group of groups) {
-    // カード（Components V2）には本文を付けられないため、メンションは別のメッセージで送る
-    const roleId = setting.vendorRoles.get(roleVendorId(group.vendor));
-    if (roleId) {
-      await channel
-        .send({
-          content: `<@&${roleId}> ${vendorLabel(group.vendor)} の新しいモデルが見つかりました。`,
-          allowedMentions: { roles: [roleId] },
-        })
-        .catch((err) => ctx.log.warn({ err, guildId: setting.guildId }, "model tracker role mention send failed"));
-    }
-    await channel
+    const sendError = await lookup.channel
       .send({
         ...componentCardsPayload([buildNewModelsCard(group, discoveredAt)]),
         allowedMentions: { parse: [] },
       })
-      .catch((err) => ctx.log.warn({ err, guildId: setting.guildId }, "model tracker notification send failed"));
+      .then(() => null)
+      .catch((err: unknown) => err);
+    if (sendError !== null) {
+      // 送信の途中でチャンネルが削除されたときも、残りを含めて送り直さない
+      if (isDiscordUnknownChannelOrNotFound(sendError)) {
+        ctx.log.warn(logBindings, "model tracker channel was deleted; notification skipped");
+        return failedGroups;
+      }
+      ctx.log.warn({ ...logBindings, err: sendError }, "model tracker notification send failed");
+      failedGroups.push(group);
+      continue;
+    }
+
+    // カード（Components V2）には本文を付けられないため、メンションは別のメッセージで送る。
+    // カードが届いたときだけ送り、送り直しのたびにメンションが繰り返されないようにする
+    const roleId = setting.vendorRoles.get(roleVendorId(group.vendor));
+    if (roleId) {
+      await lookup.channel
+        .send({
+          content: `<@&${roleId}> ${vendorLabel(group.vendor)} の新しいモデルが見つかりました。`,
+          allowedMentions: { roles: [roleId] },
+        })
+        .catch((err) => {
+          ctx.log.warn({ err, guildId: setting.guildId }, "model tracker role mention send failed");
+        });
+    }
   }
+  return failedGroups;
 }
 
 /** 定期確認を始める。stop() は、実行中の確認を中断して終わるのを待つ。 */
-export function startModelTrackerWatcher(ctx: ModelTrackerWatcherDeps): ModelTrackerWatcherController {
+export function startModelTrackerWatcher(
+  ctx: ModelTrackerWatcherDeps,
+): ModelTrackerWatcherController {
   const abortController = new AbortController();
   const sources = createModelTrackerSources(ctx.config);
   let inFlight: Promise<void> | null = null;

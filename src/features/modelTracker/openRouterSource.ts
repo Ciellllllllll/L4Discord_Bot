@@ -55,7 +55,8 @@ export const openRouterSource: ModelTrackerSource = {
   id: "openrouter",
   label: "OpenRouter",
   async fetchModels(signal) {
-    const body = await fetchSourceJson(OPENROUTER_MODELS_URL, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+    const body = await fetchSourceJson(OPENROUTER_MODELS_URL, options, signal);
     return parseOpenRouterModels(body);
   },
 };

@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
-import { ensurePostgresModelTrackerSchema, PostgresModelTrackerRepository } from "./modelTrackerRepository.js";
-import type { TrackedModel } from "./modelTrackerTypes.js";
+import {
+  ensurePostgresModelTrackerSchema,
+  PostgresModelTrackerRepository,
+} from "./modelTrackerRepository.js";
+import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import { scanModelTracker, type ModelTrackerWatcherDeps } from "./modelTrackerWatcher.js";
+
+type Pool = Awaited<ReturnType<typeof createPgPool>>;
 
 function trackedModel(vendor: string, modelId: string): TrackedModel {
   return { key: `${vendor}:${modelId}`, vendor, modelId, name: null, url: null };
@@ -50,8 +56,114 @@ async function assertSettings(repo: PostgresModelTrackerRepository): Promise<voi
   assert.deepEqual([...await repo.getVendorRoles("guild-1")], [["google", "role-google"]]);
 }
 
+/**
+ * 通知の送信に失敗したモデルは、次の確認でもう一度送られる。
+ * カードが送れなかった回は、ロールのメンションも送らない（送り直しでメンションが重ならないように）。
+ */
+async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
+  // 1回目の送信だけ失敗するチャンネル。メンション（content あり）とカードを分けて数える
+  let sendCount = 0;
+  const sentCards: unknown[] = [];
+  const sentMentions: unknown[] = [];
+  const channel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isSendable: () => true,
+    async send(payload: { content?: string }) {
+      sendCount += 1;
+      if (sendCount === 1) {
+        throw new Error("Missing Permissions");
+      }
+      (payload.content ? sentMentions : sentCards).push(payload);
+    },
+  };
+  const ctx = {
+    mainPgPool: pool,
+    client: { channels: { fetch: async () => channel } },
+    log: { info() {}, warn() {} },
+  } as unknown as ModelTrackerWatcherDeps;
+
+  let models = [trackedModel("xai", "grok-5")];
+  const source: ModelTrackerSource = {
+    id: "retry-source",
+    label: "Retry",
+    fetchModels: async () => models,
+  };
+  const signal = new AbortController().signal;
+  const repo = new PostgresModelTrackerRepository(pool);
+  await repo.setChannel("guild-retry", "channel-retry");
+  await repo.setVendorRole("guild-retry", "xai", "role-xai");
+
+  // 初回は記録だけ。2回目で新しいモデルを見つけるが、カードの送信に失敗する
+  await scanModelTracker(ctx, signal, [source]);
+  models = [...models, trackedModel("xai", "grok-6")];
+  await scanModelTracker(ctx, signal, [source]);
+  assert.equal(sendCount, 1);
+  assert.equal(sentCards.length, 0);
+  assert.equal(sentMentions.length, 0);
+
+  // 次の確認で、カードとメンションが1回ずつ送られ、その後はもう送らない
+  await scanModelTracker(ctx, signal, [source]);
+  assert.equal(sentCards.length, 1);
+  assert.equal(sentMentions.length, 1);
+  await scanModelTracker(ctx, signal, [source]);
+  assert.equal(sentCards.length, 1);
+  assert.equal(sentMentions.length, 1);
+}
+
+/** 通知先チャンネルが削除されていたら、そのモデルは送り直さない。 */
+async function assertDeletedChannelIsNotRetried(pool: Pool): Promise<void> {
+  // 最初はチャンネルが削除済み（Unknown Channel）。その後は見つかるようにして、送り直しが無いことを確かめる
+  let isDeleted = true;
+  const sentPayloads: unknown[] = [];
+  const channel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isSendable: () => true,
+    async send(payload: unknown) {
+      sentPayloads.push(payload);
+    },
+  };
+  const ctx = {
+    mainPgPool: pool,
+    client: {
+      channels: {
+        async fetch() {
+          if (isDeleted) {
+            throw Object.assign(new Error("Unknown Channel"), { code: 10_003, status: 404 });
+          }
+          return channel;
+        },
+      },
+    },
+    log: { info() {}, warn() {} },
+  } as unknown as ModelTrackerWatcherDeps;
+
+  let models = [trackedModel("meta", "llama-6")];
+  const source: ModelTrackerSource = {
+    id: "deleted-channel-source",
+    label: "Deleted",
+    fetchModels: async () => models,
+  };
+  const signal = new AbortController().signal;
+  await new PostgresModelTrackerRepository(pool).setChannel("guild-retry", "channel-deleted");
+
+  // 初回は記録だけ。2回目の新しいモデルは、チャンネルが無いので送れない
+  await scanModelTracker(ctx, signal, [source]);
+  models = [...models, trackedModel("meta", "llama-7")];
+  await scanModelTracker(ctx, signal, [source]);
+
+  // チャンネルが見つかるようになっても、削除されていた間のモデルは送り直さない
+  isDeleted = false;
+  await scanModelTracker(ctx, signal, [source]);
+  assert.equal(sentPayloads.length, 0);
+}
+
 async function run(): Promise<void> {
-  const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "modelTrackerRepository.postgres.spec.ts");
+  const connectionString = getOptionalPostgresTestUrl(
+    "TEST_DATABASE_URL",
+    "modelTrackerRepository.postgres.spec.ts",
+  );
   if (!connectionString) {
     return;
   }
@@ -63,6 +175,8 @@ async function run(): Promise<void> {
     const repo = new PostgresModelTrackerRepository(pool);
     await assertNotificationRules(repo);
     await assertSettings(repo);
+    await assertFailedNotificationIsRetried(pool);
+    await assertDeletedChannelIsNotRetried(pool);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);
     await pool.end();

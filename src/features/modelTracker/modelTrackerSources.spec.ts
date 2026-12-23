@@ -37,7 +37,7 @@ test("unexpected or empty responses are treated as fetch failures", () => {
   assert.throws(() => parseModelsDevModels({ renamedProviders: {} }));
 });
 
-test("models.dev reads only first-party providers and skips models hosted for other vendors", () => {
+test("models.dev reads only first-party providers and skips models hosted for others", () => {
   const models = parseModelsDevModels({
     anthropic: { models: { "claude-opus-5-6": { name: "Claude Opus 5.6" } } },
     moonshotai: { models: { "kimi-k3": { name: "Kimi K3" }, "kimi/kimi-k3": { name: "Kimi K3" } } },
@@ -58,8 +58,13 @@ test("vendor APIs skip fine-tuned models and strip the Gemini resource prefix", 
   );
   assert.deepEqual(openAi.map((model) => model.key), ["openai:gpt-6-4"]);
 
-  const gemini = parseGeminiModels({ models: [{ name: "models/gemini-4-neon", displayName: "Gemini 4 Neon" }] });
-  assert.deepEqual(gemini.map((model) => [model.key, model.name]), [["google:gemini-4-neon", "Gemini 4 Neon"]]);
+  const gemini = parseGeminiModels({
+    models: [{ name: "models/gemini-4-neon", displayName: "Gemini 4 Neon" }],
+  });
+  assert.deepEqual(
+    gemini.map((model) => [model.key, model.name]),
+    [["google:gemini-4-neon", "Gemini 4 Neon"]],
+  );
 });
 
 test("vendor API sources are created only for configured keys", () => {
@@ -87,9 +92,24 @@ test("SDK source reads model IDs from the exported union type only", () => {
   assert.throws(() => extractTypeUnionLiterals(source, "Model"));
 });
 
+test("SDK source ignores quoted words in comments inside the union type", () => {
+  const source = [
+    "export type Model =",
+    "  // Don't use 'legacy' names here",
+    "  | 'claude-opus-5-6'",
+    "  | (string & {});",
+  ].join("\n");
+
+  assert.deepEqual(extractTypeUnionLiterals(source, "Model"), ["claude-opus-5-6"]);
+});
+
 test("Hugging Face skips quantized variants of the same model", () => {
   const entries = parseHuggingFaceRepositories(
-    [{ id: "Qwen/Qwen4-35B-A3B" }, { id: "Qwen/Qwen4-35B-A3B-FP8" }, { id: "zai-org/GLM-5.4-BF16" }],
+    [
+      { id: "Qwen/Qwen4-35B-A3B" },
+      { id: "Qwen/Qwen4-35B-A3B-FP8" },
+      { id: "zai-org/GLM-5.4-BF16" },
+    ],
     "qwen",
   );
   assert.deepEqual(entries.map((entry) => entry.modelId), ["Qwen4-35B-A3B"]);
@@ -102,14 +122,20 @@ test("LiteLLM reads only first-party providers and drops key prefixes", () => {
     "gemini/gemini-4-neon": { litellm_provider: "gemini" },
     "1024-x-1024/gpt-image-2": { litellm_provider: "openai" },
     "ft:gpt-4.1-2025-04-14": { litellm_provider: "openai" },
+    "openai/ft:gpt-4.1-2025-04-14": { litellm_provider: "openai" },
     "bedrock/anthropic.claude-opus-5-6": { litellm_provider: "bedrock" },
   });
-  assert.deepEqual(models.map((model) => model.key), ["google:gemini-4-neon", "openai:gpt-image-2"]);
+  assert.deepEqual(
+    models.map((model) => model.key),
+    ["google:gemini-4-neon", "openai:gpt-image-2"],
+  );
 });
 
 test("the same model gets the same key from OpenRouter and models.dev", () => {
   const [fromOpenRouter] = parseOpenRouterModels({ data: [{ id: "anthropic/claude-opus-5.6" }] });
-  const [fromModelsDev] = parseModelsDevModels({ anthropic: { models: { "claude-opus-5-6": {} } } });
+  const [fromModelsDev] = parseModelsDevModels({
+    anthropic: { models: { "claude-opus-5-6": {} } },
+  });
 
   assert.equal(fromOpenRouter!.key, fromModelsDev!.key);
 });

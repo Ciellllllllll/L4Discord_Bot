@@ -8,17 +8,18 @@ const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 // 公式 SDK の中で、モデル ID を並べた型が書かれているファイル。
 // SDK は新モデルの発表と同時か少し前に更新されることがあり、公式発表より早く気付ける場合がある。
 // raw.githubusercontent.com は無料・キー不要で、GitHub API の回数制限も受けない。
+// repository は "所有者/リポジトリ名"、path は main ブランチ上のファイルの場所。
 const SDK_MODEL_FILES = [
   {
     vendor: "openai",
-    rawUrl: "https://raw.githubusercontent.com/openai/openai-node/main/src/resources/shared.ts",
-    pageUrl: "https://github.com/openai/openai-node/blob/main/src/resources/shared.ts",
+    repository: "openai/openai-node",
+    path: "src/resources/shared.ts",
     typeName: "ChatModel",
   },
   {
     vendor: "anthropic",
-    rawUrl: "https://raw.githubusercontent.com/anthropics/anthropic-sdk-typescript/main/src/resources/messages/messages.ts",
-    pageUrl: "https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/resources/messages/messages.ts",
+    repository: "anthropics/anthropic-sdk-typescript",
+    path: "src/resources/messages/messages.ts",
     typeName: "Model",
   },
 ] as const;
@@ -34,7 +35,8 @@ export function extractTypeUnionLiterals(source: string, typeName: string): stri
   }
   const end = source.indexOf(";", start);
   const declaration = source.slice(start, end < 0 ? undefined : end);
-  return [...declaration.matchAll(/'([^']+)'/g)].map((match) => match[1]!);
+  // "  | 'claude-opus-5-6'" の形の行だけを読む。コメント中の ' を、モデル ID と取り違えないため
+  return [...declaration.matchAll(/^\s*\|\s*'([^']+)'/gm)].map((match) => match[1]!);
 }
 
 export const githubSdkSource: ModelTrackerSource = {
@@ -43,9 +45,12 @@ export const githubSdkSource: ModelTrackerSource = {
   async fetchModels(signal): Promise<TrackedModel[]> {
     const entries: SourceModelEntry[] = [];
     for (const file of SDK_MODEL_FILES) {
-      const source = await fetchSourceText(file.rawUrl, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
+      const rawUrl = `https://raw.githubusercontent.com/${file.repository}/main/${file.path}`;
+      const pageUrl = `https://github.com/${file.repository}/blob/main/${file.path}`;
+      const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+      const source = await fetchSourceText(rawUrl, options, signal);
       for (const modelId of extractTypeUnionLiterals(source, file.typeName)) {
-        entries.push({ vendor: file.vendor, modelId, name: null, url: file.pageUrl });
+        entries.push({ vendor: file.vendor, modelId, name: null, url: pageUrl });
       }
     }
     return toTrackedModels("GitHub SDK", entries);

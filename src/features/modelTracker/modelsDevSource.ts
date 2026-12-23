@@ -42,7 +42,8 @@ export function parseModelsDevModels(body: unknown): TrackedModel[] {
     }
 
     const vendor = findKnownVendorId(providerId) ?? providerId;
-    for (const [modelId, model] of Object.entries(providerModels as Record<string, ModelsDevModel>)) {
+    const modelsById = providerModels as Record<string, ModelsDevModel>;
+    for (const [modelId, model] of Object.entries(modelsById)) {
       // "kimi/kimi-k3" のように "/" を含む ID は、他社のモデルの配信なので除く。
       if (modelId.includes("/")) {
         continue;
@@ -58,7 +59,8 @@ export const modelsDevSource: ModelTrackerSource = {
   id: "models-dev",
   label: "models.dev",
   async fetchModels(signal) {
-    const body = await fetchSourceJson(MODELS_DEV_URL, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+    const body = await fetchSourceJson(MODELS_DEV_URL, options, signal);
     return parseModelsDevModels(body);
   },
 };

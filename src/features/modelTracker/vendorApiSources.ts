@@ -14,7 +14,12 @@ const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/mode
 
 export type VendorApiSourceConfig = Pick<
   AppConfig,
-  "OPENAI_API_KEY" | "OPENAI_API_BASE" | "DEEPSEEK_API_KEY" | "DEEPSEEK_API_BASE" | "ANTHROPIC_API_KEY" | "GEMINI_API_KEY"
+  | "OPENAI_API_KEY"
+  | "OPENAI_API_BASE"
+  | "DEEPSEEK_API_KEY"
+  | "DEEPSEEK_API_BASE"
+  | "ANTHROPIC_API_KEY"
+  | "GEMINI_API_KEY"
 >;
 
 type ListItem = Record<string, unknown>;
@@ -35,7 +40,11 @@ function optionalString(value: unknown): string | null {
  * OpenAI 形式（{ data: [{ id }] }）の一覧を変換する。OpenAI と DeepSeek が同じ形式。
  * "ft:gpt-4o:org::id" のような自分の組織の追加学習モデルは、新モデルではないので除く。
  */
-export function parseOpenAiStyleModels(body: unknown, vendor: string, sourceName: string): TrackedModel[] {
+export function parseOpenAiStyleModels(
+  body: unknown,
+  vendor: string,
+  sourceName: string,
+): TrackedModel[] {
   const entries: SourceModelEntry[] = [];
   for (const item of readList(body, "data", sourceName)) {
     const id = optionalString(item.id);
@@ -55,7 +64,8 @@ export function parseAnthropicModels(body: unknown): TrackedModel[] {
     if (!id) {
       continue;
     }
-    entries.push({ vendor: "anthropic", modelId: id, name: optionalString(item.display_name), url: null });
+    const name = optionalString(item.display_name);
+    entries.push({ vendor: "anthropic", modelId: id, name, url: null });
   }
   return toTrackedModels("Anthropic API", entries);
 }
@@ -78,25 +88,32 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-/** API キーが設定されている会社の情報源だけを作る。キーが無い会社は、毎回の失敗ログを出さないよう一覧に入れない。 */
+/**
+ * API キーが設定されている会社の情報源だけを作る。
+ * キーが無い会社は、毎回の失敗ログを出さないよう一覧に入れない。
+ */
 export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrackerSource[] {
   const sources: ModelTrackerSource[] = [];
 
   if (config.OPENAI_API_KEY) {
     const url = `${trimTrailingSlash(config.OPENAI_API_BASE)}/models`;
     const headers = { authorization: `Bearer ${config.OPENAI_API_KEY}` };
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
     sources.push({
       id: "openai-api",
       label: "OpenAI API",
       async fetchModels(signal) {
-        const body = await fetchSourceJson(url, { maxResponseBytes: MAX_RESPONSE_BYTES, headers }, signal);
+        const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "openai", "OpenAI API");
       },
     });
   }
 
   if (config.ANTHROPIC_API_KEY) {
-    const headers = { "x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": ANTHROPIC_API_VERSION };
+    const headers = {
+      "x-api-key": config.ANTHROPIC_API_KEY,
+      "anthropic-version": ANTHROPIC_API_VERSION,
+    };
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
     sources.push({
       id: "anthropic-api",
@@ -109,7 +126,8 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
   }
 
   if (config.GEMINI_API_KEY) {
-    const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers: { "x-goog-api-key": config.GEMINI_API_KEY } };
+    const headers = { "x-goog-api-key": config.GEMINI_API_KEY };
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
     sources.push({
       id: "gemini-api",
       label: "Gemini API",
@@ -121,13 +139,15 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
   }
 
   if (config.DEEPSEEK_API_KEY) {
-    const url = `${trimTrailingSlash(config.DEEPSEEK_API_BASE ?? DEFAULT_DEEPSEEK_API_BASE)}/models`;
+    const apiBase = config.DEEPSEEK_API_BASE ?? DEFAULT_DEEPSEEK_API_BASE;
+    const url = `${trimTrailingSlash(apiBase)}/models`;
     const headers = { authorization: `Bearer ${config.DEEPSEEK_API_KEY}` };
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
     sources.push({
       id: "deepseek-api",
       label: "DeepSeek API",
       async fetchModels(signal) {
-        const body = await fetchSourceJson(url, { maxResponseBytes: MAX_RESPONSE_BYTES, headers }, signal);
+        const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "deepseek", "DeepSeek API");
       },
     });

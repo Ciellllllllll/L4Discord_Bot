@@ -35,17 +35,18 @@ export function parseLiteLlmModels(body: unknown): TrackedModel[] {
   }
 
   const entries: SourceModelEntry[] = [];
-  for (const [key, value] of Object.entries(body as Record<string, { litellm_provider?: unknown }>)) {
+  const priceList = body as Record<string, { litellm_provider?: unknown }>;
+  for (const [key, value] of Object.entries(priceList)) {
     const provider = value?.litellm_provider;
     const vendor = typeof provider === "string" ? FIRST_PARTY_PROVIDERS[provider] : undefined;
     if (!vendor) {
       continue;
     }
-    // "ft:gpt-4.1-2025-04-14" は追加学習の料金で、新モデルではない。
-    if (key.startsWith("ft:")) {
+    // "ft:gpt-4.1-2025-04-14" は追加学習の料金で、新モデルではない（"openai/ft:..." の形もある）。
+    const modelId = key.slice(key.lastIndexOf("/") + 1);
+    if (modelId.startsWith("ft:")) {
       continue;
     }
-    const modelId = key.slice(key.lastIndexOf("/") + 1);
     entries.push({ vendor, modelId, name: null, url: null });
   }
   return toTrackedModels("LiteLLM", entries);
@@ -55,7 +56,8 @@ export const liteLlmSource: ModelTrackerSource = {
   id: "litellm",
   label: "LiteLLM 価格表",
   async fetchModels(signal) {
-    const body = await fetchSourceJson(LITELLM_PRICES_URL, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
+    const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+    const body = await fetchSourceJson(LITELLM_PRICES_URL, options, signal);
     return parseLiteLlmModels(body);
   },
 };

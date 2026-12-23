@@ -50,25 +50,33 @@ export class PostgresModelTrackerRepository {
   async setChannel(guildId: string, channelId: string): Promise<void> {
     await this.pool.query(`
       INSERT INTO model_tracker_settings (guild_id, channel_id) VALUES ($1, $2)
-      ON CONFLICT (guild_id) DO UPDATE SET channel_id = EXCLUDED.channel_id, updated_at = CURRENT_TIMESTAMP
+      ON CONFLICT (guild_id) DO UPDATE
+      SET channel_id = EXCLUDED.channel_id, updated_at = CURRENT_TIMESTAMP
     `, [guildId, channelId]);
   }
 
   /** 通知を止める。ロールの設定は、再開したときのために残す。 */
   async disable(guildId: string): Promise<boolean> {
-    const result = await this.pool.query("DELETE FROM model_tracker_settings WHERE guild_id = $1", [guildId]);
+    const result = await this.pool.query(
+      "DELETE FROM model_tracker_settings WHERE guild_id = $1",
+      [guildId],
+    );
     return (result.rowCount ?? 0) > 0;
   }
 
   /** 会社ごとのロールを設定する。roleId が null なら解除する。 */
   async setVendorRole(guildId: string, vendor: string, roleId: string | null): Promise<void> {
     if (roleId === null) {
-      await this.pool.query("DELETE FROM model_tracker_vendor_roles WHERE guild_id = $1 AND vendor = $2", [guildId, vendor]);
+      await this.pool.query(
+        "DELETE FROM model_tracker_vendor_roles WHERE guild_id = $1 AND vendor = $2",
+        [guildId, vendor],
+      );
       return;
     }
     await this.pool.query(`
       INSERT INTO model_tracker_vendor_roles (guild_id, vendor, role_id) VALUES ($1, $2, $3)
-      ON CONFLICT (guild_id, vendor) DO UPDATE SET role_id = EXCLUDED.role_id, updated_at = CURRENT_TIMESTAMP
+      ON CONFLICT (guild_id, vendor) DO UPDATE
+      SET role_id = EXCLUDED.role_id, updated_at = CURRENT_TIMESTAMP
     `, [guildId, vendor, roleId]);
   }
 
@@ -109,9 +117,15 @@ export class PostgresModelTrackerRepository {
    * 情報源から見えたモデルを記録し、どの情報源でもまだ見ていなかったモデルだけを返す。
    * その情報源の初回の取得では、既存のモデルがすべて新着扱いにならないよう、記録だけして空を返す。
    */
-  async recordSourceModels(sourceId: string, models: readonly TrackedModel[]): Promise<TrackedModel[]> {
+  async recordSourceModels(
+    sourceId: string,
+    models: readonly TrackedModel[],
+  ): Promise<TrackedModel[]> {
     // 初回かどうかを確かめる
-    const baseline = await this.pool.query("SELECT 1 FROM model_tracker_sources WHERE source_id = $1", [sourceId]);
+    const baseline = await this.pool.query(
+      "SELECT 1 FROM model_tracker_sources WHERE source_id = $1",
+      [sourceId],
+    );
     const isFirstFetch = (baseline.rowCount ?? 0) === 0;
 
     // まだ記録の無いモデルだけが挿入され、RETURNING で返る（ON CONFLICT DO NOTHING）
@@ -121,12 +135,18 @@ export class PostgresModelTrackerRepository {
       FROM unnest($1::text[], $2::text[], $3::text[]) AS model(key, vendor, model_id)
       ON CONFLICT (model_key) DO NOTHING
       RETURNING model_key
-    `, [models.map((model) => model.key), models.map((model) => model.vendor), models.map((model) => model.modelId), sourceId]);
+    `, [
+      models.map((model) => model.key),
+      models.map((model) => model.vendor),
+      models.map((model) => model.modelId),
+      sourceId,
+    ]);
 
     // 初回はモデルを記録し終えてから印を付ける（途中で失敗しても、次回もう一度初回として扱う）
     if (isFirstFetch) {
       await this.pool.query(
-        "INSERT INTO model_tracker_sources (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING",
+        `INSERT INTO model_tracker_sources (source_id) VALUES ($1)
+         ON CONFLICT (source_id) DO NOTHING`,
         [sourceId],
       );
       return [];
@@ -134,5 +154,13 @@ export class PostgresModelTrackerRepository {
 
     const insertedKeys = new Set(inserted.rows.map((row) => row.model_key));
     return models.filter((model) => insertedKeys.has(model.key));
+  }
+
+  /** 通知を送れなかったモデルの記録を消す。次の確認で、もう一度新着として扱われる。 */
+  async forgetModels(modelKeys: readonly string[]): Promise<void> {
+    await this.pool.query(
+      "DELETE FROM model_tracker_models WHERE model_key = ANY($1::text[])",
+      [modelKeys],
+    );
   }
 }
