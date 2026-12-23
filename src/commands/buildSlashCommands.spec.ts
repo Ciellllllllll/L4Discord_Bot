@@ -43,6 +43,17 @@ async function run(): Promise<void> {
   assert.equal(adhd.default_member_permissions, PermissionFlagsBits.Administrator.toString());
   assert.deepEqual(adhd.options?.map((option) => option.name), ["add", "remove", "list", "scan_now"]);
 
+  const modelTracker = chatInputCommand("model_tracker");
+  assert.ok(modelTracker);
+  assert.equal(modelTracker.default_member_permissions, PermissionFlagsBits.Administrator.toString());
+  assert.deepEqual(modelTracker.options?.map((option) => option.name), ["on", "off", "role", "status"]);
+  const roleSubcommand = modelTracker.options?.find((option) => option.name === "role");
+  const roleOptions = roleSubcommand && "options" in roleSubcommand ? roleSubcommand.options ?? [] : [];
+  const vendorOption = roleOptions.find((option) => option.name === "vendor");
+  // Discord の選択肢は25個まで。超えるとコマンドの登録自体が失敗する
+  const vendorChoices = vendorOption && "choices" in vendorOption ? vendorOption.choices ?? [] : [];
+  assert.ok(vendorChoices.length > 0 && vendorChoices.length <= 25);
+
   const bokete = chatInputCommand("bokete");
   assert.ok(bokete);
   assert.equal("description" in bokete ? bokete.description : undefined, "Boketeを1件表示します");

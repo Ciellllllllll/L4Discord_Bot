@@ -1,0 +1,17 @@
+// AI モデル追跡の、情報源と見つかったモデルの型。
+
+// 情報源から見えたモデル1件。key は、情報源をまたいで同じモデルを見分けるための値。
+export type TrackedModel = {
+  key: string;
+  vendor: string;
+  modelId: string;
+  name: string | null;
+  url: string | null;
+};
+
+// モデル一覧を取得できる情報源。新しい情報源は、この形のオブジェクトを1つ作って一覧に足す。
+export type ModelTrackerSource = {
+  id: string;
+  label: string;
+  fetchModels(signal: AbortSignal): Promise<TrackedModel[]>;
+};

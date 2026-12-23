@@ -1,6 +1,7 @@
 import type { BotContext } from "./context.js";
 import type { GameDealWatcherController } from "../features/gameDeals/gameDealWatcher.js";
 import type { JapaneseWorkerController } from "../features/japaneseAnalysis/japaneseWorkerProcess.js";
+import type { ModelTrackerWatcherController } from "../features/modelTracker/modelTrackerWatcher.js";
 import type { YouTubeVideoCacheMaintenanceController } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import { type RuntimeUptimeController } from "./runtimeUptime.js";
 import type { SteamExchangeRateUpdaterController } from "../features/steam/steamExchangeRateUpdater.js";
@@ -41,6 +42,7 @@ export async function startClientReadyBackgroundServices(options: {
   startYouTubeVideoCacheMaintenance?(): Promise<YouTubeVideoCacheMaintenanceController>;
   startLolWatcher(): Promise<{ stop(): void | Promise<void> } | null>;
   startYouTubeWatcher(): { stop(): void | Promise<void> } | null;
+  startModelTracker?(): ModelTrackerWatcherController;
   logError(error: unknown, message: string): void;
 }): Promise<boolean> {
   if (options.lifecycle.isClosed()) return false;
@@ -76,6 +78,9 @@ export async function startClientReadyBackgroundServices(options: {
     if (options.lifecycle.isClosed()) return false;
     const youtubeWatcher = options.startYouTubeWatcher();
     await options.lifecycle.setClientReadyResources({ youtubeWatcher });
+    if (options.lifecycle.isClosed()) return false;
+    const modelTrackerWatcher = options.startModelTracker?.() ?? null;
+    await options.lifecycle.setClientReadyResources({ modelTrackerWatcher });
     if (options.lifecycle.isClosed()) return false;
     return true;
   } catch (error) {

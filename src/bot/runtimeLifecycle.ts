@@ -10,6 +10,7 @@ import {
 } from "../features/modmail/modmailSessions.js";
 import { stopWerewolfTimers } from "../features/werewolf/werewolfProgression.js";
 import type { GameDealWatcherController } from "../features/gameDeals/gameDealWatcher.js";
+import type { ModelTrackerWatcherController } from "../features/modelTracker/modelTrackerWatcher.js";
 import type { YouTubeVideoCacheMaintenanceController } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import type { RuntimeUptimeController } from "./runtimeUptime.js";
 import type { SteamExchangeRateUpdaterController } from "../features/steam/steamExchangeRateUpdater.js";
@@ -33,6 +34,7 @@ type RuntimeResources = {
   lolWatcher?: { stop(): void | Promise<void> } | null;
   youtubeVideoCacheMaintenance?: YouTubeVideoCacheMaintenanceController | null;
   youtubeWatcher?: { stop(): void | Promise<void> } | null;
+  modelTrackerWatcher?: ModelTrackerWatcherController | null;
   japaneseWorker?: { stop(): Promise<void> } | null;
   shutdownModerationFlows?: () => void | Promise<void>;
 };
@@ -64,6 +66,7 @@ async function stopRuntimeResources(
   if (options.youtubeVideoCacheMaintenance) await stop(() => options.youtubeVideoCacheMaintenance!.stop());
   if (options.lolWatcher) await stop(() => options.lolWatcher!.stop());
   if (options.youtubeWatcher) await stop(() => options.youtubeWatcher!.stop());
+  if (options.modelTrackerWatcher) await stop(() => options.modelTrackerWatcher!.stop());
   if (options.japaneseWorker) await stop(() => options.japaneseWorker!.stop());
   if (options.shutdownModerationFlows) await stop(() => options.shutdownModerationFlows!());
   if (options.vcTemp) await stop(() => options.vcTemp!.stopSweep());
@@ -116,6 +119,7 @@ export function createRuntimeResourceLifecycle(options: {
     lolWatcher?: { stop(): void | Promise<void> } | null;
     youtubeVideoCacheMaintenance?: YouTubeVideoCacheMaintenanceController | null;
     youtubeWatcher?: { stop(): void | Promise<void> } | null;
+    modelTrackerWatcher?: ModelTrackerWatcherController | null;
   }): Promise<void>;
   setJapaneseWorker(worker: { stop(): Promise<void> } | null): Promise<void>;
   stopClientReadyResources(): Promise<void>;
@@ -131,6 +135,7 @@ export function createRuntimeResourceLifecycle(options: {
   let lolWatcher: { stop(): void | Promise<void> } | null = null;
   let youtubeVideoCacheMaintenance: YouTubeVideoCacheMaintenanceController | null = null;
   let youtubeWatcher: { stop(): void | Promise<void> } | null = null;
+  let modelTrackerWatcher: ModelTrackerWatcherController | null = null;
   let japaneseWorker: { stop(): Promise<void> } | null = null;
   let closed = false;
   let shutdownPromise: Promise<void> | undefined;
@@ -150,6 +155,9 @@ export function createRuntimeResourceLifecycle(options: {
       if ("lolWatcher" in resources) lolWatcher = resources.lolWatcher ?? null;
       if ("youtubeVideoCacheMaintenance" in resources) youtubeVideoCacheMaintenance = resources.youtubeVideoCacheMaintenance ?? null;
       if ("youtubeWatcher" in resources) youtubeWatcher = resources.youtubeWatcher ?? null;
+      if ("modelTrackerWatcher" in resources) {
+        modelTrackerWatcher = resources.modelTrackerWatcher ?? null;
+      }
     },
     async setJapaneseWorker(worker) {
       if (closed) {
@@ -159,7 +167,7 @@ export function createRuntimeResourceLifecycle(options: {
       japaneseWorker = worker;
     },
     async stopClientReadyResources() {
-      const resources = { uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, clearInterval: options.clearInterval };
+      const resources = { uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, modelTrackerWatcher, clearInterval: options.clearInterval };
       uptimeController = undefined;
       presenceTimer = undefined;
       reminderTimer = undefined;
@@ -169,6 +177,7 @@ export function createRuntimeResourceLifecycle(options: {
       lolWatcher = null;
       youtubeVideoCacheMaintenance = null;
       youtubeWatcher = null;
+      modelTrackerWatcher = null;
       await stopRuntimeResources(resources);
     },
     isClosed: () => closed,
@@ -185,7 +194,7 @@ export function createRuntimeResourceLifecycle(options: {
       closed = true;
       try {
         await createRuntimeShutdown({
-          uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, japaneseWorker,
+          uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, modelTrackerWatcher, japaneseWorker,
           vcTemp: options.vcTemp, client: options.client, clearInterval: options.clearInterval,
           clearTimeout: options.clearTimeout, deferredTimers, shutdownModerationFlows: options.shutdownModerationFlows,
         })();

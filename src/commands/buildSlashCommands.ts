@@ -4,6 +4,7 @@ import {
   type RESTPostAPIApplicationCommandsJSONBody,
 } from "discord.js";
 import type { AppConfig } from "../core/config.js";
+import { modelTrackerVendorChoices } from "../features/modelTracker/modelTrackerVendors.js";
 import { GIF_AUTO_REPLY_URL_MAX_LENGTH } from "../features/utilities/gifAutoReply.js";
 
 type BotProfile = AppConfig["BOT_PROFILE"];
@@ -264,6 +265,23 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
         .addStringOption((o) => o.setName("url").setDescription("登録したYouTubeチャンネルURL").setRequired(true).setMaxLength(300)))
       .addSubcommand((sub) => sub.setName("list").setDescription("YouTube監視の一覧を表示します"))
       .addSubcommand((sub) => sub.setName("scan_now").setDescription("YouTube監視を今すぐ実行します"))
+      .toJSON(),
+    new SlashCommandBuilder()
+      .setName("model_tracker")
+      .setDescription("AIの新しいモデルの通知を管理します")
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+      .addSubcommand((sub) => sub.setName("on").setDescription("このチャンネルにAIの新しいモデルを通知します"))
+      .addSubcommand((sub) => sub.setName("off").setDescription("AIの新しいモデルの通知を停止します"))
+      .addSubcommand((sub) => sub
+        .setName("role")
+        .setDescription("会社ごとに、通知でメンションするロールを設定します")
+        .addStringOption((o) => o
+          .setName("vendor")
+          .setDescription("会社")
+          .setRequired(true)
+          .addChoices(...modelTrackerVendorChoices()))
+        .addRoleOption((o) => o.setName("role").setDescription("メンションするロール（省略すると解除）")))
+      .addSubcommand((sub) => sub.setName("status").setDescription("通知先とロールの設定を表示します"))
       .toJSON(),
     new SlashCommandBuilder()
       .setName("show")
