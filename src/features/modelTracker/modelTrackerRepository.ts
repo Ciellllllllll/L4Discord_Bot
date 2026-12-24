@@ -116,33 +116,26 @@ export class PostgresModelTrackerRepository {
     return result.rows[0]?.channel_id ?? null;
   }
 
-  /** 通知先を設定しているすべてのサーバーの設定。 */
-  async listSettings(): Promise<ModelTrackerSetting[]> {
-    const result = await this.pool.query<{ guild_id: string; channel_id: string }>(
-      "SELECT guild_id, channel_id FROM model_tracker_settings ORDER BY guild_id",
-    );
-    const settings: ModelTrackerSetting[] = [];
-    for (const row of result.rows) {
-      settings.push({
-        guildId: row.guild_id,
-        channelId: row.channel_id,
-        vendorRoles: await this.getVendorRoles(row.guild_id),
-      });
+  /** サーバーの通知設定（通知先とロール）。通知先が未設定なら null。 */
+  async getSetting(guildId: string): Promise<ModelTrackerSetting | null> {
+    const channelId = await this.getChannelId(guildId);
+    if (channelId === null) {
+      return null;
     }
-    return settings;
+    return { guildId, channelId, vendorRoles: await this.getVendorRoles(guildId) };
   }
 
   /**
    * 情報源から見えたモデルを記録し、どの情報源でもまだ見ていなかったモデルだけを返す。
    * その情報源の初回の取得では、既存のモデルがすべて新着扱いにならないよう、記録だけして空を返す。
+   * isBaselineDone には、呼び出し側が先に調べた hasBaseline の結果を渡す（初回なら false）。
    */
   async recordSourceModels(
     sourceId: string,
     models: readonly TrackedModel[],
+    isBaselineDone: boolean,
+    releasedKeysOnBaseline: readonly string[] = [],
   ): Promise<TrackedModel[]> {
-    // 初回かどうかを確かめる
-    const isFirstFetch = !(await this.hasBaseline(sourceId));
-
     // まだ記録の無いモデルだけが挿入され、RETURNING で返る（ON CONFLICT DO NOTHING）
     const inserted = await this.pool.query<{ model_key: string }>(`
       INSERT INTO model_tracker_models (model_key, vendor, model_id, source_id)
@@ -157,8 +150,12 @@ export class PostgresModelTrackerRepository {
       sourceId,
     ]);
 
-    // 初回はモデルを記録し終えてから印を付ける（途中で失敗しても、次回もう一度初回として扱う）
-    if (isFirstFetch) {
+    // 初回はモデルの記録と公開済みの印付けが両方済んでから初回完了を保存する
+    // （途中で失敗しても、次回もう一度初回としてやり直せるように）
+    if (!isBaselineDone) {
+      if (releasedKeysOnBaseline.length > 0) {
+        await this.markReleased(releasedKeysOnBaseline);
+      }
       await this.pool.query(
         `INSERT INTO model_tracker_sources (source_id) VALUES ($1)
          ON CONFLICT (source_id) DO NOTHING`,
@@ -178,6 +175,45 @@ export class PostgresModelTrackerRepository {
       [sourceId],
     );
     return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
+   * 会社不明（other）のモデルのうち、同じ ID が別会社として既に記録されているもののキーを返す。
+   * OpenCode Zen のように会社名が付かない情報源での二重通知を防ぐために使う。
+   */
+  async findOtherKeysKnownByVendor(otherKeys: readonly string[]): Promise<Set<string>> {
+    if (otherKeys.length === 0) {
+      return new Set();
+    }
+    const suffixes = otherKeys.map((key) => key.slice(key.indexOf(":") + 1));
+    const result = await this.pool.query<{ suffix: string }>(`
+      SELECT DISTINCT substring(model_key FROM position(':' IN model_key) + 1) AS suffix
+      FROM model_tracker_models
+      WHERE vendor <> 'other'
+        AND substring(model_key FROM position(':' IN model_key) + 1) = ANY($1::text[])
+    `, [suffixes]);
+    const knownSuffixes = new Set(result.rows.map((row) => row.suffix));
+    return new Set(otherKeys.filter((key) => knownSuffixes.has(key.slice(key.indexOf(":") + 1))));
+  }
+
+  /** 指定した会社で既に記録されているモデルのキーと ID を返す（PR 候補の重複通知防止に使う）。 */
+  async listRecordedModelsByVendors(
+    vendors: readonly string[],
+  ): Promise<{ key: string; vendor: string; modelId: string }[]> {
+    if (vendors.length === 0) {
+      return [];
+    }
+    const result = await this.pool.query<{ model_key: string; vendor: string; model_id: string }>(
+      `SELECT model_key, vendor, model_id
+       FROM model_tracker_models
+       WHERE vendor = ANY($1::text[])`,
+      [vendors],
+    );
+    return result.rows.map((row) => ({
+      key: row.model_key,
+      vendor: row.vendor,
+      modelId: row.model_id,
+    }));
   }
 
   /** LEAK の情報源で最初に見つけ、まだ正式公開を知らせていないモデル。 */
@@ -204,7 +240,7 @@ export class PostgresModelTrackerRepository {
   async markReleased(modelKeys: readonly string[]): Promise<void> {
     await this.pool.query(
       `UPDATE model_tracker_models SET released_at = CURRENT_TIMESTAMP
-       WHERE model_key = ANY($1::text[])`,
+       WHERE model_key = ANY($1::text[]) AND released_at IS NULL`,
       [modelKeys],
     );
   }

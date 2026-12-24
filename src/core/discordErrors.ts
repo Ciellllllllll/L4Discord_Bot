@@ -5,6 +5,7 @@ export const DISCORD_API_UNKNOWN_USER = 10_013;
 export const DISCORD_API_MISSING_ACCESS = 50_001;
 export const DISCORD_API_CANNOT_SEND_TO_USER = 50_007;
 export const DISCORD_API_MISSING_PERMISSIONS = 50_013;
+export const DISCORD_API_CANNOT_REPLY_WITHOUT_HISTORY = 160_002;
 
 export function getDiscordErrorCode(error: unknown): number | null {
   if (!error || typeof error !== "object" || !("code" in error)) return null;
@@ -29,6 +30,11 @@ export function isDiscordMissingResourceError(error: unknown): boolean {
 
 export function isDiscordUnknownChannelOrNotFound(error: unknown): boolean {
   return isDiscordUnknownChannel(error) || getHttpStatus(error) === 404;
+}
+
+/** 「メッセージ履歴を読む」権限が無いために、返信での送信だけが拒否されたか。 */
+export function isDiscordReplyWithoutHistoryError(error: unknown): boolean {
+  return getDiscordErrorCode(error) === DISCORD_API_CANNOT_REPLY_WITHOUT_HISTORY;
 }
 
 export function isStructuralReminderDeliveryError(error: unknown): boolean {

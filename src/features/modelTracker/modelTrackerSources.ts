@@ -1,16 +1,29 @@
+import { arxivSource } from "./arxivSource.js";
+import { azurePriceSource } from "./azurePriceSource.js";
+import { createBedrockPriceSource } from "./bedrockPriceSource.js";
+import { benchmarkSources } from "./benchmarkSources.js";
+import { createChatGptWebSource } from "./chatGptWebSource.js";
+import { falSource } from "./falSource.js";
 import { githubSdkSource } from "./githubSdkSource.js";
 import { createGoogleQuotaSources, type GoogleQuotaSourceConfig } from "./googleQuotaSources.js";
-import { huggingFaceSource } from "./huggingFaceSource.js";
+import { createHuggingFaceSources } from "./huggingFaceSource.js";
 import {
   createInferenceCodeSource,
   type InferenceCodeSourceConfig,
 } from "./inferenceCodeSource.js";
+import { createInferenceRepositorySource } from "./inferenceRepositorySource.js";
 import { liteLlmSource } from "./liteLlmSource.js";
 import { liveBenchSource } from "./liveBenchSource.js";
+import { modelDefinitionSources } from "./modelDefinitionSources.js";
+import { modelGatewaySources } from "./modelGatewaySources.js";
+import { createModelProbeSources } from "./modelProbeSources.js";
 import { modelsDevSource } from "./modelsDevSource.js";
 import type { ModelTrackerSource } from "./modelTrackerTypes.js";
 import { officialDocsSources } from "./officialDocsSources.js";
 import { openRouterSource } from "./openRouterSource.js";
+import { createPackageSources } from "./packageSources.js";
+import { sitemapSources } from "./sitemapSources.js";
+import { statusPageSources } from "./statusPageSources.js";
 import { createVendorApiSources, type VendorApiSourceConfig } from "./vendorApiSources.js";
 
 /**
@@ -26,12 +39,25 @@ export function createModelTrackerSources(
     ...createVendorApiSources(config),
     githubSdkSource,
     ...officialDocsSources,
-    huggingFaceSource,
+    ...sitemapSources,
+    ...statusPageSources,
+    ...createHuggingFaceSources(),
     openRouterSource,
     liteLlmSource,
     modelsDevSource,
+    ...modelGatewaySources,
+    falSource,
+    ...modelDefinitionSources,
     liveBenchSource,
+    ...benchmarkSources,
+    arxivSource,
+    ...createModelProbeSources(config),
+    ...createPackageSources(),
+    createChatGptWebSource(),
+    azurePriceSource,
+    createBedrockPriceSource(),
     ...createGoogleQuotaSources(config),
     createInferenceCodeSource(config),
+    createInferenceRepositorySource(config),
   ];
 }

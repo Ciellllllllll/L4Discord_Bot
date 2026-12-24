@@ -1,5 +1,5 @@
 import { fetchSourceJson } from "./fetchSourceJson.js";
-import { findKnownVendorId } from "./modelTrackerVendors.js";
+import { findKnownVendorId, isOtherVendorModel } from "./modelTrackerVendors.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
@@ -45,7 +45,8 @@ export function parseModelsDevModels(body: unknown): TrackedModel[] {
     const modelsById = providerModels as Record<string, ModelsDevModel>;
     for (const [modelId, model] of Object.entries(modelsById)) {
       // "kimi/kimi-k3" のように "/" を含む ID は、他社のモデルの配信なので除く。
-      if (modelId.includes("/")) {
+      // "/" が無くても、openai の "qwen3-asr-1-7b" のように、名前から他社のものと分かれば除く。
+      if (modelId.includes("/") || isOtherVendorModel(vendor, modelId)) {
         continue;
       }
       const name = typeof model?.name === "string" ? model.name : null;

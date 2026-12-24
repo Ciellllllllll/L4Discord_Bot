@@ -19,25 +19,28 @@ function trackedModel(vendor: string, modelId: string): TrackedModel {
 async function assertNotificationRules(repo: PostgresModelTrackerRepository): Promise<void> {
   const existing = trackedModel("google", "gemini-4-neon");
   const leaked = trackedModel("google", "gemini-4-titanium");
+  const record = async (sourceId: string, models: readonly TrackedModel[]) => (
+    repo.recordSourceModels(sourceId, models, await repo.hasBaseline(sourceId))
+  );
 
   // 初回の取得は、既存のモデルを記録するだけで通知しない
-  assert.deepEqual(await repo.recordSourceModels("openrouter", [existing]), []);
+  assert.deepEqual(await record("openrouter", [existing]), []);
 
   // 2回目以降は、まだ見ていないモデルだけを返す
-  assert.deepEqual(await repo.recordSourceModels("openrouter", [existing, leaked]), [leaked]);
-  assert.deepEqual(await repo.recordSourceModels("openrouter", [existing, leaked]), []);
+  assert.deepEqual(await record("openrouter", [existing, leaked]), [leaked]);
+  assert.deepEqual(await record("openrouter", [existing, leaked]), []);
 
   // 別の情報源の初回は、その情報源だけのモデルがあっても通知しない
   const onlyInModelsDev = trackedModel("anthropic", "claude-opus-5-6");
-  assert.deepEqual(await repo.recordSourceModels("models-dev", [onlyInModelsDev]), []);
+  assert.deepEqual(await record("models-dev", [onlyInModelsDev]), []);
 
   // 別の情報源で先に見つかったモデルは、後から出ても通知しない
   const newModel = trackedModel("openai", "gpt-6-4");
-  assert.deepEqual(await repo.recordSourceModels("models-dev", [leaked, newModel]), [newModel]);
+  assert.deepEqual(await record("models-dev", [leaked, newModel]), [newModel]);
 
   // 一覧から一度消えて再び出たモデルも、通知しない
-  assert.deepEqual(await repo.recordSourceModels("openrouter", []), []);
-  assert.deepEqual(await repo.recordSourceModels("openrouter", [existing]), []);
+  assert.deepEqual(await record("openrouter", []), []);
+  assert.deepEqual(await record("openrouter", [existing]), []);
 }
 
 async function assertSettings(repo: PostgresModelTrackerRepository): Promise<void> {
@@ -47,14 +50,17 @@ async function assertSettings(repo: PostgresModelTrackerRepository): Promise<voi
   await repo.setVendorRole("guild-1", "other", "role-other");
   await repo.setVendorRole("guild-1", "other", null);
 
-  const settings = await repo.listSettings();
-  assert.equal(settings.length, 1);
-  assert.equal(settings[0]!.channelId, "channel-2");
-  assert.deepEqual([...settings[0]!.vendorRoles], [["google", "role-google"]]);
+  // ほかのサーバーの設定は返さない
+  await repo.setChannel("guild-2", "channel-3");
+  assert.deepEqual(await repo.getSetting("guild-1"), {
+    guildId: "guild-1",
+    channelId: "channel-2",
+    vendorRoles: new Map([["google", "role-google"]]),
+  });
 
   // 通知を止めても、ロールの設定は残る
   assert.equal(await repo.disable("guild-1"), true);
-  assert.deepEqual(await repo.listSettings(), []);
+  assert.equal(await repo.getSetting("guild-1"), null);
   assert.deepEqual([...await repo.getVendorRoles("guild-1")], [["google", "role-google"]]);
 }
 
@@ -83,6 +89,7 @@ async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
     },
   };
   const ctx = {
+    config: { GUILD_ID: "guild-retry" },
     mainPgPool: pool,
     client: { channels: { fetch: async () => channel } },
     log: { info() {}, warn() {} },
@@ -101,18 +108,18 @@ async function assertFailedNotificationIsRetried(pool: Pool): Promise<void> {
   await repo.setVendorRole("guild-retry", "xai", "role-xai");
 
   // 初回は記録だけ。2回目で新しいモデルを見つけるが、カードの送信に失敗する
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   models = [...models, trackedModel("xai", "grok-6")];
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   assert.equal(sendCount, 1);
   assert.equal(sentCards.length, 0);
   assert.equal(sentMentions.length, 0);
 
   // 次の確認で、カードとメンションが1回ずつ送られ、その後はもう送らない
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   assert.equal(sentCards.length, 1);
   assert.equal(sentMentions.length, 1);
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   assert.equal(sentCards.length, 1);
   assert.equal(sentMentions.length, 1);
 }
@@ -131,6 +138,7 @@ async function assertDeletedChannelIsNotRetried(pool: Pool): Promise<void> {
     },
   };
   const ctx = {
+    config: { GUILD_ID: "guild-retry" },
     mainPgPool: pool,
     client: {
       channels: {
@@ -156,13 +164,13 @@ async function assertDeletedChannelIsNotRetried(pool: Pool): Promise<void> {
   await new PostgresModelTrackerRepository(pool).setChannel("guild-retry", "channel-deleted");
 
   // 初回は記録だけ。2回目の新しいモデルは、チャンネルが無いので送れない
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   models = [...models, trackedModel("meta", "llama-7")];
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
 
   // チャンネルが見つかるようになっても、削除されていた間のモデルは送り直さない
   isDeleted = false;
-  await scanModelTracker(ctx, signal, [source]);
+  await scanModelTracker(ctx, signal, [source], [source]);
   assert.equal(sentPayloads.length, 0);
 }
 
@@ -185,6 +193,7 @@ async function assertReleaseRepliesToLeak(pool: Pool): Promise<void> {
     },
   };
   const ctx = {
+    config: { GUILD_ID: "guild-retry" },
     mainPgPool: pool,
     client: { channels: { fetch: async () => channel } },
     log: { info() {}, warn() {} },
@@ -212,7 +221,9 @@ async function assertReleaseRepliesToLeak(pool: Pool): Promise<void> {
     fakeSource("leak-source", "leak", () => leaked),
     fakeSource(INFERENCE_CODE_SOURCE_ID, "leak", () => candidates),
   ];
-  const scan = () => scanModelTracker(ctx, new AbortController().signal, sources);
+  const scan = (scanSources = sources) => (
+    scanModelTracker(ctx, new AbortController().signal, scanSources, sources)
+  );
   await scan();
   assert.equal(sent.length, 0);
 
@@ -245,6 +256,27 @@ async function assertReleaseRepliesToLeak(pool: Pool): Promise<void> {
   assert.equal(sent.length, 6);
   assert.equal(sent[5]!.replyTo, null);
   assert.ok(sent[5]!.text.includes("正式公開"));
+
+  // LEAK と公開済みの一覧を別々の回に確認しても、正式公開を LEAK への返信で知らせる
+  const splitLeak = trackedModel("google", "gemini-9-xenon");
+  leaked = [...leaked, splitLeak];
+  await scan(sources.filter(({ stage }) => stage === "leak"));
+  assert.equal(sent.length, 7);
+  released = [...released, splitLeak];
+  await scan(sources.filter(({ stage }) => stage === "release"));
+  assert.equal(sent.length, 8);
+  assert.equal(sent[7]!.replyTo, "message-7");
+
+  // 会社不明（other）のモデルは、別会社で同じ ID が既にあると通知せず記録だけ残す
+  const knownByVendor = await new PostgresModelTrackerRepository(pool).findOtherKeysKnownByVendor([
+    "other:gemini-9-xenon",
+    "other:big-pickle",
+  ]);
+  assert.deepEqual([...knownByVendor], ["other:gemini-9-xenon"]);
+
+  const recordedGoogle = await new PostgresModelTrackerRepository(pool)
+    .listRecordedModelsByVendors(["google"]);
+  assert.ok(recordedGoogle.some((model) => model.key === "google:gemini-9-xenon"));
 }
 
 async function run(): Promise<void> {

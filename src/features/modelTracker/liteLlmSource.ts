@@ -1,5 +1,6 @@
 import { fetchSourceJson } from "./fetchSourceJson.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import { isOtherVendorModel, modelKey } from "./modelTrackerVendors.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
 // LiteLLM（多数の AI API をまとめる OSS）が GitHub で公開している、モデルの価格表。
@@ -47,9 +48,20 @@ export function parseLiteLlmModels(body: unknown): TrackedModel[] {
     if (modelId.startsWith("ft:")) {
       continue;
     }
+    // 公式 API が他社のモデルも配信していることがあり、配信元の会社の新着として通知しないために除く。
+    if (isOtherVendorModel(vendor, modelId)) {
+      continue;
+    }
     entries.push({ vendor, modelId, name: null, url: null });
   }
-  return toTrackedModels("LiteLLM", entries);
+
+  // "grok-4-7-latest" は最新版を指す別名なので、本体（"grok-4-7"）も載っていれば除く
+  const keys = new Set(entries.map(({ vendor, modelId }) => modelKey(vendor, modelId)));
+  const uniqueEntries = entries.filter(({ vendor, modelId }) => (
+    !modelId.endsWith("-latest")
+    || !keys.has(modelKey(vendor, modelId.replace(/-latest$/, "")))
+  ));
+  return toTrackedModels("LiteLLM", uniqueEntries);
 }
 
 export const liteLlmSource: ModelTrackerSource = {

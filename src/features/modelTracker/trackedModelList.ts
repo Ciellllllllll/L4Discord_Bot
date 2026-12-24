@@ -7,6 +7,7 @@ export type SourceModelEntry = {
   modelId: string;
   name: string | null;
   url: string | null;
+  isOldModel?: boolean;
 };
 
 /**

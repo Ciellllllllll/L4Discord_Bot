@@ -108,11 +108,24 @@ export function modelTrackerVendorChoices(): { name: string; value: string }[] {
   ];
 }
 
+// KNOWN_VENDORS 以外の会社で、情報源ごとに表記が揺れるものの統一表。
+const EXTRA_VENDOR_ALIASES: Readonly<Record<string, string>> = {
+  bytedance: "bytedance-seed",
+  bfl: "black-forest-labs",
+  particle: "particle-ai",
+};
+
 /** 情報源の会社表記を、一覧の会社 ID にそろえる。一覧に無い会社は null。 */
 export function findKnownVendorId(alias: string): string | null {
   const normalized = alias.trim().toLowerCase();
   const vendor = KNOWN_VENDORS.find((candidate) => candidate.aliases.includes(normalized));
   return vendor?.id ?? null;
+}
+
+/** 一覧に無い会社の表記ゆれ（bytedance → bytedance-seed など）をそろえる。 */
+export function normalizeExtraVendor(alias: string): string {
+  const normalized = alias.trim().toLowerCase();
+  return EXTRA_VENDOR_ALIASES[normalized] ?? normalized;
 }
 
 // 会社名の項目が無い情報源で、モデル名の先頭から会社を見分けるための規則。
@@ -122,10 +135,13 @@ const VENDOR_PATTERNS: readonly { vendor: string; pattern: RegExp }[] = [
     pattern: /^(gemini|gemma|imagen|veo|lyria|genie|deep-research|learnlm|antigravity)/,
   },
   { vendor: "anthropic", pattern: /^claude/ },
-  { vendor: "openai", pattern: /^gpt/ },
+  { vendor: "openai", pattern: /^(gpt|chatgpt|sora|codex|o\d+(-|$))/ },
   { vendor: "xai", pattern: /^grok/ },
   { vendor: "meta", pattern: /^(llama|muse)/ },
-  { vendor: "mistral", pattern: /^(mistral|mixtral|ministral|magistral|codestral|devstral)/ },
+  {
+    vendor: "mistral",
+    pattern: /^(mistral|mixtral|ministral|magistral|codestral|devstral|voxtral|pixtral)/,
+  },
   { vendor: "deepseek", pattern: /^deepseek/ },
   { vendor: "qwen", pattern: /^qwen/ },
   { vendor: "zai", pattern: /^glm/ },
@@ -133,13 +149,23 @@ const VENDOR_PATTERNS: readonly { vendor: string; pattern: RegExp }[] = [
   { vendor: "minimax", pattern: /^minimax/ },
   { vendor: "cohere", pattern: /^command/ },
   { vendor: "nvidia", pattern: /^nemotron/ },
-  { vendor: "amazon", pattern: /^(nova|ergo)-/ },
+  { vendor: "amazon", pattern: /^(nova|ergo)(-|$)/ },
 ];
 
 /** モデル名の先頭から会社を見分ける。見分けられなければ null。 */
 export function guessVendorId(modelId: string): string | null {
   const normalized = modelId.toLowerCase();
   return VENDOR_PATTERNS.find(({ pattern }) => pattern.test(normalized))?.vendor ?? null;
+}
+
+/**
+ * 会社の公式 API の一覧に混ざっている、他社のモデルかどうか。
+ * mistral の一覧には、Z.ai のモデルが "zai-glm-5-4" のように会社名付きで載るため、前置きを外して調べる。
+ * 名前から会社を見分けられないモデルは、その一覧の会社のものとして扱う。
+ */
+export function isOtherVendorModel(vendor: string, modelId: string): boolean {
+  const guessedVendor = guessVendorId(modelId.replace(/^zai-/, ""));
+  return guessedVendor !== null && guessedVendor !== vendor;
 }
 
 /** 通知に表示する会社名。一覧に無い会社は、情報源の表記をそのまま使う。 */
@@ -191,7 +217,42 @@ export function roleVendorId(vendor: string): string {
 /**
  * 情報源をまたいで同じモデルを見分けるキー。
  * OpenRouter は "claude-opus-5.6"、models.dev は "claude-opus-5-6" と書くため、"." を "-" にそろえる。
+ * qwen / gemma / veo / lyria / llama / glm / lfm / wan は系列名直後の "-" の有無が揺れるため、"-" ありにそろえる。
+ * Amazon の nova-* と Anthropic の claude-* は、Bedrock の "-v1" と日付 "-YYYYMMDD" を外してそろえる。
  */
 export function modelKey(vendor: string, modelId: string): string {
-  return `${vendor}:${modelId.trim().toLowerCase().replaceAll(".", "-")}`;
+  let normalized = modelId
+    .trim()
+    .toLowerCase()
+    // 小数サイズ（"0.8b"、"1.2b"）を "." → "-" の前に区別しておき、"0.8b" が "8b" と衝突するのを防ぐ
+    .replace(/(\d)\.(\d+)([bm])(?=$|[-_\s])/g, "$1p$2$3")
+    .replaceAll(".", "-")
+    .replace(/^(qwen|gemma|veo|lyria|llama|glm|lfm|wan)(?=\d)/, "$1-")
+    .replace(/^(veo|wan)-v(?=\d)/, "$1-")
+    .replace(/(\d)-0(?=-|$)/g, "$1");
+  if (vendor === "amazon" && normalized.startsWith("nova-")) {
+    // Poe は "nova-lite-2" の語順で載せ、Bedrock は末尾に "-v1" を付けるため公式名にそろえる
+    normalized = normalized
+      .replace(/^nova-([a-z]+)-(\d+(?:-\d+)?)$/, "nova-$2-$1")
+      .replace(/-v1$/, "")
+      .replace(/-\d{8}$/, "");
+  } else if (vendor === "anthropic" && normalized.startsWith("claude-")) {
+    // "claude-3-5-sonnet-v2" のような旧版の区別は残すため、"-v1" だけを外す
+    normalized = normalized.replace(/-v1$/, "").replace(/-\d{8}$/, "");
+  } else if (vendor === "openai" && normalized.endsWith("-chat-latest")) {
+    // OpenAI 公式資料の "-chat-latest" と OpenRouter / PyPI の "-chat" を同じキーにそろえる
+    normalized = normalized.slice(0, -"-latest".length);
+  } else if (vendor === "minimax") {
+    // fal や AI/ML API は "minimax-" を省いた "m5" / "h3-max" / "music-3" で載せ、HF は "music3" と書くため公式名にそろえる
+    if (/^(?:[mh]|music-?)\d/.test(normalized)) {
+      normalized = `minimax-${normalized}`;
+    }
+    normalized = normalized.replace(/^minimax-music(?=\d)/, "minimax-music-");
+  } else if (vendor === "upstage" && /^solar-pro\d/.test(normalized)) {
+    normalized = normalized.replace(/^solar-pro(?=\d)/, "solar-pro-");
+  } else if (vendor === "google" && normalized.startsWith("nano-banana")) {
+    // 配信サービスは "gemini-" を省いた "nano-banana-*" で載せるため、公式名にそろえる
+    normalized = `gemini-${normalized}`;
+  }
+  return `${vendor}:${normalized}`;
 }

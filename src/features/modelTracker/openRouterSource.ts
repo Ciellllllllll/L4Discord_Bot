@@ -1,5 +1,5 @@
 import { fetchSourceJson } from "./fetchSourceJson.js";
-import { findKnownVendorId } from "./modelTrackerVendors.js";
+import { findKnownVendorId, normalizeExtraVendor } from "./modelTrackerVendors.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
@@ -42,7 +42,7 @@ export function parseOpenRouterModels(body: unknown): TrackedModel[] {
     // 表示名は "Google: Gemini 4 Neon" の形なので、会社名の部分を外す。
     const name = typeof item.name === "string" ? item.name.replace(/^[^:]+:\s*/, "") : null;
     entries.push({
-      vendor: findKnownVendorId(author) ?? author,
+      vendor: findKnownVendorId(author) ?? normalizeExtraVendor(author),
       modelId: id.slice(slashIndex + 1),
       name,
       url: `https://openrouter.ai/${id}`,

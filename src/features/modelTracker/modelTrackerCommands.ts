@@ -51,6 +51,8 @@ export function missingNotificationPermissions(
     isThread
       ? { flag: PermissionFlagsBits.SendMessagesInThreads, name: "スレッドでメッセージを送信" }
       : { flag: PermissionFlagsBits.SendMessages, name: "メッセージを送信" },
+    // 正式公開の通知は、もとの LEAK の投稿への返信で送る。返信にはこの権限が要る
+    { flag: PermissionFlagsBits.ReadMessageHistory, name: "メッセージ履歴を読む" },
   ];
   return required
     .filter((permission) => !appPermissions.has(permission.flag))
@@ -106,11 +108,22 @@ async function handleRole(
   const vendor = interaction.options.getString("vendor", true);
   const role = interaction.options.getRole("role");
   await repo.setVendorRole(guildId, vendor, role?.id ?? null);
-  const content = role
-    ? `${vendorLabel(vendor)} の新しいモデルを通知するとき、<@&${role.id}> をメンションします。`
-    : `${vendorLabel(vendor)} のロールのメンションを解除しました。`;
+  const contentLines = role
+    ? [`${vendorLabel(vendor)} の新しいモデルを通知するとき、<@&${role.id}> をメンションします。`]
+    : [`${vendorLabel(vendor)} のロールのメンションを解除しました。`];
+
+  // メンションできないロールも設定はできるが、通知のカードに名前が出るだけで、メンバーには届かない
+  const canMention = !role
+    || role.mentionable
+    || interaction.appPermissions.has(PermissionFlagsBits.MentionEveryone);
+  if (!canMention) {
+    contentLines.push(
+      "⚠️ このロールはメンションが許可されていないため、通知が鳴らない可能性があります。",
+      "ロールの設定でメンションを許可するか、Bot に「全てのロールにメンション」の権限を付けてください。",
+    );
+  }
   await interaction.reply({
-    content,
+    content: contentLines.join("\n"),
     flags: MessageFlags.Ephemeral,
     allowedMentions: { parse: [] },
   });

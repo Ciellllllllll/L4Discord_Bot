@@ -1,7 +1,8 @@
 import { fetchSourceText } from "./fetchSourceJson.js";
+import { VARIANT_SUFFIX_PATTERN } from "./huggingFaceSource.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
-import { guessVendorId, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
-import { toTrackedModels } from "./trackedModelList.js";
+import { guessVendorId } from "./modelTrackerVendors.js";
+import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
 // 多くの会社のモデルを比べる評価サイト。発表前に評価を受けたモデルが、先に順位表へ載ることがある。
 const SITE_URL = "https://livebench.ai/";
@@ -18,18 +19,27 @@ export function findLatestLiveBenchRelease(script: string): string {
   return latest;
 }
 
-/** 順位表の CSV（1列目がモデル ID）を変換する。 */
+/**
+ * 順位表の CSV（1列目がモデル ID）を変換する。
+ * 会社を見分けられない名前は、会社名のある情報源と別のモデルとして二重に通知されるため読まない。
+ */
 export function parseLiveBenchTable(csv: string): TrackedModel[] {
   const [header, ...rows] = csv.trim().split(/\r?\n/);
   if (!header?.startsWith("model,")) {
     throw new Error("LiveBench table has no model column");
   }
 
-  const entries = rows.map((row) => {
+  const entries: SourceModelEntry[] = [];
+  for (const row of rows) {
     const modelId = row.split(",")[0]!;
-    const vendor = guessVendorId(modelId) ?? OTHER_VENDOR_ID;
-    return { vendor, modelId, name: null, url: SITE_URL };
-  });
+    if (VARIANT_SUFFIX_PATTERN.test(modelId)) {
+      continue;
+    }
+    const vendor = guessVendorId(modelId);
+    if (vendor) {
+      entries.push({ vendor, modelId, name: null, url: SITE_URL });
+    }
+  }
   return toTrackedModels(SOURCE_NAME, entries);
 }
 

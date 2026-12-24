@@ -58,7 +58,7 @@ export function parseOpenAiStyleModels(
 }
 
 /** Anthropic の一覧（{ data: [{ id, display_name }] }）を変換する。 */
-export function parseAnthropicModels(body: unknown): TrackedModel[] {
+function parseAnthropicModels(body: unknown): TrackedModel[] {
   const entries: SourceModelEntry[] = [];
   for (const item of readList(body, "data", "Anthropic API")) {
     const id = optionalString(item.id);
@@ -85,8 +85,14 @@ export function parseGeminiModels(body: unknown): TrackedModel[] {
   return toTrackedModels("Gemini API", entries);
 }
 
-function trimTrailingSlash(url: string): string {
+export function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
+}
+
+export function resolveDeepSeekApiBase(
+  config: Pick<VendorApiSourceConfig, "DEEPSEEK_API_BASE">,
+): string {
+  return trimTrailingSlash(config.DEEPSEEK_API_BASE ?? DEFAULT_DEEPSEEK_API_BASE);
 }
 
 /**
@@ -146,8 +152,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
   }
 
   if (config.DEEPSEEK_API_KEY) {
-    const apiBase = config.DEEPSEEK_API_BASE ?? DEFAULT_DEEPSEEK_API_BASE;
-    const url = `${trimTrailingSlash(apiBase)}/models`;
+    const url = `${resolveDeepSeekApiBase(config)}/models`;
     const headers = { authorization: `Bearer ${config.DEEPSEEK_API_KEY}` };
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
     sources.push({

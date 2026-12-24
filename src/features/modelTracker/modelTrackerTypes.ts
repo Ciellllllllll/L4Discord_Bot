@@ -7,6 +7,9 @@ export type TrackedModel = {
   modelId: string;
   name: string | null;
   url: string | null;
+  // 今公開されたのではなく、以前から公開されていたモデルか。見分けられる情報源だけが入れる
+  // （Hugging Face と、公開済みの一覧と照合する推論ソフトのファイル名）。
+  isOldModel?: boolean;
 };
 
 // モデル一覧を取得できる情報源。新しい情報源は、この形のオブジェクトを1つ作って一覧に足す。
@@ -20,5 +23,5 @@ export type ModelTrackerSource = {
   stage?: "leak" | "release";
   // 応答が大きい、または相手のサイトに負荷をかけたくない情報源。確認の間隔を長くする。
   isInfrequent?: boolean;
-  fetchModels(signal: AbortSignal): Promise<TrackedModel[]>;
+  fetchModels(signal: AbortSignal, isBaselineDone?: boolean): Promise<TrackedModel[]>;
 };
