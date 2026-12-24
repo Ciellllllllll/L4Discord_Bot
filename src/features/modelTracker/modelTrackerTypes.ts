@@ -15,6 +15,9 @@ export type ModelTrackerSource = {
   label: string;
   // 通知カードに出す情報源の種類（「公式API」「集約データ」など）。どれだけ確かな情報かの目安になる。
   badge: string;
+  // leak: 発表前のモデルが載る情報源。release: 載ったら公開済みとみなせる情報源。
+  // leak で見つけたモデルが release に載ると、正式公開として知らせる。
+  stage?: "leak" | "release";
   // 応答が大きい、または相手のサイトに負荷をかけたくない情報源。確認の間隔を長くする。
   isInfrequent?: boolean;
   fetchModels(signal: AbortSignal): Promise<TrackedModel[]>;

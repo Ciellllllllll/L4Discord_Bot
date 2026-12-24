@@ -19,11 +19,15 @@ const MAX_MODEL_LIST_LENGTH = 2500;
 const MAX_MODEL_NAMES_LENGTH = 500;
 
 // 1回の確認で見つかった、同じ情報源・同じ会社の新しいモデル。通知はこの単位で1通にする。
+// kind は、通常の新着・LEAK・LEAK 済みモデルの正式公開の区別。
 export type NewModelGroup = {
+  kind: "new" | "leak" | "release";
   vendor: string;
   sourceLabel: string;
   sourceBadge: string;
   models: TrackedModel[];
+  // 正式公開のときだけ使う。もとの LEAK の照合キー（返信先の投稿を探すため）。
+  leakKeys: string[];
 };
 
 // channel.send にそのまま渡せる、Components V2 の通知メッセージ。
@@ -35,7 +39,7 @@ export type NewModelsMessage = {
 
 /** 新しいモデルを会社ごとにまとめる。見つかった順を保つ。 */
 export function groupNewModels(
-  source: Pick<ModelTrackerSource, "label" | "badge">,
+  source: Pick<ModelTrackerSource, "label" | "badge" | "stage">,
   models: readonly TrackedModel[],
 ): NewModelGroup[] {
   const groups = new Map<string, NewModelGroup>();
@@ -46,10 +50,12 @@ export function groupNewModels(
       continue;
     }
     groups.set(model.vendor, {
+      kind: source.stage === "leak" ? "leak" : "new",
       vendor: model.vendor,
       sourceLabel: source.label,
       sourceBadge: source.badge,
       models: [model],
+      leakKeys: [],
     });
   }
   return [...groups.values()];
@@ -113,7 +119,8 @@ export function buildNewModelsMessage(
   roleId: string | null,
 ): NewModelsMessage {
   // カードの本文: 見出し、検出日時と情報源、モデルの一覧（Section に入れられる文字の部品は3つまで）
-  const title = `${vendorLabel(group.vendor)} の新しいモデル`;
+  const titleSuffix = group.kind === "release" ? "のモデルが正式公開" : "の新しいモデル";
+  const title = `${vendorLabel(group.vendor)} ${titleSuffix}`;
   const discoveredLine =
     `**検出:** \`${formatDiscoveredAt(discoveredAt)}\` \`${group.sourceLabel}\``;
   const modelTexts = [formatModelList(group.models), formatModelNames(group.models)];

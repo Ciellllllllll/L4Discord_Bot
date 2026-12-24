@@ -104,6 +104,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
       id: "openai-api",
       label: "OpenAI API",
       badge: OFFICIAL_API_BADGE,
+      stage: "release",
       async fetchModels(signal) {
         const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "openai", "OpenAI API");
@@ -121,6 +122,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
       id: "anthropic-api",
       label: "Anthropic API",
       badge: OFFICIAL_API_BADGE,
+      stage: "release",
       async fetchModels(signal) {
         const body = await fetchSourceJson(ANTHROPIC_MODELS_URL, options, signal);
         return parseAnthropicModels(body);
@@ -135,6 +137,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
       id: "gemini-api",
       label: "Gemini API",
       badge: OFFICIAL_API_BADGE,
+      stage: "release",
       async fetchModels(signal) {
         const body = await fetchSourceJson(GEMINI_MODELS_URL, options, signal);
         return parseGeminiModels(body);
@@ -151,6 +154,7 @@ export function createVendorApiSources(config: VendorApiSourceConfig): ModelTrac
       id: "deepseek-api",
       label: "DeepSeek API",
       badge: OFFICIAL_API_BADGE,
+      stage: "release",
       async fetchModels(signal) {
         const body = await fetchSourceJson(url, options, signal);
         return parseOpenAiStyleModels(body, "deepseek", "DeepSeek API");

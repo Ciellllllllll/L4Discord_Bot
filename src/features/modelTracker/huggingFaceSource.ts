@@ -50,6 +50,7 @@ export const huggingFaceSource: ModelTrackerSource = {
   id: "hugging-face",
   label: "Hugging Face",
   badge: "公開リポジトリ",
+  stage: "release",
   async fetchModels(signal): Promise<TrackedModel[]> {
     // 組織ごとに順番に取得する（同時に大量のリクエストを送らないため）
     const entries: SourceModelEntry[] = [];

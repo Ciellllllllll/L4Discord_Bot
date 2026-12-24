@@ -3,8 +3,10 @@ import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 import {
   ensurePostgresModelTrackerSchema,
+  migratePostgresModelTrackerReleases,
   PostgresModelTrackerRepository,
 } from "./modelTrackerRepository.js";
+import { INFERENCE_CODE_SOURCE_ID } from "./inferenceCodeSource.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { scanModelTracker, type ModelTrackerWatcherDeps } from "./modelTrackerWatcher.js";
 
@@ -164,6 +166,87 @@ async function assertDeletedChannelIsNotRetried(pool: Pool): Promise<void> {
   assert.equal(sentPayloads.length, 0);
 }
 
+/** LEAK で知らせたモデルが公開済みの一覧に載ったら、LEAK の投稿への返信で1回だけ知らせる。 */
+async function assertReleaseRepliesToLeak(pool: Pool): Promise<void> {
+  type SentMessage = { text: string; replyTo: string | null };
+  const sent: SentMessage[] = [];
+  let shouldFail = false;
+  const channel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isSendable: () => true,
+    async send(payload: { reply?: { messageReference: string } }) {
+      if (shouldFail) {
+        throw new Error("Service Unavailable");
+      }
+      const replyTo = payload.reply?.messageReference ?? null;
+      sent.push({ text: JSON.stringify(payload), replyTo });
+      return { id: `message-${sent.length}` };
+    },
+  };
+  const ctx = {
+    mainPgPool: pool,
+    client: { channels: { fetch: async () => channel } },
+    log: { info() {}, warn() {} },
+  } as unknown as ModelTrackerWatcherDeps;
+  await new PostgresModelTrackerRepository(pool).setChannel("guild-retry", "channel-release");
+
+  // baselineLeak は初回の記録だけで、LEAK の投稿が無いモデル
+  const baselineLeak = trackedModel("google", "gemini-9-neon");
+  let released = [trackedModel("google", "gemini-8")];
+  let leaked = [baselineLeak];
+  let candidates: TrackedModel[] = [];
+  const fakeSource = (
+    id: string,
+    stage: "leak" | "release",
+    fetchModels: () => TrackedModel[],
+  ): ModelTrackerSource => ({
+    id,
+    label: id,
+    badge: stage,
+    stage,
+    fetchModels: async () => fetchModels(),
+  });
+  const sources = [
+    fakeSource("release-source", "release", () => released),
+    fakeSource("leak-source", "leak", () => leaked),
+    fakeSource(INFERENCE_CODE_SOURCE_ID, "leak", () => candidates),
+  ];
+  const scan = () => scanModelTracker(ctx, new AbortController().signal, sources);
+  await scan();
+  assert.equal(sent.length, 0);
+
+  // LEAK を情報源ごとに知らせる。qwen-9 は、対応コードから見つかる「版番号までの名前」
+  const leakedGemini = trackedModel("google", "gemini-9-titanium");
+  leaked = [...leaked, leakedGemini, trackedModel("google", "gemma-9-1b")];
+  candidates = [trackedModel("qwen", "qwen-9")];
+  await scan();
+  assert.deepEqual(sent.map(({ replyTo }) => replyTo), [null, null]);
+
+  // 正式公開の送信に失敗したら、次の確認で送り直す
+  // クォータの gemma-9-1b は、大きさの違う gemma-9-4b の公開では知らせない
+  const otherSize = trackedModel("google", "gemma-9-4b");
+  released = [...released, leakedGemini, trackedModel("qwen", "qwen9-max"), otherSize];
+  shouldFail = true;
+  await scan();
+  assert.equal(sent.length, 2);
+  shouldFail = false;
+  await scan();
+  const releases = sent.filter(({ text }) => text.includes("正式公開"));
+  assert.deepEqual(releases.map(({ replyTo }) => replyTo).sort(), ["message-1", "message-2"]);
+  assert.ok(releases.every(({ text }) => !text.includes("gemma-9-4b")));
+  assert.equal(sent.length, 5);
+
+  // 同じモデルの正式公開は1回だけ。LEAK の投稿が無いモデルは、返信にせずに知らせる
+  await scan();
+  assert.equal(sent.length, 5);
+  released = [...released, baselineLeak];
+  await scan();
+  assert.equal(sent.length, 6);
+  assert.equal(sent[5]!.replyTo, null);
+  assert.ok(sent[5]!.text.includes("正式公開"));
+}
+
 async function run(): Promise<void> {
   const connectionString = getOptionalPostgresTestUrl(
     "TEST_DATABASE_URL",
@@ -177,11 +260,13 @@ async function run(): Promise<void> {
   const pool = await createPgPool(connectionString, schemaName);
   try {
     await ensurePostgresModelTrackerSchema(pool);
+    await migratePostgresModelTrackerReleases(pool);
     const repo = new PostgresModelTrackerRepository(pool);
     await assertNotificationRules(repo);
     await assertSettings(repo);
     await assertFailedNotificationIsRetried(pool);
     await assertDeletedChannelIsNotRetried(pool);
+    await assertReleaseRepliesToLeak(pool);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);
     await pool.end();

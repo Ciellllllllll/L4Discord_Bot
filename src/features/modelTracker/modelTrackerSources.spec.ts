@@ -9,7 +9,7 @@ import {
 } from "./googleQuotaSources.js";
 import { parseHuggingFaceRepositories } from "./huggingFaceSource.js";
 import { parseLiteLlmModels } from "./liteLlmSource.js";
-import { findUnreleasedModels } from "./inferenceCodeSource.js";
+import { findUnreleasedModels, isReleaseOfCandidate } from "./inferenceCodeSource.js";
 import { findLatestLiveBenchRelease, parseLiveBenchTable } from "./liveBenchSource.js";
 import { parseModelsDevModels } from "./modelsDevSource.js";
 import type { ModelTrackerSource } from "./modelTrackerTypes.js";
@@ -284,4 +284,12 @@ test("support code yields a new product of an already released version", () => {
 
   const models = findUnreleasedModels(pullRequests, ["nemotron-3.5-lightning", "nemotron-3-super"]);
   assert.deepEqual(models.map((model) => model.modelId), ["nemotron-3.5-super"]);
+});
+
+test("a support code candidate matches its released model by version and product", () => {
+  assert.equal(isReleaseOfCandidate("qwen-4", "qwen4-max"), true);
+  assert.equal(isReleaseOfCandidate("qwen-4", "qwen3.8-max"), false);
+  const candidate = "nemotron-3.5-super";
+  assert.equal(isReleaseOfCandidate(candidate, "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16"), true);
+  assert.equal(isReleaseOfCandidate(candidate, "nemotron-3.5-lightning"), false);
 });

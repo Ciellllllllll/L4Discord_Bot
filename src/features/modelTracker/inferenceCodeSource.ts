@@ -29,6 +29,7 @@ const MODEL_FAMILIES = [
 
 // 4つの合計で1日に数百件届く。1分ごとの確認では、直近の50件で足りる。
 const RECENT_PULL_LIMIT = 50;
+export const INFERENCE_CODE_SOURCE_ID = "inference-code";
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 export type InferenceCodeSourceConfig = Pick<AppConfig, "GITHUB_API_TOKEN">;
@@ -87,7 +88,8 @@ function readMentions(text: string, family: string): ModelMention[] {
   return [...text.matchAll(pattern)].map((match) => {
     const { before, major, minor, after } = match.groups!;
     const wordsBefore = before!.toLowerCase().split(/[\s_-]+/);
-    const product = after?.toLowerCase() ?? PRODUCT_NAMES.find((name) => wordsBefore.includes(name));
+    const product = after?.toLowerCase()
+      ?? PRODUCT_NAMES.find((name) => wordsBefore.includes(name));
     return { version: Number(`${major}.${minor ?? 0}`), product: product ?? null };
   });
 }
@@ -126,6 +128,23 @@ export function findUnreleasedModels(
   return [...models.values()];
 }
 
+/**
+ * 対応コードから見つけた候補（"qwen-4"）が、公開されたモデル（"qwen4-max"）を指しているか。
+ * 候補に製品名があれば（"nemotron-3.5-super"）、製品名も同じときだけ一致とする。
+ */
+export function isReleaseOfCandidate(candidateId: string, releasedId: string): boolean {
+  return MODEL_FAMILIES.some((family) => {
+    const [candidate] = readMentions(candidateId, family);
+    if (!candidate) {
+      return false;
+    }
+    return readMentions(releasedId, family).some(({ version, product }) => (
+      version === candidate.version
+      && (candidate.product === null || candidate.product === product)
+    ));
+  });
+}
+
 /** 提供中のモデル名を集める。読めない場所があっても、読めた分だけで照合する。 */
 async function fetchReleasedNames(
   sources: readonly ModelTrackerSource[],
@@ -153,9 +172,10 @@ export function createInferenceCodeSource(config: InferenceCodeSourceConfig): Mo
   }
 
   return {
-    id: "inference-code",
+    id: INFERENCE_CODE_SOURCE_ID,
     label: "推論ソフトの対応コード（GitHub）",
     badge: "LEAK候補",
+    stage: "leak",
     async fetchModels(signal) {
       const options = { maxResponseBytes: MAX_RESPONSE_BYTES, headers };
       const [body, releasedModels] = await Promise.all([

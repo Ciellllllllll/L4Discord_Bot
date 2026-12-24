@@ -10,8 +10,9 @@ import {
   PostgresModelTrackerRepository,
   type ModelTrackerSetting,
 } from "./modelTrackerRepository.js";
+import { findReleasedLeaks, type ReleaseSourceResult } from "./modelTrackerReleases.js";
 import { createModelTrackerSources } from "./modelTrackerSources.js";
-import type { ModelTrackerSource } from "./modelTrackerTypes.js";
+import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { roleVendorId } from "./modelTrackerVendors.js";
 
 export type ModelTrackerWatcherDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool">;
@@ -57,7 +58,9 @@ export async function scanModelTracker(
 
   // 情報源ごとに記録し、新しいモデルを集める。取得に失敗した情報源は、モデルが消えたとは扱わず飛ばす
   const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);
-  const groups: NewModelGroup[] = [];
+  const newModelResults: { source: ModelTrackerSource; models: TrackedModel[] }[] = [];
+  const releaseResults: ReleaseSourceResult[] = [];
+  const baselineResults: ReleaseSourceResult[] = [];
   for (let i = 0; i < sources.length; i += 1) {
     const source = sources[i]!;
     const result = results[i]!;
@@ -68,9 +71,30 @@ export async function scanModelTracker(
       );
       continue;
     }
+    if (source.stage === "release") {
+      const isBaselineDone = await repo.hasBaseline(source.id);
+      (isBaselineDone ? releaseResults : baselineResults).push({ source, models: result.value });
+    }
     const newModels = await repo.recordSourceModels(source.id, result.value);
-    groups.push(...groupNewModels(source, newModels));
+    newModelResults.push({ source, models: newModels });
   }
+
+  // LEAK で見つけたモデルが公開済みの一覧に載ったら、新着ではなく「正式公開」として知らせる。
+  // 初めて取得した一覧に載っていたものは、いつ公開されたか分からないので、知らせずに印だけ付ける
+  const leakSourceIds = sources.filter(({ stage }) => stage === "leak").map(({ id }) => id);
+  const openLeaks = await repo.listOpenLeaks(leakSourceIds);
+  const alreadyReleased = findReleasedLeaks(openLeaks, baselineResults);
+  await repo.markReleased(alreadyReleased.flatMap(({ leakKeys }) => leakKeys));
+  const releaseGroups = findReleasedLeaks(openLeaks, releaseResults);
+  const releasedKeys = new Set(
+    releaseGroups.flatMap(({ models }) => models.map((model) => model.key)),
+  );
+  const groups = [
+    ...releaseGroups,
+    ...newModelResults.flatMap(({ source, models }) => (
+      groupNewModels(source, models.filter((model) => !releasedKeys.has(model.key)))
+    )),
+  ];
   if (groups.length === 0) {
     return;
   }
@@ -79,18 +103,25 @@ export async function scanModelTracker(
   const modelCount = groups.reduce((total, group) => total + group.models.length, 0);
   ctx.log.info({ modelCount, groupCount: groups.length }, "model tracker found new models");
   const discoveredAt = new Date();
-  const failedKeys = new Set<string>();
+  const failedGroups = new Set<NewModelGroup>();
   for (const setting of await repo.listSettings()) {
-    for (const group of await notifyNewModels(ctx, setting, groups, discoveredAt)) {
-      group.models.forEach((model) => failedKeys.add(model.key));
+    for (const group of await notifyNewModels(ctx, repo, setting, groups, discoveredAt)) {
+      failedGroups.add(group);
     }
   }
 
-  // 送れなかったモデルは記録を消し、次の確認で送り直す。
+  // 送れた正式公開には印を付ける。送れなかったものは印が無いままなので、次の確認で送り直される
+  const sentReleases = releaseGroups.filter((group) => !failedGroups.has(group));
+  await repo.markReleased(sentReleases.flatMap(({ leakKeys }) => leakKeys));
+
+  // 送れなかった新着モデルは記録を消し、次の確認で送り直す。
   // 通知先が複数のサーバーにあると、送れたサーバーにも、もう一度届く
-  if (failedKeys.size > 0) {
-    await repo.forgetModels([...failedKeys]);
-    ctx.log.warn({ modelCount: failedKeys.size }, "model tracker notification will be retried");
+  if (failedGroups.size > 0) {
+    const failedKeys = [...failedGroups]
+      .filter(({ kind }) => kind !== "release")
+      .flatMap(({ models }) => models.map((model) => model.key));
+    await repo.forgetModels(failedKeys);
+    ctx.log.warn({ groupCount: failedGroups.size }, "model tracker notification will be retried");
   }
 }
 
@@ -122,11 +153,13 @@ async function fetchSendableChannel(
 
 /**
  * 会社ごとに、通知カード（設定があればロールのメンション付き）を1通ずつ送る。
+ * 正式公開は、もとの LEAK の投稿への返信にする（投稿が残っていなければ、普通に送る）。
  * 送れなかった、送り直すべきグループを返す。
  * 通知先チャンネルが削除されていたときは、送り直さない（空を返す）。
  */
 async function notifyNewModels(
   ctx: ModelTrackerWatcherDeps,
+  repo: PostgresModelTrackerRepository,
   setting: ModelTrackerSetting,
   groups: readonly NewModelGroup[],
   discoveredAt: Date,
@@ -146,11 +179,18 @@ async function notifyNewModels(
   for (const group of groups) {
     // ロールのメンションは、カードと同じメッセージに入れる（片方だけ届くことが無いように）
     const roleId = setting.vendorRoles.get(roleVendorId(group.vendor)) ?? null;
-    const sendError = await lookup.channel
-      .send(buildNewModelsMessage(group, discoveredAt, roleId))
-      .then(() => null)
-      .catch((err: unknown) => err);
-    if (sendError !== null) {
+    const message = buildNewModelsMessage(group, discoveredAt, roleId);
+    const leakMessageId = group.kind === "release"
+      ? await repo.findLeakMessageId(setting, group.leakKeys)
+      : null;
+    const reply = leakMessageId
+      ? { messageReference: leakMessageId, failIfNotExists: false }
+      : undefined;
+
+    let sentMessage;
+    try {
+      sentMessage = await lookup.channel.send({ ...message, reply });
+    } catch (sendError) {
       // 送信の途中でチャンネルが削除されたときも、残りを含めて送り直さない
       if (isDiscordUnknownChannelOrNotFound(sendError)) {
         ctx.log.warn(logBindings, "model tracker channel was deleted; notification skipped");
@@ -158,6 +198,13 @@ async function notifyNewModels(
       }
       ctx.log.warn({ ...logBindings, err: sendError }, "model tracker notification send failed");
       failedGroups.push(group);
+      continue;
+    }
+
+    // 後で正式公開を返信できるように、LEAK の投稿を覚える
+    if (group.kind === "leak") {
+      const modelKeys = group.models.map((model) => model.key);
+      await repo.saveLeakMessage(setting, sentMessage.id, modelKeys);
     }
   }
   return failedGroups;

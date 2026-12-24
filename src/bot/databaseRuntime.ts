@@ -42,7 +42,10 @@ import { ensurePostgresYouTubeWatcherSchema, migratePostgresYouTubeWatcherDurabl
 import { migratePostgresYouTubeVideoCacheReferences } from "../features/youtube/youtubeVideoCacheRepository.js";
 import { ensurePostgresBokeruSchema } from "../features/bokeru/bokeruRepository.js";
 import { ensurePostgresWrappedSchema } from "../features/wrapped/wrappedSchema.js";
-import { ensurePostgresModelTrackerSchema } from "../features/modelTracker/modelTrackerRepository.js";
+import {
+  ensurePostgresModelTrackerSchema,
+  migratePostgresModelTrackerReleases,
+} from "../features/modelTracker/modelTrackerRepository.js";
 
 export type DatabaseRuntime = {
   db: Kysely<Database>;
@@ -167,6 +170,7 @@ async function createDatabaseRuntimeUnsafe(
     { version: 30, name: "detecter_timeout_banned_status", apply: migratePostgresDetecterTimeoutBannedStatus },
     { version: 31, name: "wrapped_telemetry_initial", apply: ensurePostgresWrappedSchema },
     { version: 32, name: "model_tracker_initial", apply: ensurePostgresModelTrackerSchema },
+    { version: 33, name: "model_tracker_releases", apply: migratePostgresModelTrackerReleases },
   ]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }]);

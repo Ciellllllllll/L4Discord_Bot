@@ -33,7 +33,14 @@ function longModels(vendor: string): TrackedModel[] {
 }
 
 function group(vendor: string, models: TrackedModel[]): NewModelGroup {
-  return { vendor, sourceLabel: "Hugging Face", sourceBadge: "公開リポジトリ", models };
+  return {
+    kind: "new",
+    vendor,
+    sourceLabel: "Hugging Face",
+    sourceBadge: "公開リポジトリ",
+    models,
+    leakKeys: [],
+  };
 }
 
 const discoveredAt = new Date("2026-12-24T00:00:00Z");

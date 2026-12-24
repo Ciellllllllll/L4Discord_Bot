@@ -134,6 +134,7 @@ export function createGoogleQuotaSources(config: GoogleQuotaSourceConfig): Model
     id: quotaService.id,
     label: quotaService.label,
     badge: "LEAK",
+    stage: "leak",
     async fetchModels(signal: AbortSignal) {
       const key = decodeServiceAccountKey(encodedKey);
       const headers = { authorization: `Bearer ${createSignedToken(key, new Date())}` };
