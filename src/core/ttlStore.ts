@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 export class TtlStore<T> {
+  // Map の挿入順を lastTouchedAt の昇順に保ち、期限切れキーを先頭から見つけられるようにする。
   private readonly entries = new Map<string, { value: T; lastTouchedAt: number }>();
 
   constructor(
@@ -12,19 +13,26 @@ export class TtlStore<T> {
     return current - entry.lastTouchedAt > this.ttlMs;
   }
 
-  sweep(): void {
-    const current = this.now();
-    for (const [key, entry] of this.entries.entries()) {
-      if (this.isExpired(entry, current)) {
-        this.entries.delete(key);
+  // 期限切れキーを先頭から削除する。各キーは一度だけ削除されるため、償却 O(1) になる。
+  private pruneExpired(current: number): void {
+    for (const [key, entry] of this.entries) {
+      if (!this.isExpired(entry, current)) {
+        break;
       }
+      this.entries.delete(key);
     }
   }
 
+  sweep(): void {
+    this.pruneExpired(this.now());
+  }
+
+  // 対象キーだけを確認して期限切れを削除する。全件掃除は呼ばない。
   get(key: string): T | null {
-    this.sweep();
     const entry = this.entries.get(key);
-    if (!entry) return null;
+    if (!entry) {
+      return null;
+    }
     if (this.isExpired(entry)) {
       this.entries.delete(key);
       return null;
@@ -34,16 +42,26 @@ export class TtlStore<T> {
 
   touch(key: string): void {
     const entry = this.entries.get(key);
-    if (!entry) return;
-    if (this.isExpired(entry)) {
+    if (!entry) {
+      return;
+    }
+    const current = this.now();
+    if (this.isExpired(entry, current)) {
       this.entries.delete(key);
       return;
     }
-    entry.lastTouchedAt = this.now();
+    // 期限順を保つため、更新したキーを末尾へ移す。
+    entry.lastTouchedAt = current;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
   }
 
   set(key: string, value: T): void {
-    this.entries.set(key, { value, lastTouchedAt: this.now() });
+    const current = this.now();
+    // 期限切れキーを先頭から掃除し、書き込み時に期限切れが蓄積しないようにする。
+    this.pruneExpired(current);
+    this.entries.delete(key);
+    this.entries.set(key, { value, lastTouchedAt: current });
   }
 
   delete(key: string): void {
