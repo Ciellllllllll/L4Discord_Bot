@@ -63,7 +63,11 @@ export async function migratePostgresModelTrackerReleases(pool: PgQueryable): Pr
 }
 
 export class PostgresModelTrackerRepository {
-  constructor(private readonly pool: PgQueryable) {}
+  constructor(
+    private readonly pool: PgQueryable,
+    // 初回の記録が済んだ情報源。model_tracker_sources の行は消えないので、一覧確認のたびに DB へ聞かない
+    private readonly baselinedSourceIds: Set<string> = new Set(),
+  ) {}
 
   /** 通知先チャンネルを設定する。設定済みなら置き換える。 */
   async setChannel(guildId: string, channelId: string): Promise<void> {
@@ -161,6 +165,7 @@ export class PostgresModelTrackerRepository {
          ON CONFLICT (source_id) DO NOTHING`,
         [sourceId],
       );
+      this.baselinedSourceIds.add(sourceId);
       return [];
     }
 
@@ -170,11 +175,18 @@ export class PostgresModelTrackerRepository {
 
   /** その情報源の初回の取得（既存モデルの記録）が済んでいるか。 */
   async hasBaseline(sourceId: string): Promise<boolean> {
+    if (this.baselinedSourceIds.has(sourceId)) {
+      return true;
+    }
     const result = await this.pool.query(
       "SELECT 1 FROM model_tracker_sources WHERE source_id = $1",
       [sourceId],
     );
-    return (result.rowCount ?? 0) > 0;
+    if ((result.rowCount ?? 0) > 0) {
+      this.baselinedSourceIds.add(sourceId);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -238,6 +250,10 @@ export class PostgresModelTrackerRepository {
   }
 
   async markReleased(modelKeys: readonly string[]): Promise<void> {
+    // 印を付けるモデルが無いときは、空の更新を送らない
+    if (modelKeys.length === 0) {
+      return;
+    }
     await this.pool.query(
       `UPDATE model_tracker_models SET released_at = CURRENT_TIMESTAMP
        WHERE model_key = ANY($1::text[]) AND released_at IS NULL`,

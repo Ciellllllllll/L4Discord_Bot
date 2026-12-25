@@ -196,9 +196,9 @@ export async function scanModelTracker(
   sources: readonly ModelTrackerSource[],
   allSources: readonly ModelTrackerSource[],
   rejectedCache: RejectedCandidateCache = createRejectedCandidateCache(),
+  repo: PostgresModelTrackerRepository = new PostgresModelTrackerRepository(ctx.mainPgPool),
 ): Promise<void> {
   // 初回の記録が済んでいるかを先に調べ、情報源側（ChatGPT の欠け検知など）にも渡す
-  const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);
   const baselineStates = await Promise.all(sources.map((source) => repo.hasBaseline(source.id)));
 
   // すべての情報源を同時に取得する。1つが失敗しても、他の情報源の結果は使う
@@ -434,6 +434,8 @@ export function startModelTrackerWatcher(
 ): ModelTrackerWatcherController {
   const sources = createModelTrackerSources(ctx.config);
   const rejectedCache = createRejectedCandidateCache();
+  // ベースライン済みの情報源は増えるだけなので、確認のたびに作り直さず同じリポジトリで覚える
+  const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);
   // 実行中の確認。1つの中断用の部品を使い回すと、通信のたびに関連付けがたまってメモリが増え続けるため、
   // 確認ごとに新しく作る
   let currentScan: { abortController: AbortController; done: Promise<void> } | null = null;
@@ -447,7 +449,14 @@ export function startModelTrackerWatcher(
     const scanSources = selectSourcesForScan(sources, scanIndex);
     scanIndex += 1;
     const abortController = new AbortController();
-    const done = scanModelTracker(ctx, abortController.signal, scanSources, sources, rejectedCache)
+    const done = scanModelTracker(
+      ctx,
+      abortController.signal,
+      scanSources,
+      sources,
+      rejectedCache,
+      repo,
+    )
       .catch((err) => {
         if (!abortController.signal.aborted) {
           ctx.log.warn({ err }, "model tracker scan failed");
