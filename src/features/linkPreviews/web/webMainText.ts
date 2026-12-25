@@ -111,7 +111,9 @@ function extractNormalizedText(node: HtmlNode, maxChars: number, scan: TextScanS
         }
         scan.charCount += 1;
         if (isWhitespaceCode(data.charCodeAt(i))) {
-          if (result.length > 0) hasPendingSpace = true;
+          if (result.length > 0) {
+            hasPendingSpace = true;
+          }
           continue;
         }
         if (hasPendingSpace) {
