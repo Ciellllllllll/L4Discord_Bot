@@ -31,8 +31,9 @@ async function withFixture(run: (fixture: {
   const errors: unknown[] = [];
   const query = {
     select() { return this; }, selectAll() { return this; }, where() { return this; }, orderBy() { return this; },
+    limit() { return this; },
     executeTakeFirst: async () => undefined,
-    execute: async () => history,
+    execute: async () => [...history].reverse(),
   };
   const aiHistoryDb = {
     selectFrom: () => query,
