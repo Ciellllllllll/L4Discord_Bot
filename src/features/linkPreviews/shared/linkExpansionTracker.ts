@@ -67,9 +67,7 @@ export class LinkExpansionTracker {
    */
   private readonly nonceGenerations = new Map<string, number>();
   private reconciling: Promise<void> | undefined;
-  private fullReconcileRequested = false;
-  private readonly retryUpdates = new Set<string>();
-  private readonly retryDeletes = new Set<string>();
+  private fullReconcileNext = false;
   private stopped = false;
 
   constructor(
@@ -334,6 +332,7 @@ export class LinkExpansionTracker {
     });
   }
 
+  /** 元投稿や引用の更新を反映する。失敗したら次の確認を全件にして取り戻す。 */
   async onUpdate(message: { id: string }): Promise<void> {
     if (this.stopped) return;
     try {
@@ -341,23 +340,16 @@ export class LinkExpansionTracker {
       await this.pending.get(message.id)?.catch(() => undefined);
       for (const [id] of rendering) await this.pending.get(id)?.catch(() => undefined);
       const affected = new Map((await this.repository.affected(message.id)).map((source) => [source.message_id, source]));
-      this.retryUpdates.delete(message.id);
       for (const [, session] of rendering) {
         if (session.source) affected.set(session.source.message_id, session.source);
       }
-      const failures: unknown[] = [];
       for (const source of affected.values()) {
-        try { await this.refresh(source); }
-        catch (error) {
-          failures.push(error);
-          // 一時的な失敗は未完了にして毎時確認で取り戻す。循環引用は仕様上無視するので残さない。
-          if (!(error instanceof CyclicQuoteError)) await this.repository.markIncomplete(source.message_id).catch(() => undefined);
-        }
+        await this.refresh(source);
       }
-      const failure = failures.find((error) => !(error instanceof CyclicQuoteError)) ?? failures[0];
-      if (failure) throw failure;
     } catch (error) {
-      if (!(error instanceof CyclicQuoteError)) this.retryUpdates.add(message.id);
+      if (!(error instanceof CyclicQuoteError)) {
+        this.fullReconcileNext = true;
+      }
       throw error;
     }
   }
@@ -383,118 +375,122 @@ export class LinkExpansionTracker {
     })));
   }
 
+  /** 元投稿や引用の削除を反映する。失敗したら次の確認を全件にして取り戻す。 */
   async onDelete(message: { id: string }): Promise<void> {
     if (this.stopped) return;
     try {
-      await this.deleteMessage(message.id);
-      this.retryDeletes.delete(message.id);
+      const inFlight = new Set<string>();
+      if (this.pending.has(message.id)) inFlight.add(message.id);
+      for (const [sourceId, session] of this.sessions) {
+        if (sourceId === message.id || session.references.has(message.id)) {
+          session.deleted.add(message.id);
+          inFlight.add(sourceId);
+        }
+      }
+      await this.removeCardsOfDeletedSource(message.id);
+      const affected = await this.repository.affected(message.id, true);
+      // register()/save() の完了前に届いた削除も、進行中の処理を待ってから探し直す。
+      const ids = new Set([...affected.map((source) => source.message_id), ...inFlight]);
+      for (const id of ids) {
+        await this.serial(id, async () => {
+          const source = await this.repository.source(id);
+          if (!source) return;
+          if (id === message.id) { await this.removeSource(source); return; }
+          for (const record of await this.repository.records(id)) {
+            if (record.quoted_message_id === message.id) await this.remove(record, source.channel_id);
+            else if (record.response_message_id === message.id) await this.repository.forgetResponse(message.id);
+          }
+        });
+      }
     } catch (error) {
-      // 削除処理の一時的な失敗も、次の毎時確認でやり直す。
-      this.retryDeletes.add(message.id);
+      if (!(error instanceof CyclicQuoteError)) {
+        this.fullReconcileNext = true;
+      }
       throw error;
     }
   }
 
-  private async deleteMessage(messageId: string): Promise<void> {
-    const inFlight = new Set<string>();
-    if (this.pending.has(messageId)) inFlight.add(messageId);
-    for (const [sourceId, session] of this.sessions) {
-      if (sourceId === messageId || session.references.has(messageId)) {
-        session.deleted.add(messageId);
-        inFlight.add(sourceId);
-      }
-    }
-    await this.removeCardsOfDeletedSource(messageId);
-    const affected = await this.repository.affected(messageId, true);
-    // register()/save() の完了前に届いた削除も、進行中の処理を待ってから探し直す。
-    const ids = new Set([...affected.map((source) => source.message_id), ...inFlight]);
-    const failures: unknown[] = [];
-    for (const id of ids) {
-      await this.serial(id, async () => {
-        try {
-          const source = await this.repository.source(id);
-          if (!source) return;
-          if (id === messageId) { await this.removeSource(source); return; }
-          for (const record of await this.repository.records(id)) {
-            if (record.quoted_message_id === messageId) await this.remove(record, source.channel_id);
-            else if (record.response_message_id === messageId) await this.repository.forgetResponse(messageId);
-          }
-        } catch (error) {
-          failures.push(error);
-          await this.repository.markIncomplete(id).catch(() => undefined);
-        }
-      });
-    }
-    if (failures.length > 0) throw failures[0];
-  }
-
   /** 起動時と、Discord の新しいセッションで全件を確認する。 */
   async reconcile(): Promise<void> {
-    await this.requestReconcile(true);
-  }
-
-  /** 毎時の定期確認。期限切れの掃除と、未完了の投稿だけの確認を行う。 */
-  async reconcileIncomplete(): Promise<void> {
-    await this.requestReconcile(false);
-  }
-
-  private requestReconcile(full: boolean): Promise<void> {
-    if (this.stopped) return Promise.resolve();
+    if (this.stopped) {
+      return;
+    }
     if (this.reconciling) {
-      // 実行中の確認が終わったら、全件確認をもう一度実行する。
-      if (full) this.fullReconcileRequested = true;
+      this.fullReconcileNext = true;
       return this.reconciling;
     }
-    const run = (async () => {
-      try {
-        let runFull = full;
-        do {
-          this.fullReconcileRequested = false;
-          await this.reconcileOnce(runFull);
-          runFull = this.fullReconcileRequested;
-        } while (!this.stopped && runFull);
-      } finally {
-        this.reconciling = undefined;
-        this.fullReconcileRequested = false;
-      }
-    })();
-    this.reconciling = run;
-    return run;
+    await this.runReconcile(true);
   }
 
+  /** 毎時の定期確認。全件の要求が残っていれば全件、なければ未完了の投稿だけを確認する。 */
+  async reconcileIncomplete(): Promise<void> {
+    if (this.stopped) {
+      return;
+    }
+    if (this.reconciling) {
+      return this.reconciling;
+    }
+    await this.runReconcile(this.fullReconcileNext);
+  }
+
+  /** 定期確認を実行する。全件確認が途中で失敗したら、次の確認も全件にする。 */
+  private async runReconcile(full: boolean): Promise<void> {
+    if (full) {
+      this.fullReconcileNext = false;
+    }
+    const run = this.reconcileOnce(full);
+    this.reconciling = run;
+    try {
+      await run;
+    } catch (error) {
+      if (full) {
+        this.fullReconcileNext = true;
+      }
+      throw error;
+    } finally {
+      this.reconciling = undefined;
+    }
+  }
+
+  /** 期限切れを掃除し、全件または未完了の投稿を1件ずつ確認する。失敗した投稿は未完了にする。 */
   private async reconcileOnce(full: boolean): Promise<void> {
     await this.repository.cleanup();
-    await this.retryFailedEvents();
     let after = "";
     while (!this.stopped) {
-      const sources = full ? await this.repository.page(after) : await this.repository.incompletePage(after);
-      if (sources.length === 0) break;
+      const sources = full
+        ? await this.repository.page(after)
+        : await this.repository.incompletePage(after);
+      if (sources.length === 0) {
+        break;
+      }
       for (const source of sources) {
-        if (this.stopped) return;
-        try { await this.refresh(source); }
-        catch (error) { this.ctx.log.warn({ err: String(error), messageId: source.message_id }, "expansion reconciliation failed"); }
+        if (this.stopped) {
+          return;
+        }
+        try {
+          await this.refresh(source);
+        } catch (error) {
+          this.ctx.log.warn({ err: String(error), messageId: source.message_id },
+            "expansion reconciliation failed");
+          if (!(error instanceof CyclicQuoteError)) {
+            try {
+              await this.repository.markIncomplete(source.message_id);
+            } catch (markError) {
+              this.fullReconcileNext = true;
+              this.ctx.log.warn({ err: String(markError), messageId: source.message_id },
+                "expansion mark incomplete failed");
+            }
+          }
+        }
       }
       after = sources[sources.length - 1]!.message_id;
     }
   }
 
-  private async retryFailedEvents(): Promise<void> {
-    for (const id of [...this.retryUpdates]) {
-      if (this.stopped) return;
-      this.retryUpdates.delete(id);
-      try { await this.onUpdate({ id }); }
-      catch (error) { this.ctx.log.warn({ err: String(error), messageId: id }, "expansion update retry failed"); }
-    }
-    for (const id of [...this.retryDeletes]) {
-      if (this.stopped) return;
-      this.retryDeletes.delete(id);
-      try { await this.onDelete({ id }); }
-      catch (error) { this.ctx.log.warn({ err: String(error), messageId: id }, "expansion delete retry failed"); }
-    }
-  }
-
+  /** 終了時は進行中の描画と定期確認が DB を使い終えるのを待つ。 */
   async stop(): Promise<void> {
     this.stopped = true;
-    await Promise.allSettled([...this.pending.values(), ...(this.reconciling ? [this.reconciling] : [])]);
+    const pending = [...this.pending.values(), ...(this.reconciling ? [this.reconciling] : [])];
+    await Promise.allSettled(pending);
   }
 }
