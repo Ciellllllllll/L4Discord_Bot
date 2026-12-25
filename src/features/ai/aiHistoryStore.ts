@@ -28,6 +28,27 @@ export function shouldIncludeHistoryMeta(metaValue: unknown, mode: AiHistoryMode
   return !isR18 && !isLocalLlm;
 }
 
+// parseHistoryMeta と同じ意味のメタ情報オブジェクトを SQL で組み立てる。
+// 旧形式の JSONB 文字列スカラーは、中身が有効な JSON オブジェクトのときだけ展開する。
+function historyMetaObjectSql() {
+  return sql<Record<string, unknown>>`CASE
+    WHEN jsonb_typeof(meta) = 'object' THEN meta
+    WHEN jsonb_typeof(meta) = 'string' AND ((meta #>> '{}') IS JSON OBJECT) THEN (meta #>> '{}')::jsonb
+    ELSE '{}'::jsonb
+  END`;
+}
+
+// shouldIncludeHistoryMeta と同じ判定を SQL の WHERE 条件として組み立てる。
+function shouldIncludeHistoryMetaSql(mode: AiHistoryMode) {
+  if (mode === "r18") {
+    return sql<boolean>`(${historyMetaObjectSql()} -> 'r18') = 'true'::jsonb`;
+  }
+  return sql<boolean>`(
+    (${historyMetaObjectSql()} -> 'r18') IS DISTINCT FROM 'true'::jsonb
+    AND (${historyMetaObjectSql()} -> 'provider') IS DISTINCT FROM '"local_llm"'::jsonb
+  )`;
+}
+
 function normalizeOptimizerMaxRows(maxRows: number): number {
   if (!Number.isFinite(maxRows) || maxRows < 1) return 0;
   const floored = Math.floor(maxRows);
@@ -155,26 +176,32 @@ export class AiHistoryStore {
     mode: AiHistoryMode,
     maxMessages: number,
   ): Promise<ChatMessage[]> {
+    // 既存の並び順（created_at 昇順、role 降順）の末尾 maxMessages 件を取るため、
+    // 逆向きの並びで必要な件数だけ取得してから昇順に戻す。id は同値時の順序を固定する。
     let query = this.db
       .selectFrom("ai_history")
-      .select(["role", "content", "meta"])
+      .select(["id", "created_at", "role", "content"])
       .where("guild_id", "=", guildId)
       .where("user_id", "=", userId)
-      .orderBy("created_at", "asc")
-      .orderBy("role", "desc");
+      .where("role", "in", ["user", "assistant"])
+      .where(shouldIncludeHistoryMetaSql(mode))
+      .orderBy("created_at", "desc")
+      .orderBy("role", "asc")
+      .orderBy("id", "desc")
+      .limit(maxMessages);
     if (since) {
       query = query.where("created_at", ">", since);
     }
     const rows = await query.execute();
+    rows.reverse();
 
-    const out: ChatMessage[] = [];
-    for (const r of rows) {
-      if (!shouldIncludeHistoryMeta(r.meta, mode)) continue;
-      if (r.role === "user" || r.role === "assistant") {
-        out.push({ role: r.role, content: r.content });
+    const messages: ChatMessage[] = [];
+    for (const row of rows) {
+      if (row.role === "user" || row.role === "assistant") {
+        messages.push({ role: row.role, content: row.content });
       }
     }
-    return out.slice(-maxMessages);
+    return messages;
   }
 
   async appendPair(
@@ -239,12 +266,21 @@ export class AiHistoryStore {
       .where("guild_id", "=", guildId)
       .where("user_id", "=", userId)
       .orderBy("created_at", "asc")
+      .orderBy("id", "asc")
       .execute();
   }
 
   // 履歴管理パネル: 古い順に並べた履歴のうち、指定した範囲を削除し、削除した件数を返す。
   async deleteRanges(guildId: string, userId: string, ranges: { start: number; end: number }[]): Promise<number> {
-    const rows = await this.loadUserRows(guildId, userId);
+    // loadUserRows と同じ順序（created_at 昇順、id 昇順）で id だけを取得し、content の転送を避ける。
+    const rows = await this.db
+      .selectFrom("ai_history")
+      .select(["id"])
+      .where("guild_id", "=", guildId)
+      .where("user_id", "=", userId)
+      .orderBy("created_at", "asc")
+      .orderBy("id", "asc")
+      .execute();
     if (!rows.length || !ranges.length) {
       return 0;
     }
