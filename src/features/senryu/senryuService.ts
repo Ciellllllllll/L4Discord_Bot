@@ -12,6 +12,7 @@ import {
   capLongCharacterRuns,
   containsDiscordTokens,
   containsSpoiler,
+  isPureAsciiText,
   normalizeSenryuText,
   replySenryu,
   stripSpoilerMarkers,
@@ -178,8 +179,14 @@ export async function runSenryuPipeline(
   const content = message.content;
   const spoiler = containsSpoiler(content);
   const stripped = stripSpoilerMarkers(content);
-  const normalized = capLongCharacterRuns(normalizeSenryuText(stripped));
-  const candidate = await detectSenryu(run, normalized);
+  const normalized = normalizeSenryuText(stripped);
+  // 純 ASCII には日本語の読みが付かず川柳候補にならないため、文字種の区切りを入れる前・解析前にスキップする。
+  if (isPureAsciiText(normalized)) {
+    logSkip("ascii_only");
+    return false;
+  }
+  const analysisText = capLongCharacterRuns(normalized);
+  const candidate = await detectSenryu(run, analysisText);
 
   if (!candidate) {
     return false;

@@ -6,6 +6,7 @@ import {
   containsSpoiler,
   countAmbiguousInReading,
   countMora,
+  isPureAsciiText,
   normalizeSenryuText,
   replySenryu,
   SENRYU_MAX_SAME_CHARACTER_RUN,
@@ -75,6 +76,13 @@ async function run(): Promise<void> {
   assert.equal(normalizeSenryuText("ねこが,すき"), "ねこがすき");
   assert.equal(normalizeSenryuText("ねこが すき"), "ねこがすき");
   assert.equal(normalizeSenryuText("ねこが　すき"), "ねこがすき");
+
+  // 純 ASCII だけを解析前のスキップ対象にする。全角英数や日本語混じりは対象外。
+  assert.equal(isPureAsciiText("hello"), true);
+  assert.equal(isPureAsciiText("const x = 1;\nconsole.log(x);"), true);
+  assert.equal(isPureAsciiText("a".repeat(1900)), true);
+  assert.equal(isPureAsciiText("ＡＢＣ"), false);
+  assert.equal(isPureAsciiText("古池やABC"), false);
 
   const runLimit = SENRYU_MAX_SAME_CHARACTER_RUN;
   assert.equal(runLimit, 128);
@@ -275,6 +283,10 @@ async function run(): Promise<void> {
   } as never);
   const poem = "古池や蛙飛び込む水の音";
   assert.equal(await detectSenryuText(poem), "古池や 蛙飛び込む 水の音");
+  // 純 ASCII は読みが付かず候補にならない。全角英数混じりは従来どおり候補になる。
+  assert.equal(await detectSenryuText("hello"), null);
+  assert.equal(await detectSenryuText("const x = 1;\nconsole.log(x);"), null);
+  assert.equal(await detectSenryuText("ＡＢＣ１２３古池や蛙飛び込む水の音"), "古池や 蛙飛び込む 水の音");
   assert.equal(await detectSenryuText(`${poem}${"ア".repeat(200)}`), "古池や 蛙飛び込む 水の音");
   assert.equal(await detectSenryuText(`${"ア".repeat(200)}${poem}`), "古池や 蛙飛び込む 水の音");
   assert.equal(await detectSenryuText("古池やж가蛙飛び込むж가水の音"), null);

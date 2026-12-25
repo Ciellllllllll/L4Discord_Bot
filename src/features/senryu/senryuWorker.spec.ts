@@ -83,6 +83,48 @@ async function withFetch(fetchImpl: typeof fetch, fn: () => Promise<void>): Prom
 }
 
 async function run(): Promise<void> {
+  // 純 ASCII の短文・長文・コードは、日本語解析ワーカーを呼ばずにスキップする。
+  const asciiCases = [
+    "hello",
+    "the quick brown fox ".repeat(90).slice(0, 1900),
+    "const value = 1;\nconsole.log(value);",
+  ];
+  let asciiWorkerCalls = 0;
+  await withFetch(async () => {
+    asciiWorkerCalls += 1;
+    return responseJson({
+      matched: true,
+      text: "unexpected",
+      phrases: ["unexpected", "unexpected", "unexpected"],
+      error: null,
+    });
+  }, async () => {
+    for (const content of asciiCases) {
+      const handled = await runSenryuPipeline(makeCtx(), makeMessage(content), makeRepo());
+      assert.equal(handled, false);
+    }
+  });
+  assert.equal(asciiWorkerCalls, 0);
+
+  // 全角英数や日本語混じりは、純 ASCII ではないため従来どおり解析する。
+  const nonAsciiCases = ["ＡＢＣ１２３", "ＡＢＣ１２３古池や蛙飛び込む水の音", "コードが1行abcある"];
+  let nonAsciiWorkerCalls = 0;
+  await withFetch(async () => {
+    nonAsciiWorkerCalls += 1;
+    return responseJson({
+      matched: true,
+      text: "春風に コードが揺れて バグが咲く",
+      phrases: ["春風に", "コードが揺れて", "バグが咲く"],
+      error: null,
+    });
+  }, async () => {
+    for (const content of nonAsciiCases) {
+      const handled = await runSenryuPipeline(makeCtx(), makeMessage(content), makeRepo());
+      assert.equal(handled, true);
+    }
+  });
+  assert.equal(nonAsciiWorkerCalls, nonAsciiCases.length);
+
   await withFetch(async () => responseJson({
     matched: true,
     text: "春風に コードが揺れて バグが咲く",

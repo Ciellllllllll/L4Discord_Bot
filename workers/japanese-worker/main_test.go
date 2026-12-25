@@ -97,6 +97,28 @@ func TestAnalyzeSenryuExcludedTokens(t *testing.T) {
 	}
 }
 
+func TestAnalyzeSenryuAsciiOnlyNoMatch(t *testing.T) {
+	a := newTestApp(t)
+	cases := []string{
+		"hello",
+		strings.Repeat("the quick brown fox ", 100)[:1900],
+		"const value = 1;\nconsole.log(value);",
+	}
+	for _, content := range cases {
+		body, err := json.Marshal(senryuRequest{Content: content, Rule: []int{5, 7, 5}})
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		rec := postJSON(a.handleSenryu, string(body))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected status: %d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"matched":false`) {
+			t.Fatalf("expected no match for ascii content: %s", rec.Body.String())
+		}
+	}
+}
+
 func postSenryu(t *testing.T, a *app, content string) senryuResponse {
 	t.Helper()
 	payload, err := json.Marshal(senryuRequest{Content: content, Rule: []int{5, 7, 5}})

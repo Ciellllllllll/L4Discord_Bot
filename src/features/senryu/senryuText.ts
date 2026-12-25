@@ -49,6 +49,11 @@ export function normalizeSenryuText(content: string): string {
   return kana.replace(/[\p{P}\p{Z}\p{Cf}]+/gu, "");
 }
 
+// 川柳検出で日本語の読みが付かない純 ASCII 文字列かを返す。
+export function isPureAsciiText(text: string): boolean {
+  return /^[\x00-\x7F]*$/.test(text);
+}
+
 // kuromoji の char.def では GROUP=1 の文字種が長く続くと未知語の候補が2乗に増える。
 // 128 は 5-7-5 の 17 音より十分長く、測定では 128 以上で削減効果が頭打ちだった。
 export const SENRYU_MAX_SAME_CHARACTER_RUN = 128;
