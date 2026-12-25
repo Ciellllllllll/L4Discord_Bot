@@ -208,6 +208,15 @@ export async function recoverYouTubeWatcherVideoCacheReferenceCandidate(
   }
 }
 
+// 保存済みの動画情報が、今回取得した内容と同じかを判定する。
+function hasSamePostContent(stored: YouTubeFeedEntry, entry: YouTubeFeedEntry): boolean {
+  return stored.title === entry.title
+    && stored.channelTitle === entry.channelTitle
+    && stored.publishedAt === entry.publishedAt
+    && stored.videoUrl === entry.videoUrl
+    && stored.thumbnailUrl === entry.thumbnailUrl;
+}
+
 // スキャン処理が使う依存。通知内の翻訳で aiRouter を使う。
 // ai の型は linkPreviews 側の依存型から取り出す (youtubeWatcher → ai は許可リストにないため)。
 type YouTubeWatcherScanDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool" | "db">
@@ -265,12 +274,20 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
     // RSS から消えた公開待ち・送信失敗の動画も再確認し、RSS に残っていれば新しい情報を使う。
     const entries = toUnnotifiedEntries([...new Map([...retryable, ...(feed.ok ? feed.entries : [])]
       .map((entry) => [entry.videoId, entry])).values()], history.sent);
+    // retryable には送信失敗の行も含まれる。失敗から保留への更新は必要なので、保留済みの行だけを残す。
+    const deferredPosts = new Map(retryable
+      .filter((post) => !history.failed.has(post.videoId))
+      .map((post) => [post.videoId, post]));
     for (const entry of entries) {
       let sentToDiscord = false;
       let notification: YouTubeWatcherNotificationResult | undefined;
       try {
         // 確認途中の障害でも、次回のスキャンで再確認できるよう先に保留を保存する。
-        await repo.savePost(subscription.id, entry, { status: "deferred" });
+        // 同じ内容で保留済みなら、毎分のスキャンで同じ行を更新し続けないよう保存を省く。
+        const storedDeferred = deferredPosts.get(entry.videoId);
+        if (!storedDeferred || !hasSamePostContent(storedDeferred, entry)) {
+          await repo.savePost(subscription.id, entry, { status: "deferred" });
+        }
         let playable: boolean;
         try {
           playable = await (deps.isPlayable ?? isYouTubeVideoPubliclyPlayable)(entry.videoId, { timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS });

@@ -24,6 +24,7 @@ const entry = {
 // 実際のスキャンを通し、Discord送信前の保留と、RSSから消えた後の再確認を検証する。
 {
   const posts = new Map<string, { entry: typeof entry; status: string }>();
+  const saves: Array<{ videoId: string; status: string }> = [];
   const sent: string[] = [];
   let releases = 0;
   const subscription = {
@@ -41,6 +42,7 @@ const entry = {
       published_at: video.publishedAt, video_url: video.videoUrl, thumbnail_url: video.thumbnailUrl,
     })) };
     if (sql.startsWith("INSERT INTO youtube_watch_posts")) {
+      saves.push({ videoId: params[1] as string, status: params[8] as string });
       posts.set(params[1] as string, {
         entry: { videoId: params[1], title: params[2], channelTitle: params[3], publishedAt: params[4], videoUrl: params[5], thumbnailUrl: params[6] } as typeof entry,
         status: params[8] as string,
@@ -100,6 +102,48 @@ const entry = {
   await scanYouTubeWatcher(ctx as never, deps);
   assert.equal(sent.length, 4);
   assert.equal(releases, 5);
+
+  // 保留中の動画は毎回再確認し、保存は新規・内容の変更・失敗からの再試行のときだけ行う。
+  const deferredCount = 13;
+  const repeatedScans = 10;
+  const checkedTitles: Array<string | undefined> = [];
+  const deferredDeps = {
+    ...deps,
+    isPlayable: async (videoId: string) => {
+      // 再生状態を確認する時点で、最新の内容が保留として保存済みであることを確かめる。
+      assert.equal(posts.get(videoId)?.status, "deferred");
+      checkedTitles.push(posts.get(videoId)?.entry.title);
+      return false;
+    },
+  };
+  posts.clear();
+  saves.length = 0;
+  feedFails = false;
+  entries = Array.from({ length: deferredCount }, (_, i) => ({
+    ...makeEntry(`deferred-${i}`),
+    publishedAt: "2026-08-06T12:34:56.000Z",
+  }));
+  await scanYouTubeWatcher(ctx as never, deferredDeps);
+  assert.equal(saves.length, deferredCount);
+
+  saves.length = 0;
+  checkedTitles.length = 0;
+  for (let i = 0; i < repeatedScans; i += 1) {
+    await scanYouTubeWatcher(ctx as never, deferredDeps);
+  }
+  assert.equal(checkedTitles.length, deferredCount * repeatedScans);
+  assert.equal(saves.length, 0);
+
+  entries = entries.map((video, i) => i === 0 ? { ...video, title: "変更後のタイトル" } : video);
+  checkedTitles.length = 0;
+  await scanYouTubeWatcher(ctx as never, deferredDeps);
+  assert.deepEqual(saves, [{ videoId: "deferred-0", status: "deferred" }]);
+  assert.ok(checkedTitles.includes("変更後のタイトル"));
+
+  saves.length = 0;
+  posts.get("deferred-1")!.status = "failed";
+  await scanYouTubeWatcher(ctx as never, deferredDeps);
+  assert.deepEqual(saves, [{ videoId: "deferred-1", status: "deferred" }]);
 }
 
 const noPublicWatcher = startYouTubeWatcher({
