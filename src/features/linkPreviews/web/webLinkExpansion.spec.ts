@@ -47,6 +47,28 @@ void test("treats a too deeply nested page as a request failure", async () => {
   assert.equal(result.reason, "request_failed");
 });
 
+void test("treats pages over the parsing limits as a request failure", async () => {
+  const attributes = Array.from({ length: 257 }, (_, i) => `a${i}`).join(" ");
+  const heavyAttributes = `${Array.from({ length: 255 }, (_, i) => `a${i}`).join(" ")} id=0`;
+  const pages = [
+    `<html><head><title>Attrs</title></head><body><div ${attributes}>x</div></body></html>`,
+    `<html><head><title>Weight</title></head><body>`
+      + `<p><b ${heavyAttributes}></p>${"<p>x</p>".repeat(775)}</body></html>`,
+    `<html><head><title>Work</title></head><body>`
+      + `<table>${"x<b></b>".repeat(20_001)}</table></body></html>`,
+  ];
+  for (const html of pages) {
+    const target = { url: "https://news.example/limits" };
+    await assert.rejects(loadWebPage(target, fetcher(html)), RangeError);
+    const [result] = await buildWebReplyPayloads([target], { fetcher: fetcher(html) });
+    assert.equal(result?.status, "error");
+    if (result?.status !== "error") {
+      continue;
+    }
+    assert.equal(result.reason, "request_failed");
+  }
+});
+
 void test("loads pages and reports non-HTML or untitled pages as errors", async () => {
   const target = { url: "https://news.example/post" };
   const ok = await loadWebPage(target, fetcher());

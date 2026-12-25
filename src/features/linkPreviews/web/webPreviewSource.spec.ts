@@ -12,6 +12,15 @@ import {
 
 const TEST_MAX_HTML_DEPTH = 512;
 const TEST_MAX_SCAN_CHARS = 600_000;
+const TEST_MAX_HTML_ATTRIBUTES_PER_TAG = 256;
+const TEST_MAX_CREATED_ELEMENT_WEIGHT = 200_000;
+const TEST_MAX_CHILDREN_LIST_WORK = 200_000_000;
+const TEST_WEIGHT_HEAVY_TAG_COUNT = 778;
+const TEST_WEIGHT_PLAIN_ELEMENT_COUNT = TEST_MAX_CREATED_ELEMENT_WEIGHT - 4
+  - TEST_WEIGHT_HEAVY_TAG_COUNT * (1 + TEST_MAX_HTML_ATTRIBUTES_PER_TAG);
+const TEST_FOSTER_SIBLING_COUNT = 4_987;
+const TEST_FOSTER_INSERTION_COUNT = 15_625;
+const TEST_DETACH_CHILD_COUNT = 20_000;
 
 function nodeBoundaryHtml(outerBrs: number): string {
   const head = `<html><head><title>T</title><meta property="og:title" content="OG">`
@@ -28,6 +37,30 @@ function charBoundaryHtml(spaceCount: number): string {
     + `<meta property="og:description" content="D">`
     + `<meta property="og:image" content="https://e.example/i.png"></head><body>`;
   return `${head}${" ".repeat(spaceCount)}x</body></html>`;
+}
+
+function tagAttributes(count: number): string {
+  return Array.from({ length: count }, (_, i) => `a${i}`).join(" ");
+}
+
+function weightBoundaryHtml(extraElements: number): string {
+  const heavyTag = `<i ${tagAttributes(TEST_MAX_HTML_ATTRIBUTES_PER_TAG)}></i>`;
+  const plainElements = "<i></i>".repeat(TEST_WEIGHT_PLAIN_ELEMENT_COUNT + extraElements);
+  return `<html><head><title>Weight</title></head><body>`
+    + `${heavyTag.repeat(TEST_WEIGHT_HEAVY_TAG_COUNT)}${plainElements}</body></html>`;
+}
+
+function clonedFormattingHtml(paragraphCount: number): string {
+  const attributes = `${Array.from({ length: 255 }, (_, i) => `a${i}`).join(" ")} id=0`;
+  return `<html><head><title>Clone</title></head><body>`
+    + `<p><b ${attributes}></p>${"<p>x</p>".repeat(paragraphCount)}</body></html>`;
+}
+
+function childrenListWorkBoundaryHtml(extraInsertion: boolean): string {
+  const siblings = "<br>".repeat(TEST_FOSTER_SIBLING_COUNT);
+  const insertions = "<i>x</i>".repeat(TEST_FOSTER_INSERTION_COUNT);
+  return `<html><head><title>Work</title></head><body>${siblings}`
+    + `<table>${insertions}${extraInsertion ? "<i>x</i>" : ""}</table></body></html>`;
 }
 
 void test("extracts https links but skips links wrapped in angle brackets", () => {
@@ -328,4 +361,78 @@ void test("shares the scan limits across content root candidates", () => {
   );
   assert.ok(partial);
   assert.equal(partial.text, "b".repeat(100));
+});
+
+void test("accepts attributes at the tag limit and rejects one more on start and end tags", () => {
+  const atLimit = tagAttributes(TEST_MAX_HTML_ATTRIBUTES_PER_TAG);
+  const overLimit = tagAttributes(TEST_MAX_HTML_ATTRIBUTES_PER_TAG + 1);
+  const head = `<html><head><title>Attrs</title></head><body>`;
+  const tail = `</body></html>`;
+
+  // 上限ちょうどの属性は、開始タグでも終了タグでも読み込める
+  for (const body of [
+    `<div ${atLimit}>x</div>`,
+    `<div>x</div ${atLimit}>`,
+  ]) {
+    const page = parseWebPageHtml(`${head}${body}${tail}`, "https://attrs.example/");
+    assert.ok(page);
+    assert.equal(page.title, "Attrs");
+    assert.equal(page.text, "x");
+  }
+
+  // parse5 の Tokenizer が属性を数える _leaveAttrName を呼び続けることも確かめる
+  // parse5 の更新で呼ばれなくなると、上限を1つ超える次の2つが失敗しなくなる
+  assert.throws(
+    () => parseWebPageHtml(`${head}<div ${overLimit}>x</div>${tail}`, "https://attrs.example/"),
+    RangeError,
+  );
+  assert.throws(
+    () => parseWebPageHtml(`${head}<div>x</div ${overLimit}>${tail}`, "https://attrs.example/"),
+    RangeError,
+  );
+});
+
+void test("accepts created element weight at the limit and rejects one more", () => {
+  // 上限ちょうどは読み込めて、1つ超えると失敗する
+  const atLimit = parseWebPageHtml(weightBoundaryHtml(0), "https://weight.example/");
+  assert.ok(atLimit);
+  assert.equal(atLimit.title, "Weight");
+  assert.throws(
+    () => parseWebPageHtml(weightBoundaryHtml(1), "https://weight.example/"),
+    RangeError,
+  );
+});
+
+void test("counts attributes when formatting elements are cloned", () => {
+  // 属性を含む要素の量も、作った量として数える
+  const atLimit = parseWebPageHtml(clonedFormattingHtml(774), "https://clone.example/");
+  assert.ok(atLimit);
+  assert.equal(atLimit.title, "Clone");
+  assert.throws(
+    () => parseWebPageHtml(clonedFormattingHtml(775), "https://clone.example/"),
+    RangeError,
+  );
+});
+
+void test("accepts child list work at the limit and rejects one more", () => {
+  // 上限ちょうどは読み込めて、1つ超えると失敗する
+  assert.equal(
+    TEST_FOSTER_SIBLING_COUNT * TEST_FOSTER_INSERTION_COUNT
+      + (TEST_FOSTER_INSERTION_COUNT * (TEST_FOSTER_INSERTION_COUNT + 1)) / 2,
+    TEST_MAX_CHILDREN_LIST_WORK,
+  );
+  const atLimit = parseWebPageHtml(childrenListWorkBoundaryHtml(false), "https://work.example/");
+  assert.ok(atLimit);
+  assert.equal(atLimit.title, "Work");
+  assert.throws(
+    () => parseWebPageHtml(childrenListWorkBoundaryHtml(true), "https://work.example/"),
+    RangeError,
+  );
+});
+
+void test("counts child list work when detaching nodes", () => {
+  // 子要素を外すときの処理量も数える
+  const html = `<html><head><title>Detach</title></head><body>`
+    + `<a><p>${"<br>".repeat(TEST_DETACH_CHILD_COUNT)}</a></p></body></html>`;
+  assert.throws(() => parseWebPageHtml(html, "https://detach.example/"), RangeError);
 });
