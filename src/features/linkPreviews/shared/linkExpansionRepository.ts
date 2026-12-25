@@ -134,6 +134,15 @@ export class LinkExpansionRepository {
     `, [after, this.botId()])).rows;
   }
 
+  /** 毎時の定期確認で再試行する、未完了 (content_hash IS NULL) の投稿だけを読む。 */
+  async incompletePage(after = ""): Promise<ExpansionSource[]> {
+    return (await this.pool.query<ExpansionSource>(`
+      SELECT * FROM link_expansion_sources
+      WHERE expires_at > CURRENT_TIMESTAMP AND message_id > $1 AND bot_id = $2
+        AND content_hash IS NULL ORDER BY message_id LIMIT 100
+    `, [after, this.botId()])).rows;
+  }
+
   async cleanup(): Promise<void> {
     await this.pool.query("DELETE FROM link_expansion_sources WHERE expires_at <= CURRENT_TIMESTAMP AND bot_id = $1", [this.botId()]);
   }

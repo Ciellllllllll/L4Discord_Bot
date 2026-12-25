@@ -251,8 +251,22 @@ export async function registerClientEventHandlers(
     throw err;
   }
 
+  // 新しいセッション (shardReady) では切断中のイベントが失われるため、全件を確認し直す。
+  // resume 成功 (shardResume) は取りこぼしが再送されるので確認しない。
+  // 起動直後の1回目は起動時の確認と重なるので飛ばす。
+  let initialShardReadySeen = false;
+  const onShardReady = () => {
+    if (!initialShardReadySeen) {
+      initialShardReadySeen = true;
+      return;
+    }
+    void utilitiesBundle.expansions.reconcile().catch((err) => log.warn({ err }, "link expansion reconciliation failed"));
+  };
+  client.on("shardReady", onShardReady);
+
   return {
     shutdown: async () => {
+      client.off("shardReady", onShardReady);
       wrappedTelemetry.stop();
       const WRAPPED_FLUSH_TIMEOUT_MS = 5_000;
       let flushTimeout: ReturnType<typeof setTimeout> | undefined;
