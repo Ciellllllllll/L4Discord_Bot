@@ -5,7 +5,8 @@ import { extractInstagramOgMeta } from "./instagramOgMeta.js";
 
 const SYNTHETIC_HEAD_MIN_BYTES = 160 * 1024;
 const PERFORMANCE_ITERATIONS = 10;
-const MAX_AVERAGE_ELAPSED_MS = 5;
+// 共有 CI ランナーでの並列実行ゆらぎを避けつつ、重い退行を検知できる上限にする。
+const MAX_AVERAGE_ELAPSED_MS = 50;
 
 function referenceExtract(html: string): Record<string, string> {
   const $ = load(html);
