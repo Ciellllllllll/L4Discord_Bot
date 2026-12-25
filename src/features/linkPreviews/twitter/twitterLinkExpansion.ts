@@ -12,7 +12,7 @@ import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import { startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
+import { createInitialPrefix, startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -106,7 +106,8 @@ export async function buildTwitterReplyPayloads(
   const targets = typeof targetsOrLinks[0] === "string"
     ? collectTwitterReplyTargets(targetsOrLinks as readonly string[])
     : targetsOrLinks as readonly TwitterReplyTarget[];
-  const prepared = await Promise.all(targets.map(async (target): Promise<{
+  const notifyInitial = createInitialPrefix<TwitterReplyPayload>(options.onInitial);
+  const preparedPromises = targets.map(async (target): Promise<{
     initial: TwitterReplyPayload;
     finish?: () => Promise<TwitterPreviewPayload>;
   }> => {
@@ -141,9 +142,12 @@ export async function buildTwitterReplyPayloads(
         return payload(built.components, built.state);
       },
     };
-  }));
+  });
+  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
+    notifyInitial(index, item.initial);
+    return item;
+  })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
-  options.onInitial?.(prepared.map(({ initial }) => initial));
   return await finals;
 }
 
@@ -167,7 +171,7 @@ export async function expandTwitterLinks(
 ): Promise<string[]> {
   const build = deps.buildReplyPayloads ?? buildTwitterReplyPayloads;
   const { replyInitial } = deps;
-  const staged = startStagedBuild<TwitterReplyPayload[]>((onInitial) => build(targets, {
+  const staged = startStagedBuild<TwitterReplyPayload>((onInitial) => build(targets, {
     ...(replyInitial ? { onInitial } : {}),
     ...(deps.config ? { config: deps.config } : {}),
     log: deps.log,
@@ -176,8 +180,9 @@ export async function expandTwitterLinks(
   }));
   const initialPayloads = await staged.initial;
   if (initialPayloads && replyInitial) {
-    for (const [index, payload] of initialPayloads.entries()) {
-      if (staged.settled()) break;
+    for (let index = 0; index < targets.length; index += 1) {
+      const payload = await staged.initialAt(index);
+      if (!payload || staged.settled()) break;
       const { detectedSteamLinks: _links, ...replyPayload } = payload as TwitterPreviewPayload;
       await replyInitial(message, `twitter:${index}`, replyPayload);
     }

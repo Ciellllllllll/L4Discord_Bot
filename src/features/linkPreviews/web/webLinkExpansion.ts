@@ -1,4 +1,5 @@
 import type { ExpansionReply } from "../shared/linkExpansionTracker.js";
+import { createInitialPrefix } from "../shared/stagedPreview.js";
 import {
   ButtonStyle,
   ComponentType,
@@ -152,7 +153,8 @@ export async function buildWebReplyPayloads(
   options: WebPreviewBuildOptions = {},
 ): Promise<WebPreviewBuildResult[]> {
   type Prepared = { initial: WebPreviewBuildResult; finish?: () => Promise<WebPreviewBuildResult> };
-  const prepared = await Promise.all(targets.map(async (target): Promise<Prepared> => {
+  const notifyInitial = createInitialPrefix<WebPreviewBuildResult>(options.onInitial);
+  const preparedPromises = targets.map(async (target): Promise<Prepared> => {
     let loaded: WebPageLoadResult;
     try {
       loaded = await loadWebPage(target, options.fetcher);
@@ -189,9 +191,12 @@ export async function buildWebReplyPayloads(
         return success(built.components, built.state);
       },
     };
-  }));
+  });
+  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
+    notifyInitial(index, item.initial);
+    return item;
+  })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
-  options.onInitial?.(prepared.map(({ initial }) => initial));
   return await finals;
 }
 

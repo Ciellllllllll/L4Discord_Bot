@@ -13,7 +13,7 @@ import { SteamStoreClient, type SteamPagePreview, type SteamStoreFetchOptions } 
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, markRetryablePreview } from "../shared/previewMediaDownload.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import { startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
+import { createInitialPrefix, startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   collectPreviewTranslationSegments,
@@ -126,7 +126,8 @@ export async function buildSteamReplyPayloads(
 ): Promise<SteamPreviewPayload[]> {
   const client = options.client ?? new SteamStoreClient(options.log);
   const exchangeRate = await resolveExchangeRate(options);
-  const prepared = await Promise.all(targets.slice(0, 5).map(async (target) => {
+  const notifyInitial = createInitialPrefix<SteamPreviewPayload>(options.onInitial);
+  const preparedPromises = targets.slice(0, 5).map(async (target) => {
     let preview: SteamPagePreview;
     let fetchFailed = false;
     try {
@@ -160,9 +161,12 @@ export async function buildSteamReplyPayloads(
         return payload(built.components, built.state);
       },
     };
-  }));
+  });
+  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
+    notifyInitial(index, item.initial);
+    return item;
+  })));
   const finals = Promise.all(prepared.map(({ finish }) => finish()));
-  options.onInitial?.(prepared.map(({ initial }) => initial));
   return await finals;
 }
 
@@ -186,7 +190,7 @@ export async function sendSteamLinkExpansion(
 ): Promise<void> {
   const build = deps.buildReplyPayloads ?? buildSteamReplyPayloads;
   const { replyInitial } = deps;
-  const staged = startStagedBuild<SteamPreviewPayload[]>((onInitial) => build(targets, {
+  const staged = startStagedBuild<SteamPreviewPayload>((onInitial) => build(targets, {
     ...(replyInitial ? { onInitial } : {}),
     mainPgPool: deps.mainPgPool,
     config: deps.config,
@@ -196,8 +200,9 @@ export async function sendSteamLinkExpansion(
   }));
   const initialPayloads = await staged.initial;
   if (initialPayloads && replyInitial) {
-    for (const [index, payload] of initialPayloads.entries()) {
-      if (staged.settled()) break;
+    for (let index = 0; index < targets.slice(0, 5).length; index += 1) {
+      const payload = await staged.initialAt(index);
+      if (!payload || staged.settled()) break;
       await replyInitial(message, `steam:${index}`, payload);
     }
     deps.onInitialSent?.();

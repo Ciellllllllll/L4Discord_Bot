@@ -19,14 +19,14 @@ export function createWebPreviewSite(
       const targets = allTargets.slice(0, MAX_WEB_PREVIEWS);
       const overflow = allTargets.slice(MAX_WEB_PREVIEWS);
       let results: WebPreviewBuildResult[] = [];
-      let staged: StagedBuild<WebPreviewBuildResult[]> | undefined;
+      let staged: StagedBuild<WebPreviewBuildResult> | undefined;
       return {
         hasTargets: targets.length > 0,
         async build() {
           if (targets.length === 0) {
             return;
           }
-          staged = startStagedBuild<WebPreviewBuildResult[]>((onInitial) => buildReplyPayloads(targets, {
+          staged = startStagedBuild<WebPreviewBuildResult>((onInitial) => buildReplyPayloads(targets, {
             ...(reply.replyInitial ? { onInitial } : {}),
             config: ctx.config,
             log: ctx.log,
@@ -35,7 +35,7 @@ export function createWebPreviewSite(
           }).catch((error: unknown): WebPreviewBuildResult[] => {
             ctx.log.warn({ error: String(error) }, "web preview build failed");
             return [];
-          }));
+          }), (result) => result.status === "success");
           results = await staged.initial ?? await staged.final;
         },
         shouldSuppress: () => results.some((result) => result.status === "success"),
@@ -45,8 +45,9 @@ export function createWebPreviewSite(
           if (results.length > 0 && run.showCards) {
             await runStaged(run, async (initialSent) => {
               if (reply.replyInitial) {
-                for (const [index, result] of results.entries()) {
-                  if (staged?.settled()) break;
+                for (let index = 0; index < targets.length; index += 1) {
+                  const result = await staged?.initialAt(index);
+                  if (!result || staged?.settled()) break;
                   await reply.replyInitial(message, `web:${index}`,
                     result.status === "success" ? result.payload : buildWebFailurePayload(result.target));
                 }

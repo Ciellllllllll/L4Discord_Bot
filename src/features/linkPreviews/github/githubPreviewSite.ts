@@ -24,14 +24,14 @@ export function createGithubPreviewSite(
       const targets = collectGithubReplyTargets(extractGithubLinksFromMessage(message));
       const imageUrlByCanonicalUrl = extractGithubEmbedImageUrls(message);
       let results: GithubPreviewBuildResult[] = [];
-      let staged: StagedBuild<GithubPreviewBuildResult[]> | undefined;
+      let staged: StagedBuild<GithubPreviewBuildResult> | undefined;
       return {
         hasTargets: targets.length > 0,
         async build() {
           if (targets.length === 0) {
             return;
           }
-          staged = startStagedBuild<GithubPreviewBuildResult[]>((onInitial) => buildReplyPayloads(targets, {
+          staged = startStagedBuild<GithubPreviewBuildResult>((onInitial) => buildReplyPayloads(targets, {
             ...(reply.replyInitial ? { onInitial } : {}),
             token: ctx.config.GITHUB_API_TOKEN,
             config: ctx.config,
@@ -42,7 +42,7 @@ export function createGithubPreviewSite(
           }).catch((error: unknown): GithubPreviewBuildResult[] => {
             ctx.log.warn({ error: String(error) }, "github preview build failed");
             return [];
-          }));
+          }), (result) => result.status === "success");
           results = await staged.initial ?? await staged.final;
         },
         shouldSuppress: () => results.some((result) => result.status === "success"),
@@ -50,8 +50,9 @@ export function createGithubPreviewSite(
           if (results.length > 0 && run.showCards) {
             await runStaged(run, async (initialSent) => {
               if (reply.replyInitial) {
-                for (const [index, result] of results.entries()) {
-                  if (staged?.settled()) break;
+                for (let index = 0; index < targets.length; index += 1) {
+                  const result = await staged?.initialAt(index);
+                  if (!result || staged?.settled()) break;
                   await reply.replyInitial(message, `github:${index}`, result.payload);
                 }
                 initialSent();

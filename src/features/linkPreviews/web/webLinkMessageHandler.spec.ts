@@ -2,7 +2,29 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageFlags } from "discord.js";
 import { LinkPreviewMessageHandler } from "../linkPreviewMessageHandler.js";
-import type { WebPreviewBuildResult } from "./webLinkExpansion.js";
+import { LinkExpansionTracker } from "../shared/linkExpansionTracker.js";
+import type { ExpansionRecord, ExpansionSource, LinkExpansionRepository } from "../shared/linkExpansionRepository.js";
+import { buildGithubReplyPayloads } from "../github/githubLinkExpansion.js";
+import { buildWebReplyPayloads, type WebPreviewBuildResult } from "./webLinkExpansion.js";
+import type { WebFetchResult } from "./webPageFetcher.js";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function waitUntil(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 1000 && !condition(); i += 1) await Promise.resolve();
+  assert.equal(condition(), true);
+}
+
+function page(url: string, title: string): WebFetchResult {
+  return {
+    status: "ok",
+    response: { status: 200, finalUrl: url, contentType: "text/html", body: Buffer.from(`<title>${title}</title>`) },
+  };
+}
 
 function createCtx(): unknown {
   return {
@@ -108,4 +130,296 @@ void test("does not treat suppressed or dedicated links as generic web links", (
   const handler = new LinkPreviewMessageHandler(createCtx() as never, { lateEmbedWatcher: null });
   assert.equal(handler.hasLinks(message("<https://quiet.example/>").value as never), false);
   assert.equal(handler.hasLinks(message("https://example.com/cat.gif").value as never), false);
+});
+
+void test("sends ready web cards in order while a later link is pending, once as an initial card and once as final", async () => {
+  const gates = new Map<string, ReturnType<typeof deferred<WebFetchResult>>>();
+  const fetcher = (url: string) => {
+    const gate = deferred<WebFetchResult>();
+    gates.set(url, gate);
+    return gate.promise;
+  };
+  const initialKeys: string[] = [];
+  const finalKeys: string[] = [];
+  const labels: string[] = [];
+  const { value } = message("https://a.example/ https://b.example/ https://c.example/");
+  const run = new LinkPreviewMessageHandler(createCtx() as never, {
+    replyInitial: async (_message, key, payload) => {
+      initialKeys.push(key);
+      labels.push(JSON.stringify(payload).match(/Page ([ABC])/)?.[1] ?? "?");
+      return true;
+    },
+    replyExpansion: async (_message, key) => { finalKeys.push(key); return { id: key } as never; },
+    buildWebReplyPayloads: (targets, options) => buildWebReplyPayloads(targets, {
+      ...options, fetcher, translate: async () => ({ translations: {} }),
+    }),
+    suppressLateEmbeds: async () => undefined,
+    lateEmbedWatcher: null,
+  }).onMessage(value as never);
+  await waitUntil(() => gates.size === 3);
+  gates.get("https://a.example/")!.resolve(page("https://a.example/", "Page A"));
+  await waitUntil(() => initialKeys.length === 1);
+  assert.deepEqual(initialKeys, ["web:0"]);
+  assert.deepEqual(finalKeys, []);
+  gates.get("https://c.example/")!.resolve(page("https://c.example/", "Page C"));
+  await waitUntil(() => gates.size === 3);
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  assert.deepEqual(initialKeys, ["web:0"], "web:2 waits for web:1 to finish");
+  gates.get("https://b.example/")!.resolve(page("https://b.example/", "Page B"));
+  await waitUntil(() => finalKeys.length === 3);
+  await run;
+  assert.deepEqual(initialKeys, ["web:0", "web:1", "web:2"]);
+  assert.deepEqual(finalKeys, ["web:0", "web:1", "web:2"]);
+  assert.deepEqual(labels, ["A", "B", "C"]);
+});
+
+void test("keeps a failed web link in order and marks its final card as retryable", async () => {
+  const gates = new Map<string, ReturnType<typeof deferred<WebFetchResult>>>();
+  const fetcher = (url: string) => {
+    const gate = deferred<WebFetchResult>();
+    gates.set(url, gate);
+    return gate.promise;
+  };
+  const initialKeys: string[] = [];
+  const finalRetries: Array<[string, boolean | undefined]> = [];
+  const payloads = new Map<string, string>();
+  const { value } = message("https://a.example/ https://b.example/ https://c.example/");
+  const run = new LinkPreviewMessageHandler(createCtx() as never, {
+    replyInitial: async (_message, key, payload) => {
+      initialKeys.push(key);
+      payloads.set(key, JSON.stringify(payload));
+      return true;
+    },
+    replyExpansion: async (_message, key, payload, _quoted, options) => {
+      finalRetries.push([key, options?.retry]);
+      payloads.set(key, JSON.stringify(payload));
+      return { id: key } as never;
+    },
+    buildWebReplyPayloads: (targets, options) => buildWebReplyPayloads(targets, {
+      ...options, fetcher, translate: async () => ({ translations: {} }),
+    }),
+    suppressLateEmbeds: async () => undefined,
+    lateEmbedWatcher: null,
+  }).onMessage(value as never);
+  await waitUntil(() => gates.size === 3);
+  gates.get("https://a.example/")!.resolve(page("https://a.example/", "Page A"));
+  await waitUntil(() => initialKeys.length === 1);
+  gates.get("https://b.example/")!.resolve({ status: "error", reason: "timeout" });
+  await waitUntil(() => initialKeys.length === 2);
+  assert.match(payloads.get("web:1") ?? "", /ページの情報を取得できませんでした/);
+  gates.get("https://c.example/")!.resolve(page("https://c.example/", "Page C"));
+  await waitUntil(() => finalRetries.length === 3);
+  await run;
+  assert.deepEqual(initialKeys, ["web:0", "web:1", "web:2"]);
+  assert.deepEqual(finalRetries, [["web:0", false], ["web:1", true], ["web:2", false]]);
+});
+
+void test("sends an earlier site's card before a later site's first link resolves and keeps site order", async () => {
+  const gates = new Map<string, ReturnType<typeof deferred<WebFetchResult>>>();
+  const fetcher = (url: string) => {
+    const gate = deferred<WebFetchResult>();
+    gates.set(url, gate);
+    return gate.promise;
+  };
+  const initialKeys: string[] = [];
+  const translationGate = deferred<void>();
+  const translate = async () => {
+    await translationGate.promise;
+    return { translations: {} };
+  };
+  const { value } = message("https://github.com/octo/gh1 https://a.example/ https://b.example/");
+  const run = new LinkPreviewMessageHandler(createCtx() as never, {
+    replyInitial: async (_message, key) => { initialKeys.push(key); return true; },
+    replyExpansion: async (_message, key) => ({ id: key }) as never,
+    buildWebReplyPayloads: (targets, options) => buildWebReplyPayloads(targets, {
+      ...options, fetcher, translate,
+    }),
+    buildGithubReplyPayloads: (targets, options) => buildGithubReplyPayloads(targets, {
+      ...options,
+      translate,
+      client: {
+        fetchPreview: async (target) => ({
+          status: "ok",
+          preview: {
+            kind: "repository", canonicalUrl: target.canonicalUrl, owner: target.owner,
+            repository: target.repository, title: `${target.owner}/${target.repository}`,
+            description: "", author: { name: target.owner }, stats: {},
+          },
+        }),
+      },
+    }),
+    suppressLateEmbeds: async () => undefined,
+    lateEmbedWatcher: null,
+  }).onMessage(value as never);
+  await waitUntil(() => gates.size === 2 && initialKeys.length === 1);
+  assert.deepEqual(initialKeys, ["github:0"], "the web link is still pending");
+  gates.get("https://a.example/")!.resolve(page("https://a.example/", "Page A"));
+  await waitUntil(() => initialKeys.length === 2);
+  assert.deepEqual(initialKeys, ["github:0", "web:0"]);
+  gates.get("https://b.example/")!.resolve(page("https://b.example/", "Page B"));
+  await waitUntil(() => initialKeys.length === 3);
+  assert.deepEqual(initialKeys, ["github:0", "web:0", "web:1"]);
+  translationGate.resolve();
+  await run;
+});
+
+type FakeMessage = {
+  id: string;
+  guildId: string | null;
+  channelId: string;
+  content: string;
+  components: unknown[];
+  createdTimestamp: number;
+  flags: { has(flag: number): boolean };
+};
+type FakeSource = FakeMessage & {
+  guild: { id: string; premiumTier: number };
+  author: { bot: boolean; id: string };
+  embeds: unknown[];
+  attachments: Map<unknown, unknown>;
+  suppressEmbeds(value: boolean): Promise<void>;
+  reply(payload: unknown): Promise<FakeMessage>;
+  fetch(): Promise<FakeMessage>;
+};
+type FakeReply = FakeMessage & {
+  flags: { has(flag: number): boolean };
+  edit(update: { components?: unknown[] }): Promise<FakeMessage>;
+  delete(): Promise<void>;
+  fetch(): Promise<FakeMessage>;
+};
+
+function trackedWebFixture(content: string, fetcher: (url: string) => Promise<WebFetchResult>) {
+  const messages = new Map<string, FakeMessage>();
+  const payloads: string[] = [];
+  const deleted: string[] = [];
+  let sequence = 0;
+  const source: FakeSource = {
+    id: "source-1", guildId: "guild-1", guild: { id: "guild-1", premiumTier: 0 }, channelId: "channel-1",
+    author: { bot: false, id: "user-1" }, content, embeds: [], components: [], attachments: new Map(),
+    createdTimestamp: Date.now(), flags: { has: () => false },
+    suppressEmbeds: async () => undefined,
+    reply: async (payload: unknown) => {
+      const id = `reply-${++sequence}`;
+      payloads.push(JSON.stringify(payload));
+      const response: FakeReply = {
+        id, guildId: null, channelId: "channel-1", content: "",
+        components: (payload as { components?: unknown[] }).components ?? [], createdTimestamp: Date.now(),
+        flags: { has: (flag: number) => flag === MessageFlags.IsComponentsV2 },
+        edit: async (update: { components?: unknown[] }) => { response.components = update.components ?? []; return response; },
+        delete: async () => { deleted.push(id); messages.delete(id); },
+        fetch: async () => response,
+      };
+      messages.set(id, response);
+      return response;
+    },
+    fetch: async () => {
+      const latest = messages.get(source.id);
+      if (!latest) throw Object.assign(new Error("Unknown Message"), { code: 10008 });
+      return latest;
+    },
+  };
+  messages.set(source.id, source);
+  const channel = {
+    isTextBased: () => true, isDMBased: () => false,
+    messages: { fetch: async (input: string | { message: string }) => {
+      const id = typeof input === "string" ? input : input.message;
+      const found = messages.get(id);
+      if (!found) throw Object.assign(new Error("Unknown Message"), { code: 10008 });
+      return found;
+    } },
+  };
+  const sources = new Map<string, ExpansionSource>();
+  const records = new Map<string, ExpansionRecord[]>();
+  const repository = {
+    async source(id: string) {
+      const row = sources.get(id);
+      return row && row.expires_at.getTime() > Date.now() ? row : undefined;
+    },
+    async register(message: { id: string; channelId: string; guildId: string }) {
+      if (!sources.has(message.id)) {
+        sources.set(message.id, {
+          bot_id: "bot", message_id: message.id, channel_id: message.channelId, guild_id: message.guildId,
+          content_hash: null, expires_at: new Date(Date.now() + 86_400_000),
+        });
+      }
+      return sources.get(message.id);
+    },
+    async records(id: string) { return [...(records.get(id) ?? [])]; },
+    async save(record: ExpansionRecord) {
+      const list = (records.get(record.source_message_id) ?? []).filter((row) => row.expansion_key !== record.expansion_key);
+      records.set(record.source_message_id, [...list, record]);
+    },
+    async markRendered(id: string, hash: string) { const row = sources.get(id); if (row) row.content_hash = hash; },
+    async markIncomplete(id: string) { const row = sources.get(id); if (row) row.content_hash = null; },
+    async forgetResponse(id: string) {
+      for (const [sourceId, list] of records) records.set(sourceId, list.filter((row) => row.response_message_id !== id));
+    },
+    async forgetSource(id: string) { records.delete(id); sources.delete(id); },
+    async affected(id: string, includeResponses = false) {
+      const ids = new Set<string>([id]);
+      for (const [sourceId, list] of records) {
+        if (list.some((row) => row.quoted_message_id === id || (includeResponses && row.response_message_id === id))) ids.add(sourceId);
+      }
+      return [...sources.values()].filter((row) => ids.has(row.message_id));
+    },
+  } as unknown as LinkExpansionRepository;
+  const base = createCtx() as { config: unknown; db: unknown; log: unknown };
+  const ctx = { ...base, client: { channels: { fetch: async () => channel } } };
+  const tracker = new LinkExpansionTracker(ctx as never, repository, async (message) => { await handler.onMessage(message); });
+  const handler = new LinkPreviewMessageHandler(ctx as never, {
+    replyExpansion: tracker.reply, replyInitial: tracker.replyInitial, deferExpansion: tracker.defer,
+    buildWebReplyPayloads: (targets, options) => buildWebReplyPayloads(targets, {
+      ...options, fetcher, translate: async () => ({ translations: {} }),
+    }),
+    suppressLateEmbeds: async () => undefined,
+    lateEmbedWatcher: null,
+  });
+  return { source, messages, payloads, deleted, tracker };
+}
+
+void test("deleting the source while a slow link is pending removes early cards and posts nothing later", async () => {
+  const gates = new Map<string, ReturnType<typeof deferred<WebFetchResult>>>();
+  const fetcher = (url: string) => {
+    const gate = deferred<WebFetchResult>();
+    gates.set(url, gate);
+    return gate.promise;
+  };
+  const fixture = trackedWebFixture("https://a.example/ https://b.example/ https://c.example/", fetcher);
+  const run = fixture.tracker.onCreate(fixture.source as never);
+  await waitUntil(() => gates.size === 3);
+  gates.get("https://a.example/")!.resolve(page("https://a.example/", "Page A"));
+  await waitUntil(() => fixture.payloads.length === 1);
+  fixture.messages.delete(fixture.source.id);
+  const deletion = fixture.tracker.onDelete({ id: fixture.source.id });
+  gates.get("https://b.example/")!.resolve(page("https://b.example/", "Page B"));
+  gates.get("https://c.example/")!.resolve(page("https://c.example/", "Page C"));
+  await Promise.all([run, deletion]);
+  assert.equal(fixture.payloads.length, 1);
+  assert.deepEqual(fixture.deleted, ["reply-1"]);
+  assert.deepEqual([...fixture.messages.keys()], []);
+});
+
+void test("editing the source while a slow link is pending replaces early cards with only the edited link's card", async () => {
+  const gates = new Map<string, ReturnType<typeof deferred<WebFetchResult>>>();
+  const fetcher = (url: string) => {
+    if (url === "https://e.example/") return Promise.resolve(page(url, "Page E"));
+    const gate = deferred<WebFetchResult>();
+    gates.set(url, gate);
+    return gate.promise;
+  };
+  const fixture = trackedWebFixture("https://a.example/ https://b.example/ https://c.example/", fetcher);
+  const run = fixture.tracker.onCreate(fixture.source as never);
+  await waitUntil(() => gates.size === 3);
+  gates.get("https://a.example/")!.resolve(page("https://a.example/", "Page A"));
+  await waitUntil(() => fixture.payloads.length === 1);
+  const edited: FakeSource = { ...fixture.source, content: "https://e.example/" };
+  fixture.messages.set(fixture.source.id, edited);
+  const update = fixture.tracker.onUpdate(edited as never);
+  gates.get("https://b.example/")!.resolve(page("https://b.example/", "Page B"));
+  gates.get("https://c.example/")!.resolve(page("https://c.example/", "Page C"));
+  await Promise.all([run, update]);
+  const live = [...fixture.messages.values()].filter((entry) => entry.id !== fixture.source.id);
+  assert.equal(live.length, 1);
+  assert.match(JSON.stringify(live[0]!.components), /Page E/);
+  assert.equal(JSON.stringify(live[0]!.components).includes("Page A"), false);
 });

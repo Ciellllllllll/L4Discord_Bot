@@ -45,11 +45,11 @@ export async function sendInitialYouTubeDrafts(
   if (!replyInitial) {
     return [];
   }
-  const drafts = await Promise.all(items.map((item) => loadDraft(item)));
-  for (const [index, draft] of drafts.entries()) {
-    if (draft.payload) {
-      await replyInitial(message, `youtube:${index}`, draft.payload);
-    }
+  const drafts: YouTubeDraft[] = [];
+  for (const [index, pending] of items.map((item) => loadDraft(item)).entries()) {
+    const draft = await pending;
+    drafts.push(draft);
+    if (draft.payload) await replyInitial(message, `youtube:${index}`, draft.payload);
   }
   onInitialSent?.(drafts.flatMap((draft) => draft.steamLinks));
   return drafts;

@@ -1,4 +1,5 @@
 import type { ExpansionReply } from "../shared/linkExpansionTracker.js";
+import { createInitialPrefix } from "../shared/stagedPreview.js";
 import {
   ButtonStyle,
   ComponentType,
@@ -151,7 +152,8 @@ export async function buildGithubReplyPayloads(
     all.findIndex((candidate) => candidate.canonicalUrl === target.canonicalUrl) === index
   )).slice(0, 5);
   type Prepared = { initial: GithubPreviewBuildResult; finish?: () => Promise<GithubPreviewBuildResult> };
-  const prepared = await Promise.all(uniqueTargets.map(async (target): Promise<Prepared> => {
+  const notifyInitial = createInitialPrefix<GithubPreviewBuildResult>(options.onInitial);
+  const preparedPromises = uniqueTargets.map(async (target): Promise<Prepared> => {
     const failure = (reason: GithubApiErrorReason): GithubPreviewBuildResult => (
       { target, status: "error", reason, payload: buildGithubFailurePayload(target, reason) }
     );
@@ -190,9 +192,12 @@ export async function buildGithubReplyPayloads(
     } catch (error) {
       return { initial: buildFailure(error) };
     }
-  }));
+  });
+  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
+    notifyInitial(index, item.initial);
+    return item;
+  })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
-  options.onInitial?.(prepared.map(({ initial }) => initial));
   return await finals;
 }
 

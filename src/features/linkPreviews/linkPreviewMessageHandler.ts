@@ -16,6 +16,7 @@ import type {
   LinkPreviewHandlerDeps,
   LinkPreviewReplyDeps,
   LinkPreviewRun,
+  LinkPreviewSession,
   LinkPreviewSite,
 } from "./shared/linkPreviewSite.js";
 import { refreshPreviewTranslationState } from "./shared/previewTranslationRefresh.js";
@@ -102,12 +103,12 @@ export class LinkPreviewMessageHandler {
     }
 
     // 公式 Embed を抑制する前に済ませる準備と、カードの生成を同時に進める。
+    const builds = sessions.map((session) => Promise.resolve(session.build?.()).catch(() => undefined));
     const prepare = async (): Promise<void> => {
       for (const session of sessions) await session.prepare?.();
     };
-    await Promise.all([prepare(), ...sessions.map((session) => session.build?.())]);
-
-    const showCards = sessions.some((session) => session.shouldSuppress());
+    await prepare();
+    const showCards = await this.waitForShowCards(sessions, builds);
     // 抑制の完了を待たずにカードを送る。抑制できたかは、遅れて付く Embed を確認するときに見る。
     const suppression = showCards ? this.suppressOfficialEmbeds(message) : Promise.resolve(false);
     const run: LinkPreviewRun = {
@@ -123,7 +124,8 @@ export class LinkPreviewMessageHandler {
     // サイトの一覧の順番にカードを送る。
     let sentCardsHere = false;
     try {
-      for (const session of sessions) {
+      for (const [index, session] of sessions.entries()) {
+        if (session.build) await builds[index];
         if (await session.expand(run)) {
           sentCardsHere = true;
         }
@@ -140,6 +142,18 @@ export class LinkPreviewMessageHandler {
       await run.recheckLateEmbeds();
     }
     if (this.tracked) await Promise.all(run.backgroundTasks);
+  }
+
+  // いずれかのサイトがカードを出すと決まるまで待つ。build が済んだサイトから順に判定する。
+  private waitForShowCards(sessions: readonly LinkPreviewSession[], builds: readonly Promise<void>[]): Promise<boolean> {
+    if (sessions.some((session) => session.shouldSuppress())) return Promise.resolve(true);
+    let remaining = builds.length;
+    return new Promise((resolve) => {
+      for (const build of builds) void build.then(() => {
+        if (sessions.some((session) => session.shouldSuppress())) resolve(true);
+        else if ((remaining -= 1) === 0) resolve(false);
+      });
+    });
   }
 
   // 公式 Embed を抑制し、成功したかを返す。失敗した投稿（権限不足など）では、
