@@ -4,6 +4,7 @@ import { shutdownDetecterService } from "../features/detecter/detecterService.js
 import { shutdownExecutionFlowRuntime } from "../features/execution/executionFlow.js";
 import { shutdownTimeoutExtendFlowRuntime } from "../features/execution/timeoutExtendFlow.js";
 import { stopAutoModerationTimers } from "../features/moderation/autoModerationMessage.js";
+import { shutdownRaidModeRuntime } from "../features/moderation/raidMode.js";
 import {
   startPendingModmailTicketCleanup,
   stopPendingModmailTicketCleanup,
@@ -98,7 +99,11 @@ export function stopFeatureTimers(): void {
 /** Discord client を閉じる前に、処罰系フローが保持する期限タイマーと対象ロックを解放する。 */
 export async function shutdownModerationFlowRuntimes(): Promise<void> {
   shutdownDetecterService();
-  await Promise.all([shutdownExecutionFlowRuntime(), shutdownTimeoutExtendFlowRuntime()]);
+  await Promise.all([
+    shutdownExecutionFlowRuntime(),
+    shutdownTimeoutExtendFlowRuntime(),
+    shutdownRaidModeRuntime(),
+  ]);
 }
 
 export function createRuntimeResourceLifecycle(options: {

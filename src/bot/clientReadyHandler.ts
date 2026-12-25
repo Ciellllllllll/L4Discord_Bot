@@ -11,6 +11,7 @@ import {
 import type { createRuntimeResourceLifecycle } from "./runtimeLifecycle.js";
 import type { UtilitiesMessageBundle } from "../features/utilities/utilitiesMessage.js";
 import { reconcilePanelsForGuild } from "../features/panelHub/panelService.js";
+import { reconcileRaidModeOnReady } from "../features/moderation/raidMode.js";
 import { restoreModmailUiState } from "../features/modmail/modmailRestore.js";
 import { reconcileExecutionFlows } from "../features/execution/executionFlow.js";
 import { reconcileTimeoutExtendFlows } from "../features/execution/timeoutExtendFlow.js";
@@ -61,6 +62,8 @@ export function registerClientReadyHandler(
     } else {
       log.info({ guildId: g.id, guildName: g.name }, "target guild resolved");
       const startupReport = new StartupReport(log, g.id);
+      await startupReport.run("raid mode reconciliation", () => reconcileRaidModeOnReady(ctx, g));
+      if (lifecycle.isClosed()) return;
       await startupReport.run("panel reconciliation", () => reconcilePanelsForGuild(ctx, g.id));
       if (lifecycle.isClosed()) return;
       await startupReport.run("modmail UI restore", () => restoreModmailUiState(ctx));

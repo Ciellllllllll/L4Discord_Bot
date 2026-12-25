@@ -30,7 +30,10 @@ import {
 } from "../features/steam/steamExchangeRateRepository.js";
 import { prepareMessageAttachmentStorePostgres } from "../features/messageLog/messageAttachmentArchive.js";
 import { ensurePostgresMessageLogsSchema } from "../features/messageLog/messageLogsSchema.js";
-import { ensurePostgresAutomoderationSchema } from "../features/moderation/automodSchema.js";
+import {
+  ensurePostgresAutomoderationSchema,
+  ensurePostgresRaidSessionSchema,
+} from "../features/moderation/automodSchema.js";
 import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchiSchema.js";
 import { destroyReminderDb } from "../features/reminders/reminderDb.js";
 import { ensurePostgresReminderSchema } from "../features/reminders/reminderDbSchema.js";
@@ -174,7 +177,15 @@ async function createDatabaseRuntimeUnsafe(
   ]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }], log);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }], log);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AUTOMOD_SCHEMA, [{ version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema }], log);
+  await migrateTemporarySchema(
+    config.DATABASE_URL,
+    config.POSTGRES_AUTOMOD_SCHEMA,
+    [
+      { version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema },
+      { version: 2, name: "raid_sessions", apply: ensurePostgresRaidSessionSchema },
+    ],
+    log,
+  );
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [{ version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema }], log);
   await applyPostgresMigrations(vcTimePgPool, [
     { version: 1, name: "vc_time_sessions_initial", apply: ensurePostgresVcTimeSchema },

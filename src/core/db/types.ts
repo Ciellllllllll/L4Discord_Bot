@@ -375,8 +375,20 @@ export interface AutomodGuildSettingsRow {
   updated_at: Date;
 }
 
+export type RaidSessionPhase = "active" | "restoring";
+
+export interface RaidSessionsRow {
+  guild_id: string;
+  phase: RaidSessionPhase;
+  started_at: Date;
+  started_by: string | null;
+  invites_were_paused: boolean;
+  permission_snapshot: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
+}
+
 export interface AutomoderationDatabase {
   automod_guild_settings: AutomodGuildSettingsRow;
+  raid_sessions: RaidSessionsRow;
 }
 
 // リマインダーハブ専用（既定: data/reminder.db）

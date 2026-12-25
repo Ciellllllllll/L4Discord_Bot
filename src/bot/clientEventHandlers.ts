@@ -12,6 +12,7 @@ import { cancelPendingRepliesBySource, routeModmailGuildThreadMessage } from "..
 import { handleModmailDmMessage } from "../features/modmail/modmailService.js";
 import { handleAutoModerationMessage } from "../features/moderation/autoModerationMessage.js";
 import { handleEmojiGuardMessage, handleEmojiGuardReaction } from "../features/moderation/emojiGuard.js";
+import { consumeRaidKickedMember, handleRaidMemberAdd } from "../features/moderation/raidMode.js";
 import { handlePacchiMessage } from "../features/pacchi/pacchiMessageHandler.js";
 import { handleSenryuMessage } from "../features/senryu/senryuMessageHandler.js";
 import {
@@ -219,12 +220,26 @@ export async function registerClientEventHandlers(
     }
   });
 
+  client.on("guildMemberAdd", async (member) => {
+    try {
+      if (member.guild.id !== config.GUILD_ID) return;
+      await handleRaidMemberAdd(member, ctx);
+    } catch (err) {
+      log.error({ err }, "guildMemberAdd");
+    }
+  });
+
   client.on("guildMemberRemove", async (member) => {
     try {
       if (member.guild.id !== config.GUILD_ID) return;
-      await getDetecterService(ctx).onGuildMemberRemove(member);
+      const wasRaidKicked = consumeRaidKickedMember(member.guild.id, member.id);
+      if (!wasRaidKicked) {
+        await getDetecterService(ctx).onGuildMemberRemove(member);
+      }
       await endOpenVcSessionForMemberPostgres(vcTimePgPool, member.guild.id, member.id);
-      await sendMemberLeaveEmbed(ctx, member);
+      if (!wasRaidKicked) {
+        await sendMemberLeaveEmbed(ctx, member);
+      }
     } catch (err) {
       log.error({ err }, "guildMemberRemove");
     }
