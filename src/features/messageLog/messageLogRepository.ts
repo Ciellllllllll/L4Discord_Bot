@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { normalizeSnowflake, snowflakeToBigInt } from "../../core/snowflake.js";
-import { lookupStoredAttachmentsMapPostgres, type StoredAttachmentRow } from "./messageAttachmentArchive.js";
+import type { StoredAttachmentRow } from "./messageAttachmentArchive.js";
 import {
   describeLogType,
   resolveAttachmentCount,
@@ -126,22 +126,66 @@ function formatExportEntry(
   return lines.join("\n");
 }
 
+type ExportStoredAttachmentRow = StoredAttachmentRow & {
+  guild_id: string;
+  message_id: string;
+};
+
+// 書き出すログの (guild_id, message_id) ごとに保存済み添付を1クエリでまとめて取得する。
+async function lookupExportStoredAttachments(
+  pool: Pool,
+  rows: LogRow[],
+): Promise<Map<string, Map<string, StoredAttachmentRow>>> {
+  const maps = new Map<string, Map<string, StoredAttachmentRow>>();
+
+  // 照合する (guild_id, message_id) の組を重複なしで集める
+  const guildIds: string[] = [];
+  const messageIds: string[] = [];
+  const seenKeys = new Set<string>();
+  for (const row of rows) {
+    const guildId = snowflakeFromDb(row.guild_id);
+    const messageId = snowflakeFromDb(row.message_id);
+    if (!guildId || !messageId) {
+      continue;
+    }
+    const key = `${guildId}:${messageId}`;
+    if (seenKeys.has(key)) {
+      continue;
+    }
+    seenKeys.add(key);
+    guildIds.push(guildId);
+    messageIds.push(messageId);
+  }
+  if (guildIds.length === 0) {
+    return maps;
+  }
+
+  // 対象の添付を1回のクエリで取得し、guild:message のキーでまとめる
+  const result = await pool.query<ExportStoredAttachmentRow>(
+    `SELECT guild_id, message_id, attachment_id, filename, content_type, size_bytes, kind, storage_relpath, sha256_hex
+     FROM message_log_attachment_files
+     WHERE (guild_id, message_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+     ORDER BY attachment_id`,
+    [guildIds, messageIds],
+  );
+  for (const attachment of result.rows) {
+    const key = `${attachment.guild_id}:${attachment.message_id}`;
+    const storedMap = maps.get(key) ?? new Map<string, StoredAttachmentRow>();
+    storedMap.set(attachment.attachment_id, attachment);
+    maps.set(key, storedMap);
+  }
+  return maps;
+}
+
 export async function buildExportTextPostgres(
   pool: Pool | undefined,
   session: SearchSession,
   rows: LogRow[],
   total: number,
 ): Promise<string> {
-  const maps = new Map<string, Map<string, StoredAttachmentRow>>();
-  if (pool) {
-    for (const row of rows) {
-      const gid = snowflakeFromDb(row.guild_id);
-      const mid = snowflakeFromDb(row.message_id);
-      if (!gid || !mid) continue;
-      const key = `${gid}:${mid}`;
-      if (!maps.has(key)) maps.set(key, await lookupStoredAttachmentsMapPostgres(pool, gid, mid));
-    }
-  }
+  const maps = pool
+    ? await lookupExportStoredAttachments(pool, rows)
+    : new Map<string, Map<string, StoredAttachmentRow>>();
   const header = [
     "メッセージログ出力",
     `生成日時: ${new Date().toISOString()}`,
