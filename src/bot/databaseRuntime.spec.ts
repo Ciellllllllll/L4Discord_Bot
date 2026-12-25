@@ -7,9 +7,12 @@ import { sql } from "kysely";
 import pino from "pino";
 import { loadConfig } from "../core/config.js";
 import { createPgPool, quotePgIdent } from "../core/db/postgres.js";
-import { ensurePostgresMainSchema } from "../core/db/postgresMainSchema.js";
+import { ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../core/guildSettings.js";
 import { PostgresPacchiRepository } from "../features/pacchi/postgresPacchiRepository.js";
+import { ensurePostgresReminderSchema, migratePostgresReminderDueIndex } from "../features/reminders/reminderDbSchema.js";
+import { ensurePostgresTicketDatabaseSchema, migratePostgresModmailThreadIndexes } from "../features/tickets/ticketDbSchema.js";
+import { ensurePostgresVcTimeSchema, migratePostgresVcTimeRankingIndex } from "../features/vc/vcTimeSchema.js";
 import { getOptionalPostgresTestUrl } from "../test/postgresTestEnv.js";
 import { closeDatabaseRuntime, createDatabaseRuntime, createDatabaseRuntimeWithCleanup } from "./databaseRuntime.js";
 import { startRuntimeUptime } from "./runtimeUptime.js";
@@ -155,7 +158,25 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       { version: 31, name: "wrapped_telemetry_initial" },
       { version: 32, name: "model_tracker_initial" },
       { version: 33, name: "model_tracker_releases" },
+      { version: 34, name: "detecter_incidents_timeout_index" },
     ]);
+    const indexMigrationVersions = await Promise.all([
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.main)}.postgres_schema_migrations WHERE version = 34`,
+      ),
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.ticket)}.postgres_schema_migrations WHERE version = 2`,
+      ),
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.reminder)}.postgres_schema_migrations WHERE version = 2`,
+      ),
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.vcTime)}.postgres_schema_migrations WHERE version = 3`,
+      ),
+    ]);
+    for (const result of indexMigrationVersions) {
+      assert.equal(result.rows.length, 1);
+    }
     await Promise.all([
       upsertGuildSettingsData(runtime.db, "guild", { ai_thinking_enabled: true }),
       upsertGuildSettingsData(runtime.db, "guild", { member_leave_channel_id: "channel" }),
@@ -231,6 +252,15 @@ test("createDatabaseRuntime applies pending polls and guild settings revision mi
     await adminPool.query(`CREATE SCHEMA ${quotePgIdent(schemas.main)}`);
     await adminPool.query(`CREATE TABLE ${quotePgIdent(schemas.main)}.polls (id text PRIMARY KEY)`);
     await adminPool.query(`CREATE TABLE ${quotePgIdent(schemas.main)}.guild_settings (guild_id text PRIMARY KEY, data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+    await adminPool.query(`
+      CREATE TABLE ${quotePgIdent(schemas.main)}.detecter_incidents (
+        id text PRIMARY KEY,
+        guild_id text NOT NULL,
+        target_id text NOT NULL,
+        action_type text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
     await adminPool.query(`
       CREATE TABLE ${quotePgIdent(schemas.main)}.postgres_schema_migrations (
         version integer PRIMARY KEY,
@@ -323,6 +353,13 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
         updated_at text NOT NULL,
         PRIMARY KEY (guild_id, channel_id)
       );
+      CREATE TABLE ${quotePgIdent(schemas.main)}.detecter_incidents (
+        id text PRIMARY KEY,
+        guild_id text NOT NULL,
+        target_id text NOT NULL,
+        action_type text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
       INSERT INTO ${quotePgIdent(schemas.main)}.pacchi_settings (guild_id, enabled, default_talk_enabled, default_learn_enabled, created_at, updated_at)
       VALUES ('guild-legacy', 0, 1, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
       INSERT INTO ${quotePgIdent(schemas.main)}.pacchi_channel_settings (guild_id, channel_id, talk_enabled, learn_enabled, created_at, updated_at)
@@ -384,6 +421,94 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
     }
     await adminPool.end();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("query index migrations are idempotent and create indexes in all four schemas", async () => {
+  const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "databaseRuntime.spec.ts");
+  if (!connectionString) return;
+
+  const suffix = `${process.pid}_${Date.now()}`;
+  const schemas = {
+    main: `runtime_index_main_${suffix}`,
+    ticket: `runtime_index_ticket_${suffix}`,
+    reminder: `runtime_index_reminder_${suffix}`,
+    vcTime: `runtime_index_vc_time_${suffix}`,
+  };
+  const adminPool = await createPgPool(connectionString);
+  const pools = {
+    main: await createPgPool(connectionString, schemas.main),
+    ticket: await createPgPool(connectionString, schemas.ticket),
+    reminder: await createPgPool(connectionString, schemas.reminder),
+    vcTime: await createPgPool(connectionString, schemas.vcTime),
+  };
+  try {
+    // 既存スキーマを作成してから、新しい移行を2回ずつ適用し冪等性を確認する。
+    await ensurePostgresMainSchema(pools.main);
+    await ensurePostgresTicketDatabaseSchema(pools.ticket);
+    await ensurePostgresReminderSchema(pools.reminder);
+    await ensurePostgresVcTimeSchema(pools.vcTime);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await migratePostgresDetecterIncidentsTimeoutIndex(pools.main);
+      await migratePostgresModmailThreadIndexes(pools.ticket);
+      await migratePostgresReminderDueIndex(pools.reminder);
+      await migratePostgresVcTimeRankingIndex(pools.vcTime);
+    }
+
+    const expectedIndexes = [
+      {
+        schema: schemas.main,
+        table: "detecter_incidents",
+        name: "idx_detecter_incidents_timeout_target",
+        columnPattern: /USING btree \(guild_id, target_id, action_type, created_at\)/i,
+      },
+      {
+        schema: schemas.ticket,
+        table: "modmail_threads",
+        name: "idx_modmail_threads_open_thread",
+        columnPattern: /USING btree \(thread_id\) WHERE \(status = 'open'::text\)/i,
+      },
+      {
+        schema: schemas.ticket,
+        table: "modmail_threads",
+        name: "idx_modmail_threads_open_guild_user",
+        columnPattern: /USING btree \(guild_id, user_id\) WHERE \(status = 'open'::text\)/i,
+      },
+      {
+        schema: schemas.ticket,
+        table: "modmail_threads",
+        name: "idx_modmail_threads_guild_user",
+        columnPattern: /USING btree \(guild_id, user_id\)$/i,
+      },
+      {
+        schema: schemas.reminder,
+        table: "reminders",
+        name: "idx_reminders_due_pending",
+        columnPattern: /USING btree \(fire_at\) WHERE \(status = 'pending'::text\)/i,
+      },
+      {
+        schema: schemas.vcTime,
+        table: "sessions",
+        name: "idx_sessions_guild_ended_at",
+        columnPattern: /USING btree \(guild_id, ended_at\) WHERE \(ended_at IS NOT NULL\)/i,
+      },
+    ];
+    for (const expected of expectedIndexes) {
+      const result = await adminPool.query<{ indexdef: string }>(
+        `SELECT indexdef
+         FROM pg_indexes
+         WHERE schemaname = $1 AND tablename = $2 AND indexname = $3`,
+        [expected.schema, expected.table, expected.name],
+      );
+      assert.equal(result.rows.length, 1, `${expected.name} should exist in ${expected.schema}`);
+      assert.match(result.rows[0]!.indexdef, expected.columnPattern);
+    }
+  } finally {
+    await Promise.all(Object.values(pools).map((pool) => pool.end()));
+    for (const schema of Object.values(schemas)) {
+      await adminPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
+    }
+    await adminPool.end();
   }
 });
 

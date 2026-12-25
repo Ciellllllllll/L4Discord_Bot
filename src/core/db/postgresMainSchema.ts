@@ -242,3 +242,11 @@ export async function ensurePostgresMainSchema(pool: PgQueryable): Promise<void>
       WHERE status = 'succeeded' AND rate IS NOT NULL;
   `);
 }
+
+// 年間まとめのタイムアウト件数集計で対象者と期間を絞り込む索引を作成する。
+export async function migratePostgresDetecterIncidentsTimeoutIndex(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_detecter_incidents_timeout_target
+      ON detecter_incidents (guild_id, target_id, action_type, created_at);
+  `);
+}

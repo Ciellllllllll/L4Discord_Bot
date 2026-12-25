@@ -17,3 +17,10 @@ export async function ensurePostgresVcTimeSchema(pool: PgQueryable): Promise<voi
     CREATE INDEX IF NOT EXISTS idx_sessions_channel ON sessions(channel_id);
   `);
 }
+
+// VC ランキング集計でギルド内の終了済みセッションを期間で絞り込む部分索引を作成する。
+export async function migratePostgresVcTimeRankingIndex(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_guild_ended_at ON sessions (guild_id, ended_at) WHERE ended_at IS NOT NULL;
+  `);
+}

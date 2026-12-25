@@ -101,3 +101,12 @@ export async function ensurePostgresTicketDatabaseSchema(pool: PgQueryable): Pro
     ALTER TABLE modmail_replies ADD COLUMN IF NOT EXISTS appeal_id text;
   `);
 }
+
+// モデレーションスレッドの検索と利用者別集計を高速化する索引を作成する。
+export async function migratePostgresModmailThreadIndexes(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_modmail_threads_open_thread ON modmail_threads (thread_id) WHERE status = 'open';
+    CREATE INDEX IF NOT EXISTS idx_modmail_threads_open_guild_user ON modmail_threads (guild_id, user_id) WHERE status = 'open';
+    CREATE INDEX IF NOT EXISTS idx_modmail_threads_guild_user ON modmail_threads (guild_id, user_id);
+  `);
+}

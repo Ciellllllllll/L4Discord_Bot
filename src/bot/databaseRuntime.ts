@@ -12,7 +12,7 @@ import {
 import { migrateLegacyBooleanColumns } from "../core/db/legacyBooleanColumns.js";
 import { LEGACY_FLAG_COLUMNS } from "../core/db/legacyFlagColumns.js";
 import { createPgPool } from "../core/db/postgres.js";
-import { ensurePostgresMainSchema } from "../core/db/postgresMainSchema.js";
+import { ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { applyPostgresMigrations, type PostgresMigration } from "../core/db/postgresMigrations.js";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
 import { ensurePostgresRuntimeUptimeSchema } from "./runtimeUptime.js";
@@ -36,11 +36,11 @@ import {
 } from "../features/moderation/automodSchema.js";
 import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchiSchema.js";
 import { destroyReminderDb } from "../features/reminders/reminderDb.js";
-import { ensurePostgresReminderSchema } from "../features/reminders/reminderDbSchema.js";
+import { ensurePostgresReminderSchema, migratePostgresReminderDueIndex } from "../features/reminders/reminderDbSchema.js";
 import { ensurePostgresSenryuSchema } from "../features/senryu/senryuRepository.js";
-import { ensurePostgresTicketDatabaseSchema } from "../features/tickets/ticketDbSchema.js";
+import { ensurePostgresTicketDatabaseSchema, migratePostgresModmailThreadIndexes } from "../features/tickets/ticketDbSchema.js";
 import { ensurePostgresVcTempSchema } from "../features/vc/vcTempPersistence.js";
-import { ensurePostgresVcTimeSchema } from "../features/vc/vcTimeSchema.js";
+import { ensurePostgresVcTimeSchema, migratePostgresVcTimeRankingIndex } from "../features/vc/vcTimeSchema.js";
 import { ensurePostgresYouTubeWatcherSchema, migratePostgresYouTubeWatcherDurableMedia } from "../features/youtubeWatcher/youtubeWatcherRepository.js";
 import { migratePostgresYouTubeVideoCacheReferences } from "../features/youtube/youtubeVideoCacheRepository.js";
 import { ensurePostgresBokeruSchema } from "../features/bokeru/bokeruRepository.js";
@@ -174,8 +174,12 @@ async function createDatabaseRuntimeUnsafe(
     { version: 31, name: "wrapped_telemetry_initial", apply: ensurePostgresWrappedSchema },
     { version: 32, name: "model_tracker_initial", apply: ensurePostgresModelTrackerSchema },
     { version: 33, name: "model_tracker_releases", apply: migratePostgresModelTrackerReleases },
+    { version: 34, name: "detecter_incidents_timeout_index", apply: migratePostgresDetecterIncidentsTimeoutIndex },
   ]);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }], log);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [
+    { version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema },
+    { version: 2, name: "modmail_threads_query_indexes", apply: migratePostgresModmailThreadIndexes },
+  ], log);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }], log);
   await migrateTemporarySchema(
     config.DATABASE_URL,
@@ -186,10 +190,14 @@ async function createDatabaseRuntimeUnsafe(
     ],
     log,
   );
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [{ version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema }], log);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [
+    { version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema },
+    { version: 2, name: "reminder_due_pending_index", apply: migratePostgresReminderDueIndex },
+  ], log);
   await applyPostgresMigrations(vcTimePgPool, [
     { version: 1, name: "vc_time_sessions_initial", apply: ensurePostgresVcTimeSchema },
     { version: 2, name: "vc_temp_initial", apply: ensurePostgresVcTempSchema },
+    { version: 3, name: "vc_time_sessions_ended_at_index", apply: migratePostgresVcTimeRankingIndex },
   ]);
   await applyPostgresMigrations(messageLogPgPool, [{ version: 1, name: "message_logs_initial", apply: ensurePostgresMessageLogsSchema }]);
   await applyPostgresMigrations(messageAttachmentPgPool, [{ version: 1, name: "message_attachments_initial", apply: prepareMessageAttachmentStorePostgres }]);
