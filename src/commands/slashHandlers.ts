@@ -38,6 +38,7 @@ import {
   handleLolAdminRemoveCommand,
   handleLolWatchCommand,
 } from "../features/lolWatcher/lolWatcherCommands.js";
+import { handleModelTrackerCommand } from "../features/modelTracker/modelTrackerCommands.js";
 import { handleEmojiRestrictionCommand } from "../features/moderation/emojiRestrictionCommand.js";
 import { handlePacchiHelp } from "../features/pacchi/pacchiSlash.js";
 import { handleSenryuMuteCommand } from "../features/senryu/senryuMuteCommand.js";
@@ -182,6 +183,8 @@ export async function handleSlashCommand(
       return handleLolAdminRemoveCommand(interaction, ctx, member);
     case "adhd":
       return handleAdhdCommand(interaction, ctx, member);
+    case "model_tracker":
+      return handleModelTrackerCommand(interaction, ctx, member);
     case "show":
       return handleShowCommand(interaction, ctx, member);
     default:

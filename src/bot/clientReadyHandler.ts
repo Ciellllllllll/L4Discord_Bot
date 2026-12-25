@@ -24,6 +24,7 @@ import { startSteamExchangeRateUpdater } from "../features/steam/steamExchangeRa
 import { SteamExchangeRateRepository } from "../features/steam/steamExchangeRateRepository.js";
 import { startLolWatcher } from "../features/lolWatcher/lolWatcherWatcher.js";
 import { startYouTubeWatcher } from "../features/youtubeWatcher/youtubeWatcherWatcher.js";
+import { startModelTrackerWatcher } from "../features/modelTracker/modelTrackerWatcher.js";
 import { createYouTubeVideoCacheMaintenanceForContext } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import { deleteExpiredVxTwitterPreviewStates } from "../features/linkPreviews/twitter/vxtwitterPreviewState.js";
 import { deleteExpiredPreviewTranslationStates } from "../features/linkPreviews/shared/previewStateRepository.js";
@@ -125,6 +126,7 @@ export function registerClientReadyHandler(
         : undefined,
       startLolWatcher: () => startLolWatcher(ctx),
       startYouTubeWatcher: () => startYouTubeWatcher(ctx),
+      startModelTracker: () => startModelTrackerWatcher(ctx),
       logError: (err, message) => log.error({ err, guildId: config.GUILD_ID }, message),
     });
     if (!started) return;
