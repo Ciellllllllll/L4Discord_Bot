@@ -401,7 +401,19 @@ export function buildDeepLolDetailUrl(config: AppConfig, input: {
 }
 
 export class LolWatcherRiotClient {
+  private readonly completedGamesByPuuid = new Map<string, Map<string, LolWatcherCompletedGame>>();
+
   constructor(private readonly config: AppConfig) {}
+
+  // 監視対象から外れたアカウントの記憶を消す
+  retainAccounts(puuids: Iterable<string>): void {
+    const activePuuids = new Set(puuids);
+    for (const puuid of this.completedGamesByPuuid.keys()) {
+      if (!activePuuids.has(puuid)) {
+        this.completedGamesByPuuid.delete(puuid);
+      }
+    }
+  }
 
   async fetchState(accountKey: string): Promise<LolWatcherFetchResult> {
     const riotId = parseAccountKey(accountKey);
@@ -436,16 +448,28 @@ export class LolWatcherRiotClient {
         state: { account, liveGame, completedGames: [] },
       };
     }
+    // 終了済みの試合は変わらないので、今回の一覧に残っている試合だけ記憶を使い回す
+    const previousGames = this.completedGamesByPuuid.get(puuid);
+    const currentGames = new Map<string, LolWatcherCompletedGame>();
     const completedGames: LolWatcherCompletedGame[] = [];
     for (const matchId of idsResult.json.slice(0, 5)) {
+      const cached = previousGames?.get(matchId);
+      if (cached) {
+        currentGames.set(matchId, cached);
+        completedGames.push({ ...cached });
+        continue;
+      }
       const matchResult = await fetchJson<RiotMatchDto>(
         `https://${regionalHost(this.config)}/lol/match/v5/matches/${encodeURIComponent(matchId)}`,
         this.config,
       );
       if (!matchResult.ok) continue;
       const completed = completedFromMatch(account, matchResult.json);
-      if (completed) completedGames.push(completed);
+      if (!completed) continue;
+      currentGames.set(matchId, completed);
+      completedGames.push({ ...completed });
     }
+    this.completedGamesByPuuid.set(puuid, currentGames);
     return { ok: true, state: { account, liveGame, completedGames } };
   }
 }
