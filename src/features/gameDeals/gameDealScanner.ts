@@ -127,7 +127,21 @@ export async function checkSubscriptions(
   const hits: GameDealSubscriptionHit[] = [];
   const steamGroups = [...groups.values()].filter((group) => group[0]!.platform === "steam");
   if (steamGroups.length > 0) {
-    const details = await new SteamStoreClient(ctx.log).fetchAppDetails(steamGroups.map((group) => group[0]!.targetId), options);
+    const client = new SteamStoreClient(ctx.log);
+    const appids = steamGroups.map((group) => group[0]!.targetId);
+    // まず価格だけをバッチ取得し、割引中のappidに絞ってから詳細を取得する。
+    const priceOverviews = await client.fetchPriceOverviews(appids, options);
+    const discountedAppids = appids.filter((appid) => {
+      const po = priceOverviews.get(appid);
+      return !!po
+        && typeof po.initial === "number"
+        && typeof po.final === "number"
+        && po.initial > 0
+        && po.final < po.initial;
+    });
+    const details = discountedAppids.length > 0
+      ? await client.fetchAppDetails(discountedAppids, options)
+      : new Map<string, SteamAppDetails>();
     for (const group of steamGroups) {
       const detail = details.get(group[0]!.targetId);
       if (!detail) continue;
