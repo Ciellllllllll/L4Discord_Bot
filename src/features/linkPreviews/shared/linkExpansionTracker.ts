@@ -66,6 +66,8 @@ export class LinkExpansionTracker {
    * 増えるのは送信後の保存に失敗したときだけなので件数は少ない。元投稿が削除されて追跡をやめたときに消す。
    */
   private readonly nonceGenerations = new Map<string, number>();
+  /** 確認に失敗した投稿。次の毎時確認で content_hash を変えずに再確認する。 */
+  private readonly recheckSources = new Map<string, ExpansionSource>();
   private reconciling: Promise<void> | undefined;
   private fullReconcileNext = false;
   private stopped = false;
@@ -282,7 +284,13 @@ export class LinkExpansionTracker {
       if (!session.source) return;
       // 引用だけが更新済みで本文のハッシュが最新でも、再試行が必要な失敗は未完了として残す。
       if (session.failures.size > 0) { await this.repository.markIncomplete(message.id); return; }
-      if (session.deleted.size > 0 || new Date(session.source.expires_at).getTime() <= Date.now()) return;
+      const expired = new Date(session.source.expires_at).getTime() <= Date.now();
+      if (session.deleted.size > 0 || expired) {
+        if (!session.deleted.has(message.id) && !expired) {
+          this.recheckSources.set(message.id, session.source);
+        }
+        return;
+      }
       for (const record of session.records) {
         if (!session.seen.has(record.expansion_key)) await this.remove(record, session.source.channel_id);
       }
@@ -347,9 +355,7 @@ export class LinkExpansionTracker {
         await this.refresh(source);
       }
     } catch (error) {
-      if (!(error instanceof CyclicQuoteError)) {
-        this.fullReconcileNext = true;
-      }
+      this.fullReconcileNext ||= !(error instanceof CyclicQuoteError);
       throw error;
     }
   }
@@ -403,9 +409,7 @@ export class LinkExpansionTracker {
         });
       }
     } catch (error) {
-      if (!(error instanceof CyclicQuoteError)) {
-        this.fullReconcileNext = true;
-      }
+      this.fullReconcileNext ||= !(error instanceof CyclicQuoteError);
       throw error;
     }
   }
@@ -427,34 +431,28 @@ export class LinkExpansionTracker {
     if (this.stopped) {
       return;
     }
-    if (this.reconciling) {
-      return this.reconciling;
-    }
-    await this.runReconcile(this.fullReconcileNext);
+    await (this.reconciling ?? this.runReconcile(this.fullReconcileNext));
   }
 
   /** 定期確認を実行する。全件確認が途中で失敗したら、次の確認も全件にする。 */
   private async runReconcile(full: boolean): Promise<void> {
-    if (full) {
-      this.fullReconcileNext = false;
-    }
+    this.fullReconcileNext = full ? false : this.fullReconcileNext;
     const run = this.reconcileOnce(full);
     this.reconciling = run;
     try {
       await run;
     } catch (error) {
-      if (full) {
-        this.fullReconcileNext = true;
-      }
+      this.fullReconcileNext ||= full;
       throw error;
     } finally {
       this.reconciling = undefined;
     }
   }
 
-  /** 期限切れを掃除し、全件または未完了の投稿を1件ずつ確認する。失敗した投稿は未完了にする。 */
+  /** 期限切れを掃除し、全件または未完了と再確認待ちの投稿を1件ずつ確認する。 */
   private async reconcileOnce(full: boolean): Promise<void> {
     await this.repository.cleanup();
+    const checked = new Set<string>();
     let after = "";
     while (!this.stopped) {
       const sources = full
@@ -464,26 +462,30 @@ export class LinkExpansionTracker {
         break;
       }
       for (const source of sources) {
-        if (this.stopped) {
-          return;
-        }
-        try {
-          await this.refresh(source);
-        } catch (error) {
-          this.ctx.log.warn({ err: String(error), messageId: source.message_id },
-            "expansion reconciliation failed");
-          if (!(error instanceof CyclicQuoteError)) {
-            try {
-              await this.repository.markIncomplete(source.message_id);
-            } catch (markError) {
-              this.fullReconcileNext = true;
-              this.ctx.log.warn({ err: String(markError), messageId: source.message_id },
-                "expansion mark incomplete failed");
-            }
-          }
-        }
+        await this.checkSource(source, checked);
       }
       after = sources[sources.length - 1]!.message_id;
+    }
+    for (const source of [...this.recheckSources.values()]) {
+      await this.checkSource(source, checked);
+    }
+  }
+
+  /** 1件を確認し直す。失敗した投稿は content_hash を触らず次の毎時確認へ残す。 */
+  private async checkSource(source: ExpansionSource, checked: Set<string>): Promise<void> {
+    if (this.stopped || checked.has(source.message_id)) {
+      return;
+    }
+    checked.add(source.message_id);
+    this.recheckSources.delete(source.message_id);
+    try {
+      await this.refresh(source);
+    } catch (error) {
+      this.ctx.log.warn({ err: String(error), messageId: source.message_id },
+        "expansion reconciliation failed");
+      if (!(error instanceof CyclicQuoteError)) {
+        this.recheckSources.set(source.message_id, source);
+      }
     }
   }
 

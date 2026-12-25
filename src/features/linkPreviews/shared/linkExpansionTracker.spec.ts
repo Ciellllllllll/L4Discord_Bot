@@ -83,11 +83,13 @@ function fixture() {
   let lookupFailure = false;
   let retryReplies = false;
   let failSends = 0;
+  let fetches = 0;
   const payloads: MessageCreateOptions[] = [];
   const entered = deferred();
   const channel = {
     isTextBased: () => true, isDMBased: () => false,
     messages: { fetch: async (input: string | { message: string }) => {
+      fetches += 1;
       const id = typeof input === "string" ? input : input.message;
       const message = messages.get(id);
       if (fetchErrors.has(id) || !message) throw Object.assign(new Error("fetch error"), { code: fetchErrors.get(id) ?? 10008 });
@@ -150,7 +152,7 @@ function fixture() {
     payload(value: MessageCreateOptions) { overridePayload = value; },
     failLookup(value: boolean) { lookupFailure = value; },
     retryReplies(value: boolean) { retryReplies = value; },
-    renders: () => renders, sent: () => count,
+    renders: () => renders, sent: () => count, fetches: () => fetches,
   };
 }
 
@@ -412,11 +414,12 @@ void test("temporary permission or API failures keep associations for reconcilia
   for (const code of [50001, 50013, 503]) {
     const f = fixture();
     await f.tracker.onCreate(f.source);
+    const hash = f.repository.sources.get("source")!.content_hash;
     f.fetchErrors.set("source", code);
     await f.tracker.reconcile();
     assert.equal(f.repository.responses.size, 2);
     assert.deepEqual(f.deleted, []);
-    assert.equal(f.repository.sources.get("source")?.content_hash, null);
+    assert.equal(f.repository.sources.get("source")?.content_hash, hash);
     assert.equal(f.warnings.length, 1);
   }
 });
@@ -569,13 +572,14 @@ void test("a full reconciliation requested during hourly reconciliation runs on 
   assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
 });
 
-void test("a failed source fetch during full reconciliation marks only that source incomplete", async () => {
+void test("a failed source fetch during full reconciliation is rechecked later without changing the hash", async () => {
   const f = fixture();
   await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
   f.source.content = "https://example.com/edited";
   f.fetchErrors.set("source", 503);
   await f.tracker.reconcile();
-  assert.equal(f.repository.sources.get("source")?.content_hash, null);
+  assert.equal(f.repository.sources.get("source")?.content_hash, hash);
   assert.equal(f.edits.length, 0);
   assert.equal(f.warnings.length, 1);
   f.fetchErrors.delete("source");
@@ -584,9 +588,42 @@ void test("a failed source fetch during full reconciliation marks only that sour
   assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
 });
 
+void test("a transient reconciliation failure rechecks an unchanged source without rebuilding its card", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  const rendersBefore = f.renders();
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  f.fetchErrors.delete("source");
+  const fetchesBefore = f.fetches();
+  await f.tracker.reconcileIncomplete();
+  assert.ok(f.fetches() > fetchesBefore, "the source is fetched again on the hourly check");
+  assert.equal(f.renders(), rendersBefore);
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+});
+
+void test("a transient reconciliation failure keeps healthy cards when the external site is unavailable", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const original = { ...f.messages.get("response-1")!.components[0] } as { content: string };
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  f.fetchErrors.delete("source");
+  f.payload({ components: [{ type: ComponentType.TextDisplay, content: "代替表示" }], flags: MessageFlags.IsComponentsV2 });
+  f.retryReplies(true);
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.renders(), 1);
+  assert.equal(f.edits.length, 0);
+  assert.deepEqual(f.messages.get("response-1")!.components[0], original);
+  assert.equal(original.content, "https://example.com/one");
+});
+
 void test("a source that keeps failing stays hourly without repeating full scans", async () => {
   const f = fixture();
   await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
   f.source.content = "https://example.com/edited";
   f.fetchErrors.set("source", 503);
   await f.tracker.reconcile();
@@ -598,7 +635,46 @@ void test("a source that keeps failing stays hourly without repeating full scans
   };
   await f.tracker.reconcileIncomplete();
   assert.equal(pageCalls, 0, "the next hourly check reads only incomplete sources");
-  assert.equal(f.repository.sources.get("source")?.content_hash, null);
+  assert.equal(f.warnings.length, 2, "the failing source is rechecked without a full scan");
+  assert.equal(f.repository.sources.get("source")?.content_hash, hash);
+});
+
+void test("a quoted deletion during render schedules a recheck that removes stale cards", async () => {
+  const f = fixture();
+  const entered = deferred();
+  const gate = deferred();
+  let hold = false;
+  const card = (text: string): MessageCreateOptions => ({
+    components: [{ type: ComponentType.TextDisplay, content: text }],
+    flags: MessageFlags.IsComponentsV2,
+  });
+  const tracker = new LinkExpansionTracker(f.ctx, f.repository, async (message) => {
+    if (message.content.includes("removed")) {
+      await tracker.reply(message, "web:9", card("removed"));
+    }
+    const quote = f.messages.get("quote");
+    if (quote) {
+      await tracker.reply(message, "discord:0", card("quote"), quote);
+    }
+    if (hold) {
+      entered.resolve();
+      await gate.promise;
+    }
+  });
+  f.source.content = "https://example.com/removed 引用";
+  await tracker.onCreate(f.source);
+  f.source.content = "引用だけ";
+  hold = true;
+  const update = tracker.onUpdate(f.source);
+  await entered.promise;
+  f.messages.delete("quote");
+  const removal = tracker.onDelete({ id: "quote" });
+  gate.resolve();
+  await Promise.all([update, removal]);
+  hold = false;
+  await tracker.reconcileIncomplete();
+  assert.deepEqual([...f.repository.responses.values()], []);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
 });
 
 void test("a full reconciliation requested during a failing hourly check runs next hour", async () => {
