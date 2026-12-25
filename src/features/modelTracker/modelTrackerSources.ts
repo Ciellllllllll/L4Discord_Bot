@@ -6,7 +6,7 @@ import { createChatGptWebSource } from "./chatGptWebSource.js";
 import { falSource } from "./falSource.js";
 import { githubSdkSource } from "./githubSdkSource.js";
 import { createGoogleQuotaSources, type GoogleQuotaSourceConfig } from "./googleQuotaSources.js";
-import { createHuggingFaceSources } from "./huggingFaceSource.js";
+import { createHuggingFaceSources, type HuggingFaceSourceLog } from "./huggingFaceSource.js";
 import {
   createInferenceCodeSource,
   type InferenceCodeSourceConfig,
@@ -35,6 +35,7 @@ import { createVendorApiSources, type VendorApiSourceConfig } from "./vendorApiS
  */
 export function createModelTrackerSources(
   config: VendorApiSourceConfig & GoogleQuotaSourceConfig & InferenceCodeSourceConfig,
+  log?: HuggingFaceSourceLog,
 ): ModelTrackerSource[] {
   // 同じ確認の中で、公開済みの一覧など同じ情報源の取得結果をほかの情報源から再利用できるようにする
   return [
@@ -43,7 +44,7 @@ export function createModelTrackerSources(
     ...officialDocsSources,
     ...sitemapSources,
     ...statusPageSources,
-    ...createHuggingFaceSources(),
+    ...createHuggingFaceSources(log),
     openRouterSource,
     liteLlmSource,
     modelsDevSource,
