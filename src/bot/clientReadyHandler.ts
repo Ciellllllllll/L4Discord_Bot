@@ -1,3 +1,4 @@
+import type { Guild } from "discord.js";
 import type { BotContext } from "./context.js";
 import { StartupReport } from "./startupReport.js";
 import { syncGuildApplicationCommands } from "./syncCommands.js";
@@ -30,6 +31,22 @@ import { deleteExpiredVxTwitterPreviewStates } from "../features/linkPreviews/tw
 import { deleteExpiredPreviewTranslationStates } from "../features/linkPreviews/shared/previewStateRepository.js";
 import { deleteExpiredPreviewSummaries } from "../features/linkPreviews/shared/previewSummaryRepository.js";
 
+// 起動時に未キャッシュメンバー（オフライン等）のイベント取りこぼしを防ぐため、
+// メンバー一覧をバックグラウンドで1回取得する。失敗や遅延で他の起動処理を止めない。
+export function warmGuildMembersCacheInBackground(
+  guild: Guild,
+  log: Pick<BotContext["log"], "info" | "warn">,
+): Promise<void> {
+  return guild.members
+    .fetch()
+    .then((members) => {
+      log.info({ guildId: guild.id, memberCount: members.size }, "guild member cache warmed");
+    })
+    .catch((err) => {
+      log.warn({ err, guildId: guild.id }, "guild member cache warmup failed");
+    });
+}
+
 // clientReady での初期同期とバックグラウンドサービス起動。
 
 export function registerClientReadyHandler(
@@ -60,6 +77,8 @@ export function registerClientReadyHandler(
       }
     } else {
       log.info({ guildId: g.id, guildName: g.name }, "target guild resolved");
+      // メンバー一覧の取得は時間がかかる場合があるため、完了を待たずバックグラウンドで実行する。
+      void warmGuildMembersCacheInBackground(g, log);
       const startupReport = new StartupReport(log, g.id);
       await startupReport.run("panel reconciliation", () => reconcilePanelsForGuild(ctx, g.id));
       if (lifecycle.isClosed()) return;
