@@ -206,6 +206,14 @@ const OFFICIAL_DOCS_PAGES: readonly OfficialDocsPage[] = [
 // モデル ID ではない語の末尾。ページ名（"kimi-k3-quickstart"）と、文章中の表現（"GPT-7-powered"）。
 const NON_MODEL_SUFFIX_PATTERN =
   /\.mdx?$|-(quickstart|update|release|guide|powered|level|based|series)$/i;
+// 誤検知判定用に切り出す、マッチ箇所の前後文字数。
+const DOCS_SNIPPET_RADIUS = 80;
+
+function extractDocsSnippet(text: string, index: number, length: number): string {
+  const start = Math.max(0, index - DOCS_SNIPPET_RADIUS);
+  const end = Math.min(text.length, index + length + DOCS_SNIPPET_RADIUS);
+  return text.slice(start, end).replace(/\s+/g, " ").trim();
+}
 
 /**
  * 資料の文章から、モデル ID を取り出す。
@@ -220,23 +228,26 @@ export function parseOfficialDocsModels(
     `(?<![\\w./#-])${page.idPrefix}[a-z0-9]*(?:[.-][a-z0-9]+)*(?![\\w/-]|\\.\\w)`,
     "gi",
   );
-  let ids = (text.match(idPattern) ?? []).filter((id) => (
-    /\d/.test(id)
-    && !NON_MODEL_SUFFIX_PATTERN.test(id)
-    && !isPlaceholderModelId(id)
-  ));
+  let matches = [...text.matchAll(idPattern)].filter((match) => {
+    const id = match[0]!;
+    return /\d/.test(id) && !NON_MODEL_SUFFIX_PATTERN.test(id) && !isPlaceholderModelId(id);
+  });
   if (page.vendor === "mistral") {
     // Mistral のページ内アンカー（"codestral-25-08"、"mistral-large-5-27-01"）による重複を除く
-    ids = ids.filter((id) => !/-\d{2}-\d{2}$/.test(id));
+    matches = matches.filter((match) => !/-\d{2}-\d{2}$/.test(match[0]!));
   }
   return toTrackedModels(
     page.label,
-    ids.map((modelId) => ({
-      vendor: page.vendor ?? guessVendorId(modelId) ?? OTHER_VENDOR_ID,
-      modelId,
-      name: null,
-      url: page.url,
-    })),
+    matches.map((match) => {
+      const modelId = match[0]!;
+      return {
+        vendor: page.vendor ?? guessVendorId(modelId) ?? OTHER_VENDOR_ID,
+        modelId,
+        name: null,
+        url: page.url,
+        decisionContext: extractDocsSnippet(text, match.index ?? 0, modelId.length),
+      };
+    }),
   );
 }
 

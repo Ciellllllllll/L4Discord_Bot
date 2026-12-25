@@ -5,6 +5,11 @@ import {
 } from "./inferenceCodeSource.js";
 import { INFERENCE_REPOSITORY_SOURCE_ID } from "./inferenceRepositorySource.js";
 import { groupNewModels } from "./modelTrackerCards.js";
+import {
+  createRejectedCandidateCache,
+  filterModelsWithDecisionsApi,
+  type RejectedCandidateCache,
+} from "./modelTrackerDecisionFilter.js";
 import { findNotificationChannel, sendGroup } from "./modelTrackerNotifier.js";
 import {
   PostgresModelTrackerRepository,
@@ -60,6 +65,8 @@ type RecordedModels = {
   // 初めて取得した一覧と、以前から公開されていたモデル）は、知らせないように baselineReleases へ分ける
   releases: ReleaseSourceResult[];
   baselineReleases: ReleaseSourceResult[];
+  // 今回の確認で、構造化ソース（decisionContext なし）からも確認されたモデルのキー
+  structuredModelKeys: Set<string>;
 };
 
 /**
@@ -73,8 +80,14 @@ async function recordFetchedModels(
   results: readonly PromiseSettledResult<TrackedModel[]>[],
   baselineStates: readonly boolean[],
   previousLeakKeys: ReadonlySet<string>,
+  rejectedCache: RejectedCandidateCache,
 ): Promise<RecordedModels> {
-  const recorded: RecordedModels = { newModels: [], releases: [], baselineReleases: [] };
+  const recorded: RecordedModels = {
+    newModels: [],
+    releases: [],
+    baselineReleases: [],
+    structuredModelKeys: new Set(),
+  };
   const failedReleaseSourceIds = sources
     .filter(
       (source, index) => (
@@ -98,11 +111,18 @@ async function recordFetchedModels(
     // 件数に上限のある一覧では、1件消えると、範囲の外にあった古いモデルが入ってくる。
     // 初回のほかは、古いモデルを記録も通知もしない（公開済みの印を付けるための照合には使う）。
     // 発表前の情報源の古いモデルは、照合用の一覧から後で外れても新着にならないよう、記録だけをする
-    const models = result.value;
+    const isBaselineDone = baselineStates[i]!;
+    const models = isBaselineDone
+      ? result.value.filter((model) => !rejectedCache.has(source.id, model))
+      : result.value;
+    for (const model of models) {
+      if (!model.decisionContext && !model.isOldModel) {
+        recorded.structuredModelKeys.add(model.key);
+      }
+    }
     const recentModels = models.filter((model) => !model.isOldModel);
     const oldModels = models.filter((model) => model.isOldModel);
     try {
-      const isBaselineDone = baselineStates[i]!;
       // 公開側の情報源が1つでも失敗した回は、LEAK の初回記録を次の回へ回し、
       // 既存モデルが「正式公開」として誤通知されるのを防ぐ
       if (source.stage === "leak" && !isBaselineDone && failedReleaseSourceIds.length > 0) {
@@ -175,6 +195,7 @@ export async function scanModelTracker(
   signal: AbortSignal,
   sources: readonly ModelTrackerSource[],
   allSources: readonly ModelTrackerSource[],
+  rejectedCache: RejectedCandidateCache = createRejectedCandidateCache(),
 ): Promise<void> {
   // 初回の記録が済んでいるかを先に調べ、情報源側（ChatGPT の欠け検知など）にも渡す
   const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);
@@ -202,6 +223,7 @@ export async function scanModelTracker(
     results,
     baselineStates,
     previousLeakKeys,
+    rejectedCache,
   );
 
   // 記録したが、まだ知らせていない新着モデル。残ったものは記録を消し、次の確認で新着に戻す
@@ -213,7 +235,16 @@ export async function scanModelTracker(
     const newLeaks = (await repo.listOpenLeaks(leakSourceIds))
       .filter(({ key }) => !previousLeakKeys.has(key));
     const openLeaks = { previousLeaks, newLeaks };
-    await notifyRecordedModels(ctx, repo, setting, recorded, openLeaks, unsentModelKeys);
+    await notifyRecordedModels(
+      ctx,
+      repo,
+      signal,
+      setting,
+      recorded,
+      openLeaks,
+      unsentModelKeys,
+      rejectedCache,
+    );
     if (unsentModelKeys.size > 0) {
       await repo.forgetModels([...unsentModelKeys]);
       ctx.log.warn(
@@ -245,10 +276,12 @@ type OpenLeaks = { previousLeaks: OpenLeak[]; newLeaks: OpenLeak[] };
 async function notifyRecordedModels(
   ctx: ModelTrackerWatcherDeps,
   repo: PostgresModelTrackerRepository,
+  signal: AbortSignal,
   setting: ModelTrackerSetting | null,
   recorded: RecordedModels,
   { previousLeaks, newLeaks }: OpenLeaks,
   unsentModelKeys: Set<string>,
+  rejectedCache: RejectedCandidateCache,
 ): Promise<void> {
   // LEAK で見つけたモデルが公開済みの一覧に載ったら、新着ではなく「正式公開」として知らせる。
   // 初めて取得した一覧に載っていたものと、以前から公開されていたものは、知らせずに印だけ付ける。
@@ -259,6 +292,8 @@ async function notifyRecordedModels(
   ];
   const alreadyReleasedKeys = alreadyReleased.flatMap(({ leakKeys }) => leakKeys);
   await repo.markReleased(alreadyReleasedKeys);
+  // 公開済みと確定して印を付けたモデルは、後続の審査中に中断されても DB から消さない
+  alreadyReleasedKeys.forEach((key) => unsentModelKeys.delete(key));
   // 版番号で照合する LEAK は、両方の一覧に当てはまることがある。印を付けたものは、もう知らせない
   const unreleasedLeaks = previousLeaks.filter(({ key }) => !alreadyReleasedKeys.includes(key));
   const releaseGroups = findReleasedLeaks(unreleasedLeaks, recorded.releases);
@@ -273,16 +308,48 @@ async function notifyRecordedModels(
     ]),
   ]);
 
+  // テキスト抽出系の新着候補を重複抑止より先に Gemini Decisions API で審査し、
+  // 誤検知を DB から消してから他ソースとの重複判定を行う（未審査の誤検知が本物を抑止するのを防ぐ）。
+  // 同一スキャン内の構造化ソース（公式 API 等）でも確認済みのモデルは審査を免除する
+  const decisionCandidates = recorded.newModels
+    .map(({ source, models }) => ({
+      source,
+      models: models.filter((model) => (
+        !releasedKeys.has(model.key) && !recorded.structuredModelKeys.has(model.key)
+      )),
+    }))
+    .filter(({ models }) => models.length > 0);
+  const rejectedKeys = new Set<string>();
+  if (decisionCandidates.length > 0) {
+    const decidedRejected = await filterModelsWithDecisionsApi(
+      ctx,
+      signal,
+      decisionCandidates,
+      rejectedCache,
+    );
+    if (signal.aborted) {
+      return;
+    }
+    if (decidedRejected.size > 0) {
+      await repo.forgetModels([...decidedRejected]);
+      decidedRejected.forEach((key) => {
+        rejectedKeys.add(key);
+        unsentModelKeys.delete(key);
+      });
+    }
+  }
+  const excludedKeys = new Set([...releasedKeys, ...rejectedKeys]);
+
   // 会社不明（other）の新着や新規 LEAK のうち、同じ ID が別会社で既に記録済みのものは通知せず記録だけ残す。
   // LEAK として残ると後から「正式公開」として誤通知されるため、公開済みの印も付ける。
   // 逆に other が先に通知されてから会社が判明した場合は、該当会社のロールへメンションが届くよう通知する
   const otherCandidateKeys = [...new Set([
     ...recorded.newModels
       .flatMap(({ models }) => models)
-      .filter((model) => model.vendor === "other" && !releasedKeys.has(model.key))
+      .filter((model) => model.vendor === "other" && !excludedKeys.has(model.key))
       .map((model) => model.key),
     ...newLeaks
-      .filter((leak) => leak.vendor === "other" && !releasedKeys.has(leak.key))
+      .filter((leak) => leak.vendor === "other" && !excludedKeys.has(leak.key))
       .map((leak) => leak.key),
   ])];
   const duplicateOtherKeys = await repo.findOtherKeysKnownByVendor(otherCandidateKeys);
@@ -293,7 +360,7 @@ async function notifyRecordedModels(
       source.id === INFERENCE_CODE_SOURCE_ID || source.id === INFERENCE_REPOSITORY_SOURCE_ID
     ))
     .flatMap(({ models }) => models)
-    .filter((model) => !releasedKeys.has(model.key) && !duplicateOtherKeys.has(model.key))
+    .filter((model) => !excludedKeys.has(model.key) && !duplicateOtherKeys.has(model.key))
     .flatMap((model) => {
       const matcher = createCandidateReleaseMatcher(model.modelId);
       return matcher ? [{ model, matcher }] : [];
@@ -317,8 +384,9 @@ async function notifyRecordedModels(
   if (duplicateLeakKeys.length > 0) {
     await repo.markReleased(duplicateLeakKeys);
   }
-  const suppressedKeys = new Set([...releasedKeys, ...duplicateLeakKeys]);
+  const suppressedKeys = new Set([...excludedKeys, ...duplicateLeakKeys]);
   suppressedKeys.forEach((key) => unsentModelKeys.delete(key));
+
   const groups = [
     ...releaseGroups,
     ...recorded.newModels.flatMap(({ source, models }) => (
@@ -365,6 +433,7 @@ export function startModelTrackerWatcher(
   ctx: ModelTrackerWatcherDeps,
 ): ModelTrackerWatcherController {
   const sources = createModelTrackerSources(ctx.config);
+  const rejectedCache = createRejectedCandidateCache();
   // 実行中の確認。1つの中断用の部品を使い回すと、通信のたびに関連付けがたまってメモリが増え続けるため、
   // 確認ごとに新しく作る
   let currentScan: { abortController: AbortController; done: Promise<void> } | null = null;
@@ -378,7 +447,7 @@ export function startModelTrackerWatcher(
     const scanSources = selectSourcesForScan(sources, scanIndex);
     scanIndex += 1;
     const abortController = new AbortController();
-    const done = scanModelTracker(ctx, abortController.signal, scanSources, sources)
+    const done = scanModelTracker(ctx, abortController.signal, scanSources, sources, rejectedCache)
       .catch((err) => {
         if (!abortController.signal.aborted) {
           ctx.log.warn({ err }, "model tracker scan failed");

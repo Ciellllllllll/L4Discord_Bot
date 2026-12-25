@@ -13,6 +13,7 @@ import {
 } from "./inferenceCodeSource.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { guessVendorId, modelKey, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
+import { mergeDecisionContext } from "./trackedModelList.js";
 
 // モデルを動かす公開ソフトの、モデル別のファイル・開発中のブランチ・対応コードの中身を調べる情報源。
 // 対応コードの題名だけを見る inferenceCodeSource では見つからない、題名に出ないモデルを拾う。
@@ -143,13 +144,27 @@ export function findCodenames(
     const normalizedName = normalizePlainModelId(modelId);
     // 推論ソフトごとに "modernbert" と "modern-bert" のように区切りが違うため、記号を除いた名前をキーにする
     const key = modelKey(vendor, normalizedName);
-    if (models.has(key)) {
+    const decisionContext = mention.context ?? mention.title;
+    const existing = models.get(key);
+    if (existing) {
+      const mergedContext = mergeDecisionContext(existing.decisionContext, decisionContext);
+      if (mergedContext !== existing.decisionContext) {
+        models.set(key, { ...existing, decisionContext: mergedContext });
+      }
       continue;
     }
     const isOldModel = normalizedReleasedNames.some(({ target, plain }) => (
       matchesNormalizedCodename(normalizedName, target, plain)
     ));
-    models.set(key, { key, vendor, modelId, name: null, url: mention.html_url, isOldModel });
+    models.set(key, {
+      key,
+      vendor,
+      modelId,
+      name: null,
+      url: mention.html_url,
+      isOldModel,
+      decisionContext,
+    });
   }
   return [...models.values()];
 }
@@ -171,7 +186,14 @@ async function fetchModelFiles(
   const pageUrl = `https://github.com/${repository}/tree/${branch}/${modelDirectory}`;
   return body.tree.flatMap(({ path }) => {
     const name = readModelFileName(path);
-    return name ? [{ title: name, html_url: `${pageUrl}/${path}` }] : [];
+    if (!name) {
+      return [];
+    }
+    return [{
+      title: name,
+      html_url: `${pageUrl}/${path}`,
+      context: `Added model file ${modelDirectory}/${path} in ${repository}`,
+    }];
   });
 }
 
@@ -252,7 +274,11 @@ export function createInferenceRepositorySource(
         pulls.forEach((pull) => openPullUrls.add(pull.html_url));
         branchMentions.push(...pulls
           .filter(({ head }) => hasVersionedModelName(head.ref))
-          .map(({ head, html_url }) => ({ title: head.ref, html_url })));
+          .map(({ title, head, html_url }) => ({
+            title: head.ref,
+            html_url,
+            context: `PR: ${title} (branch: ${head.ref}) in ${engine.repository}`,
+          })));
         const checkedUrls = new Set(checkedPulls.keys());
         pullsToCheck.push(...selectPullsToCheck(pulls, checkedUrls, now)
           .map((pull) => ({ pull, engine })));
@@ -292,7 +318,11 @@ export function createInferenceRepositorySource(
         )));
         checkedPulls.set(
           pull.html_url,
-          names.map((title) => ({ title, html_url: pull.html_url })),
+          names.map((name) => ({
+            title: name,
+            html_url: pull.html_url,
+            context: `PR: ${pull.title}\nAdded model file in ${engine.repository}: ${name}`,
+          })),
         );
       }
 

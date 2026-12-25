@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createHuggingFaceSources } from "./huggingFaceSource.js";
 import { INFERENCE_CODE_SOURCE_ID } from "./inferenceCodeSource.js";
+import { createRejectedCandidateCache } from "./modelTrackerDecisionFilter.js";
 import { PostgresModelTrackerRepository } from "./modelTrackerRepository.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { modelKey } from "./modelTrackerVendors.js";
@@ -804,4 +805,232 @@ test("PR version candidates already recorded under an official ID are not re-not
   pr.models = [...pr.models, trackedModel("anthropic", "claude-5.3-fable")];
   await scan([pr], [pkg, pr]);
   assert.equal(sent.length, 1);
+});
+
+test("Decisions API で誤検知と判定された候補は通知せず、キャッシュ後は再判定しないが後日別の本物は通知する", async (t) => {
+  const { ctx, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+
+  let apiCalls = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    apiCalls += 1;
+    const body = JSON.parse(String(init?.body)) as { input: string };
+    const isReal = body.input.includes("Add initial modeling code");
+    return new Response(JSON.stringify({
+      answers: {
+        is_new_model_support: { noul: isReal ? 0.96 : 0.02 },
+        is_real_model_mention: { noul: isReal ? 0.85 : 0.3 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const rejectedCache = createRejectedCandidateCache();
+  const pr = createSource(INFERENCE_CODE_SOURCE_ID, [trackedModel("mistral", "mistral-4-large")], "leak");
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+
+  // 1回目: [Perf] PR は誤検知として除外され、通知されない
+  const fpModel: TrackedModel = {
+    ...trackedModel("mistral", "mistral-5-large"),
+    url: "https://github.com/sgl-project/sglang/pull/61386",
+    decisionContext: "[Perf] mistral_large_5: Shard Flash prefill",
+  };
+  pr.models = [...pr.models, fpModel];
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 0);
+  assert.equal(apiCalls, 1);
+
+  // 2回目: 同じ誤検知 PR が残っていてもキャッシュにより API を呼ばず通知もしない
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 0);
+  assert.equal(apiCalls, 1);
+
+  // 3回目: 後日、同じモデル ID で本物の追加 PR が来たら DB に残留していないため正常に通知される
+  const realModel: TrackedModel = {
+    ...trackedModel("mistral", "mistral-5-large"),
+    url: "https://github.com/sgl-project/sglang/pull/70000",
+    decisionContext: "Add initial modeling code for mistral_large_5",
+  };
+  pr.models = [trackedModel("mistral", "mistral-4-large"), realModel];
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 1);
+  assert.equal(apiCalls, 2);
+});
+
+test("同一スキャンで構造化ソースにも出ている新着は Decisions API 審査を免除して即時通知する", async (t) => {
+  const { ctx, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+
+  let apiCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    apiCalls += 1;
+    return new Response(JSON.stringify({
+      answers: {
+        is_real_model_mention: { noul: 0.1 },
+        is_model_announcement_or_entry: { noul: 0.1 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const docs = createSource("docs-openai", [trackedModel("openai", "gpt-5")], "release");
+  const openRouter = createSource("openrouter", [trackedModel("openai", "gpt-5")], "release");
+  await scanModelTracker(ctx, new AbortController().signal, [docs, openRouter], [docs, openRouter]);
+
+  docs.models = [
+    ...docs.models,
+    { ...trackedModel("openai", "gpt-6"), decisionContext: "Footnote mentioning gpt-6" },
+  ];
+  openRouter.models = [...openRouter.models, trackedModel("openai", "gpt-6")];
+  await scanModelTracker(ctx, new AbortController().signal, [docs, openRouter], [docs, openRouter]);
+
+  assert.equal(apiCalls, 0);
+  assert.equal(sent.length, 1);
+});
+
+test("Decisions API 判定中に中断された場合は DB から新着候補をロールバックして次回の再通知を残す", async (t) => {
+  const { ctx, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+
+  const controller = new AbortController();
+  let callCount = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    callCount += 1;
+    if (callCount === 1) {
+      controller.abort();
+      throw new DOMException("Aborted", "AbortError");
+    }
+    return new Response(JSON.stringify({
+      answers: {
+        is_new_model_support: { noul: 0.95 },
+        is_real_model_mention: { noul: 0.95 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const pr = createSource(INFERENCE_CODE_SOURCE_ID, [trackedModel("deepseek", "deepseek-4")], "leak");
+  const release = createSource("openrouter", [trackedModel("openai", "gpt-5")], "release");
+  await scanModelTracker(ctx, new AbortController().signal, [release, pr], [release, pr]);
+
+  // 以前から公開済みのモデル（isOldModel: true）と一致して alreadyReleased になる新規 LEAK（gpt-6）と、
+  // 審査中に中断される候補（deepseek-5）が混在するスキャン
+  release.models = [
+    ...release.models,
+    { ...trackedModel("openai", "gpt-6-mini"), isOldModel: true },
+  ];
+  pr.models = [
+    ...pr.models,
+    {
+      ...trackedModel("openai", "gpt-6"),
+      url: "https://github.com/vllm-project/vllm/pull/998",
+      decisionContext: "Add GPT-6 model support",
+    },
+    {
+      ...trackedModel("deepseek", "deepseek-5"),
+      url: "https://github.com/vllm-project/vllm/pull/999",
+      decisionContext: "Add DeepSeek-V5 model support",
+    },
+  ];
+  await scanModelTracker(ctx, controller.signal, [release, pr], [release, pr]);
+  assert.equal(sent.length, 0);
+
+  // 次回スキャン（release ソースなし）でも gpt-6 は markReleased 済みで残っており、
+  // 未送信だった deepseek-5 だけが新着通知される
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [release, pr]);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.text.includes("deepseek-5"));
+  assert.ok(!sent[0]!.text.includes("gpt-6"));
+});
+
+test("通知先未設定のときも誤検知候補は Decisions API で除外され DB に残留しない", async (t) => {
+  const { ctx, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+  let isChannelConfigured = false;
+  t.mock.method(PostgresModelTrackerRepository.prototype, "getSetting", async (guildId: string) => (
+    isChannelConfigured ? { guildId, channelId: "channel", vendorRoles: new Map() } : null
+  ));
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { input: string };
+    const isReal = body.input.includes("Add initial modeling code");
+    return new Response(JSON.stringify({
+      answers: {
+        is_new_model_support: { noul: isReal ? 0.95 : 0.05 },
+        is_real_model_mention: { noul: isReal ? 0.9 : 0.2 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const rejectedCache = createRejectedCandidateCache();
+  const pr = createSource(INFERENCE_CODE_SOURCE_ID, [trackedModel("mistral", "mistral-4-large")], "leak");
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+
+  // 通知先未設定のまま誤検知が来る → 審査されて DB から消される
+  pr.models = [
+    trackedModel("mistral", "mistral-4-large"),
+    {
+      ...trackedModel("mistral", "mistral-5-large"),
+      url: "https://github.com/sgl-project/sglang/pull/61386",
+      decisionContext: "[Perf] mistral_large_5",
+    },
+  ];
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 0);
+
+  // 後から通知先を設定し本物 PR が来たら、誤検知が DB に残留していないため正常に通知される
+  isChannelConfigured = true;
+  pr.models = [
+    trackedModel("mistral", "mistral-4-large"),
+    {
+      ...trackedModel("mistral", "mistral-5-large"),
+      url: "https://github.com/sgl-project/sglang/pull/70000",
+      decisionContext: "Add initial modeling code for mistral_large_5",
+    },
+  ];
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 1);
+});
+
+test("同一スキャンで誤検知テキスト候補が本物の PR 候補や会社不明モデルを重複抑止で握りつぶさない", async (t) => {
+  const { ctx, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { input: string };
+    const isReal = body.input.includes("Add GPT-7 model support");
+    return new Response(JSON.stringify({
+      answers: {
+        is_new_model_support: { noul: isReal ? 0.96 : 0.05 },
+        is_real_model_mention: { noul: isReal ? 0.92 : 0.05 },
+        is_model_announcement_or_entry: { noul: 0.05 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const docs = createSource("docs-openai", [trackedModel("openai", "gpt-5")]);
+  const gateway = createSource("gateway-zen", [trackedModel("other", "existing-1")]);
+  const pr = createSource(INFERENCE_CODE_SOURCE_ID, [trackedModel("openai", "gpt-5")], "leak");
+  await scanModelTracker(ctx, new AbortController().signal, [docs, gateway, pr], [docs, gateway, pr]);
+
+  // docs から誤検知の openai:gpt-7-eval と anthropic:foo-5 が出る一方、
+  // 同じスキャンで pr から本物の openai:gpt-7、gateway から本物の other:foo-5 が出る
+  docs.models = [
+    ...docs.models,
+    { ...trackedModel("openai", "gpt-7-eval"), decisionContext: "Benchmark gpt-7-eval note" },
+    { ...trackedModel("anthropic", "foo-5"), decisionContext: "Footnote mentioning foo-5" },
+  ];
+  gateway.models = [...gateway.models, trackedModel("other", "foo-5")];
+  pr.models = [
+    ...pr.models,
+    {
+      ...trackedModel("openai", "gpt-7"),
+      url: "https://github.com/vllm-project/vllm/pull/777",
+      decisionContext: "Add GPT-7 model support",
+    },
+  ];
+  await scanModelTracker(ctx, new AbortController().signal, [docs, gateway, pr], [docs, gateway, pr]);
+
+  // 誤検知2件は弾かれ、本物の other:foo-5 と openai:gpt-7 の両方が通知される
+  assert.equal(sent.length, 2);
+  const allText = sent.map((item) => item.text).join("\n");
+  assert.ok(allText.includes("foo-5"));
+  assert.ok(allText.includes("gpt-7"));
+  assert.ok(!allText.includes("gpt-7-eval"));
 });

@@ -83,7 +83,8 @@ export function parseSitemapModels(
   const idPattern = new RegExp(`^(?:prompting-)?(${site.idPrefix}(?:[.-][a-z0-9]+)+)$`, "i");
   const entries: SourceModelEntry[] = [];
   for (const url of urls) {
-    for (const segment of new URL(url).pathname.split("/")) {
+    const { pathname } = new URL(url);
+    for (const segment of pathname.split("/")) {
       const modelId = segment.match(idPattern)?.[1]?.toLowerCase();
       if (
         !modelId
@@ -95,7 +96,13 @@ export function parseSitemapModels(
       ) {
         continue;
       }
-      entries.push({ vendor: site.vendor, modelId, name: null, url });
+      entries.push({
+        vendor: site.vendor,
+        modelId,
+        name: null,
+        url,
+        decisionContext: pathname,
+      });
     }
   }
   return toTrackedModels(site.label, entries);

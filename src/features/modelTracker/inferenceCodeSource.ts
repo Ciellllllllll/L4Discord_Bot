@@ -5,6 +5,7 @@ import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { guessVendorId, modelKey, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
 import { officialDocsSources } from "./officialDocsSources.js";
 import { openRouterSource } from "./openRouterSource.js";
+import { mergeDecisionContext } from "./trackedModelList.js";
 
 // モデルを動かす・呼び出すための公開ソフト。発表前のモデルの対応コードが届くことがある。
 const REPOSITORIES = [
@@ -61,6 +62,8 @@ export type InferenceCodeSourceConfig = Pick<AppConfig, "GITHUB_API_TOKEN">;
 export type PullRequest = {
   title: string;
   html_url: string;
+  // 推論リポジトリのファイル追加など、title だけでは足りないときの誤検知判定用文脈。
+  context?: string;
 };
 
 // 同じ版の中で製品を分ける名前。"Nemotron 3.5" の公開後に出る "Nemotron 3.5 Super" を見分けるために使う。
@@ -208,7 +211,8 @@ export function findUnreleasedModels(
     const released = releasedNames.flatMap((name) => readMentions(name, family));
     const newestInFamily = Math.max(0, ...released.map(({ version }) => version));
 
-    for (const { title, html_url: url } of pullRequests) {
+    for (const { title, html_url: url, context } of pullRequests) {
+      const decisionContext = context ?? title;
       for (const { version, product } of readMentions(title, family)) {
         // 製品名があるときだけ、同じ製品の公開済みの版と比べる
         const productVersions = released
@@ -225,8 +229,14 @@ export function findUnreleasedModels(
 
         const modelId = [family, version, product].filter((part) => part !== null).join("-");
         const key = modelKey(vendor, modelId);
-        if (!models.has(key)) {
-          models.set(key, { key, vendor, modelId, name: null, url });
+        const existing = models.get(key);
+        if (!existing) {
+          models.set(key, { key, vendor, modelId, name: null, url, decisionContext });
+        } else {
+          const mergedContext = mergeDecisionContext(existing.decisionContext, decisionContext);
+          if (mergedContext !== existing.decisionContext) {
+            models.set(key, { ...existing, decisionContext: mergedContext });
+          }
         }
       }
     }

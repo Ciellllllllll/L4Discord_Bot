@@ -111,7 +111,13 @@ export function parseArxivModels(xml: string): TrackedModel[] {
     const modelId = toModelSlug(name);
     const url = entry!.match(/<id>http:\/\/(arxiv\.org\/abs\/[^<]+)<\/id>/)?.[1];
     const vendor = guessVendorId(modelId) ?? OTHER_VENDOR_ID;
-    entries.push({ vendor, modelId, name: null, url: url ? `https://${url}` : null });
+    entries.push({
+      vendor,
+      modelId,
+      name: null,
+      url: url ? `https://${url}` : null,
+      decisionContext: title,
+    });
   }
   return entries.length === 0 ? [] : toTrackedModels("arXiv", entries);
 }

@@ -57,22 +57,23 @@ export function parseStatusComponents(
 
   // 他の情報源の ID と照合できるように、名前を ID の形にそろえる（"Sora 3" → "sora-3"）。
   // そろえるときに "(v2)" のような補足が消えるので、数字があるかは、そろえた後の形で調べる
-  const modelIds = (components as { name?: unknown }[])
+  const matchedComponents = (components as { name?: unknown }[])
     .map(({ name }) => name)
     .filter((name): name is string => typeof name === "string")
-    .map((name) => toModelSlug(name))
-    .filter((modelId) => /\d/.test(modelId));
+    .map((componentName) => ({ componentName, modelId: toModelSlug(componentName) }))
+    .filter(({ modelId }) => /\d/.test(modelId));
   // モデルの名前が1つも無いページは普通にあるので、空の一覧も正常な結果として返す
-  if (modelIds.length === 0) {
+  if (matchedComponents.length === 0) {
     return [];
   }
   return toTrackedModels(
     page.label,
-    modelIds.map((modelId) => ({
+    matchedComponents.map(({ componentName, modelId }) => ({
       vendor: page.vendor,
       modelId,
       name: null,
       url: page.origin,
+      decisionContext: componentName,
     })),
   );
 }
