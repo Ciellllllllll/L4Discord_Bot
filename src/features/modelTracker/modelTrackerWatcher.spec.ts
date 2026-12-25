@@ -6,6 +6,7 @@ import { INFERENCE_CODE_SOURCE_ID } from "./inferenceCodeSource.js";
 import { createRejectedCandidateCache } from "./modelTrackerDecisionFilter.js";
 import { PostgresModelTrackerRepository } from "./modelTrackerRepository.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import { shareSourceModels } from "./sharedSourceModels.js";
 import { modelKey } from "./modelTrackerVendors.js";
 import {
   scanModelTracker,
@@ -1319,4 +1320,41 @@ test("a failed batch INSERT falls back to sequential records for every source", 
 
   assert.equal(countQueries("recordBaselinedSourceModelsBatch"), 1);
   assert.equal(countQueries("recordSourceModels"), 2);
+});
+
+test("sources in the same scan reuse models fetched through the shared scan cache", async (t) => {
+  const { scan } = createTracker(t);
+  let releaseFetchCount = 0;
+  const release = shareSourceModels({
+    id: "shared-release",
+    label: "Shared release",
+    badge: "test",
+    stage: "release",
+    async fetchModels() {
+      releaseFetchCount += 1;
+      return [trackedModel("openai", "gpt-6")];
+    },
+  });
+  let fallbackCalled = false;
+  let sharedModelKeys: string[] = [];
+  const reader: ModelTrackerSource = {
+    id: "shared-reader",
+    label: "Shared reader",
+    badge: "test",
+    stage: "leak",
+    async fetchModels(_signal, _isBaselineDone, sharedModels) {
+      const models = await sharedModels?.get("shared-release", async () => {
+        fallbackCalled = true;
+        return [];
+      });
+      sharedModelKeys = (models ?? []).map(({ key }) => key);
+      return [];
+    },
+  };
+
+  await scan([release, reader]);
+
+  assert.equal(releaseFetchCount, 1);
+  assert.equal(fallbackCalled, false);
+  assert.deepEqual(sharedModelKeys, ["openai:gpt-6"]);
 });

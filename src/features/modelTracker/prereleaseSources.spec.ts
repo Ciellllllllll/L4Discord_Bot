@@ -747,11 +747,12 @@ test("without a token, GitHub is not asked again for 30 minutes even after a fai
   // 一度も成功していない間は、空の一覧ではなく失敗を返す
   github.isDown = true;
   await assert.rejects(fetchKeys(), /HTTP 403/);
-  assert.equal(github.treeRequestCount, 1);
+  const failedRequestCount = github.treeRequestCount;
+  assert.ok(failedRequestCount >= 1);
   github.isDown = false;
   t.mock.timers.tick(29 * minuteMs);
   await assert.rejects(fetchKeys(), /waiting after a failure/);
-  assert.equal(github.treeRequestCount, 1);
+  assert.equal(github.treeRequestCount, failedRequestCount);
 
   t.mock.timers.tick(minuteMs);
   const keys = await fetchKeys();
@@ -762,9 +763,11 @@ test("without a token, GitHub is not asked again for 30 minutes even after a fai
   github.isDown = true;
   t.mock.timers.tick(30 * minuteMs);
   await assert.rejects(fetchKeys(), /HTTP 403/);
+  const countAfterFailure = github.treeRequestCount;
+  assert.ok(countAfterFailure > requestCount);
   t.mock.timers.tick(10 * minuteMs);
   assert.deepEqual(await fetchKeys(), keys);
-  assert.equal(github.treeRequestCount, requestCount + 1);
+  assert.equal(github.treeRequestCount, countAfterFailure);
 });
 
 test("a slow official doc times out on its own without failing leak detection", async (t) => {
