@@ -138,7 +138,7 @@ test("finalizeBokeruRound still sends results and resolves when the edit fails",
   assert.ok(warnings.some(({ args }) => args.includes("bokeru: failed to close odai message")));
 });
 
-test("finalizeBokeruRound rejects with the send error only after the edit attempt settles", async () => {
+test("finalizeBokeruRound rejects with the send error only after the edit attempt settles", async (t) => {
   const edit = deferred();
   const send = deferred();
   const sendError = new Error("send failed");
@@ -149,6 +149,8 @@ test("finalizeBokeruRound rejects with the send error only after the edit attemp
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => unhandled.push(reason);
   process.on("unhandledRejection", onUnhandled);
+  // 途中の検証に失敗しても、後のテストに影響しないよう必ず解除する
+  t.after(() => process.off("unhandledRejection", onUnhandled));
 
   let rejected: unknown;
   const promise = finalizeBokeruRound(ctx, "r1").catch((err: unknown) => {
@@ -162,7 +164,6 @@ test("finalizeBokeruRound rejects with the send error only after the edit attemp
 
   edit.resolve();
   await promise;
-  process.off("unhandledRejection", onUnhandled);
   assert.equal(rejected, sendError);
   assert.equal(events.filter((event) => event === "send:start").length, 1);
 });
