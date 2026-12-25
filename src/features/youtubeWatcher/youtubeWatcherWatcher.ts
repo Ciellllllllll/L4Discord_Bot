@@ -27,6 +27,15 @@ import type { PreviewTranslationDeps } from "../linkPreviews/shared/previewTrans
 
 export type YouTubeWatcherController = { scanNow(): Promise<void>; stop(): void };
 export const YOUTUBE_VIDEO_CACHE_REFERENCE_RECOVERY_PENDING = "youtube_video_cache_reference_recovery_pending";
+const STALE_DEFERRED_POST_AGE_MS = 24 * 60 * 60 * 1000;
+const STALE_DEFERRED_RECHECK_INTERVAL_MS = 10 * 60 * 1000;
+// 24時間を超えて保留中の動画について、まだ非公開だと確認できた時刻。
+// メモリだけに持ち、再起動後はすぐ再確認する。
+const staleDeferredLastCheckedAt = new Map<string, number>();
+
+function staleDeferredKey(subscriptionId: string, videoId: string): string {
+  return `${subscriptionId}:${videoId}`;
+}
 
 type YouTubeWatcherCacheRepository = Pick<PostgresYouTubeVideoCacheRepository, "withVideoCacheLock">;
 
@@ -227,7 +236,12 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
   fetchFallback?: typeof fetchYouTubeChannelVideos;
   isPlayable?: typeof isYouTubeVideoPubliclyPlayable;
   sendNotification?: typeof sendYouTubeWatcherNotification;
+  now?: () => number;
+  /** true のときは、古い保留中の動画も間引かずに確認する（手動の実行で使う） */
+  recheckAllDeferred?: boolean;
 } = {}): Promise<void> {
+  const nowMs = (deps.now ?? Date.now)();
+  const activeDeferredKeys = new Set<string>();
   const client = await ctx.mainPgPool.connect();
   let locked = false;
   try {
@@ -281,11 +295,23 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
     for (const entry of entries) {
       let sentToDiscord = false;
       let notification: YouTubeWatcherNotificationResult | undefined;
+      const recheckKey = staleDeferredKey(subscription.id, entry.videoId);
+      const storedDeferred = deferredPosts.get(entry.videoId);
+      if (storedDeferred) activeDeferredKeys.add(recheckKey);
+      const contentChanged = storedDeferred !== undefined && !hasSamePostContent(storedDeferred, entry);
+      const isStaleDeferred = storedDeferred !== undefined
+        && nowMs - new Date(storedDeferred.createdAt).getTime() > STALE_DEFERRED_POST_AGE_MS;
+      // 長く非公開のままの動画は、確認の間隔を空けて YouTube への問い合わせを減らす。
+      if (isStaleDeferred && !contentChanged && !deps.recheckAllDeferred) {
+        const lastCheckedAt = staleDeferredLastCheckedAt.get(recheckKey);
+        if (lastCheckedAt !== undefined && nowMs - lastCheckedAt < STALE_DEFERRED_RECHECK_INTERVAL_MS) {
+          continue;
+        }
+      }
       try {
         // 確認途中の障害でも、次回のスキャンで再確認できるよう先に保留を保存する。
         // 同じ内容で保留済みなら、毎分のスキャンで同じ行を更新し続けないよう保存を省く。
-        const storedDeferred = deferredPosts.get(entry.videoId);
-        if (!storedDeferred || !hasSamePostContent(storedDeferred, entry)) {
+        if (!storedDeferred || contentChanged) {
           await repo.savePost(subscription.id, entry, { status: "deferred" });
         }
         let playable: boolean;
@@ -296,7 +322,13 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
           ctx.log.warn({ err: error, videoId: entry.videoId }, "youtube watcher availability check failed");
           continue;
         }
-        if (!playable) continue;
+        if (!playable) {
+          // 確認に失敗した回は記録しない。次のスキャンで再確認し、「最終エラー」を実際の状態に合わせる。
+          if (isStaleDeferred) {
+            staleDeferredLastCheckedAt.set(recheckKey, nowMs);
+          }
+          continue;
+        }
         await repo.savePost(subscription.id, entry, { status: "pending" });
         notification = await (deps.sendNotification ?? sendYouTubeWatcherNotification)(ctx, target, entry, {
           cacheForPost: cacheMaintenance
@@ -324,6 +356,12 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
     }
     // 代替手段を使ったときは、投稿に失敗していなくても RSS の失敗を「最終エラー」に残す
     await repo.setError(subscription.id, lastPostError ?? (feed.ok ? feed.notice ?? null : feed.error));
+  }
+  // 保留でなくなった動画の記録を捨て、記録が増え続けないようにする。
+  for (const key of staleDeferredLastCheckedAt.keys()) {
+    if (!activeDeferredKeys.has(key)) {
+      staleDeferredLastCheckedAt.delete(key);
+    }
   }
   } finally {
     if (locked) {

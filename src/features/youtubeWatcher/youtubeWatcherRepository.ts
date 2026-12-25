@@ -22,6 +22,9 @@ export type YouTubeVideoCacheReferenceRecoveryCandidate = {
   entry: YouTubeFeedEntry;
 };
 
+// 公開待ち・送信失敗の動画。createdAt は最初に保存した時刻。
+export type YouTubeWatcherRetryablePost = YouTubeFeedEntry & { createdAt: string };
+
 export function toUnnotifiedEntries<T extends { videoId: string; publishedAt: string }>(entries: T[], sentVideoIds: Set<string>): T[] {
   return entries.filter((entry) => !sentVideoIds.has(entry.videoId)).sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
 }
@@ -107,8 +110,8 @@ export class PostgresYouTubeWatcherRepository {
     return { sent, failed };
   }
 
-  async listRetryablePosts(subscriptionId: string): Promise<YouTubeFeedEntry[]> {
-    const result = await this.pool.query(`SELECT video_id, title, channel_title, published_at, video_url, thumbnail_url
+  async listRetryablePosts(subscriptionId: string): Promise<YouTubeWatcherRetryablePost[]> {
+    const result = await this.pool.query(`SELECT video_id, title, channel_title, published_at, video_url, thumbnail_url, created_at
       FROM youtube_watch_posts WHERE subscription_id = $1 AND status IN ('deferred', 'failed') ORDER BY published_at ASC`, [subscriptionId]);
     return result.rows.map((row) => ({
       videoId: row.video_id as string,
@@ -117,6 +120,7 @@ export class PostgresYouTubeWatcherRepository {
       publishedAt: new Date(row.published_at).toISOString(),
       videoUrl: row.video_url as string,
       thumbnailUrl: row.thumbnail_url as string | null,
+      createdAt: new Date(row.created_at).toISOString(),
     }));
   }
 

@@ -23,33 +23,41 @@ const entry = {
 
 // 実際のスキャンを通し、Discord送信前の保留と、RSSから消えた後の再確認を検証する。
 {
-  const posts = new Map<string, { entry: typeof entry; status: string }>();
+  const posts = new Map<string, { entry: typeof entry; status: string; createdAt: Date }>();
   const saves: Array<{ videoId: string; status: string }> = [];
   const sent: string[] = [];
+  const errorUpdates: Array<string | null> = [];
+  let nowMs = Date.parse("2026-08-07T00:00:00Z");
   let releases = 0;
   const subscription = {
     id: "availability-sub", guild_id: "guild-1", youtube_channel_id: "availability-channel",
     source_url: "https://www.youtube.com/channel/availability-channel", discord_channel_id: "channel-1",
-    enabled: true, last_error: null, updated_at: new Date(),
+    enabled: true, last_error: null as string | null, updated_at: new Date(),
   };
   const query = async (sql: string, params: unknown[] = []) => {
     if (sql.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
     if (sql.includes("pg_advisory_unlock")) return { rows: [{ unlocked: true }] };
     if (sql.includes("SELECT * FROM youtube_watch_subscriptions")) return { rows: [subscription] };
     if (sql.includes("SELECT video_id, status")) return { rows: [...posts].map(([video_id, post]) => ({ video_id, status: post.status })) };
-    if (sql.includes("status IN ('deferred', 'failed')")) return { rows: [...posts.values()].filter((post) => post.status === "deferred" || post.status === "failed").map(({ entry: video }) => ({
-      video_id: video.videoId, title: video.title, channel_title: video.channelTitle,
+    if (sql.includes("status IN ('deferred', 'failed')")) return { rows: [...posts.entries()].filter(([, post]) => post.status === "deferred" || post.status === "failed").map(([video_id, { entry: video, createdAt }]) => ({
+      video_id, title: video.title, channel_title: video.channelTitle,
       published_at: video.publishedAt, video_url: video.videoUrl, thumbnail_url: video.thumbnailUrl,
+      created_at: createdAt,
     })) };
     if (sql.startsWith("INSERT INTO youtube_watch_posts")) {
       saves.push({ videoId: params[1] as string, status: params[8] as string });
       posts.set(params[1] as string, {
         entry: { videoId: params[1], title: params[2], channelTitle: params[3], publishedAt: params[4], videoUrl: params[5], thumbnailUrl: params[6] } as typeof entry,
         status: params[8] as string,
+        createdAt: posts.get(params[1] as string)?.createdAt ?? new Date(nowMs),
       });
       return { rows: [] };
     }
-    if (sql.startsWith("UPDATE youtube_watch_subscriptions SET last_error")) return { rows: [] };
+    if (sql.startsWith("UPDATE youtube_watch_subscriptions SET last_error")) {
+      subscription.last_error = params[0] as string | null;
+      errorUpdates.push(subscription.last_error);
+      return { rows: [] };
+    }
     throw new Error(`Unexpected query: ${sql}`);
   };
   const ctx = {
@@ -80,6 +88,7 @@ const entry = {
       sent.push(video.videoId);
       return { message: { id: `message-${video.videoId}` } } as never;
     },
+    now: () => nowMs,
   };
   await scanYouTubeWatcher(ctx as never, deps);
   assert.deepEqual(sent, ["public"]);
@@ -144,6 +153,170 @@ const entry = {
   posts.get("deferred-1")!.status = "failed";
   await scanYouTubeWatcher(ctx as never, deferredDeps);
   assert.deepEqual(saves, [{ videoId: "deferred-1", status: "deferred" }]);
+
+  const baseTime = Date.parse("2026-09-01T00:00:00Z");
+  const minute = 60_000;
+  const hour = 60 * minute;
+
+  // 24 時間未満の保留は、毎回のスキャンで再確認する。
+  const freshEntry = { ...makeEntry("fresh-1"), publishedAt: "2026-08-31T00:00:00.000Z" };
+  let freshChecks = 0;
+  posts.clear();
+  entries = [];
+  saves.length = 0;
+  sent.length = 0;
+  errorUpdates.length = 0;
+  feedFails = false;
+  subscription.last_error = null;
+  nowMs = baseTime;
+  posts.set("fresh-1", {
+    entry: freshEntry, status: "deferred", createdAt: new Date(baseTime - 23 * hour),
+  });
+  const freshDeps = {
+    ...deps,
+    isPlayable: async () => {
+      freshChecks += 1;
+      return false;
+    },
+  };
+  for (let i = 0; i < 3; i += 1) {
+    nowMs = baseTime + i * minute;
+    await scanYouTubeWatcher(ctx as never, freshDeps);
+  }
+  assert.equal(freshChecks, 3);
+
+  // 24 時間を超えた保留は、まだ非公開だと確認できたときだけ、次の確認まで 10 分空ける。
+  const staleEntry = { ...makeEntry("stale-1"), publishedAt: "2026-08-30T00:00:00.000Z" };
+  let staleChecks = 0;
+  let staleCheckFails = true;
+  let stalePlayable = false;
+  posts.clear();
+  entries = [];
+  saves.length = 0;
+  sent.length = 0;
+  errorUpdates.length = 0;
+  subscription.last_error = null;
+  nowMs = baseTime;
+  posts.set("stale-1", {
+    entry: staleEntry, status: "deferred", createdAt: new Date(baseTime - 25 * hour),
+  });
+  const staleDeps = {
+    ...deps,
+    isPlayable: async (videoId: string) => {
+      if (videoId !== "stale-1") return false;
+      staleChecks += 1;
+      if (staleCheckFails) throw new Error("timeout");
+      return stalePlayable;
+    },
+  };
+  const scanStaleAt = async (minutes: number, options: { recheckAllDeferred?: boolean } = {}) => {
+    nowMs = baseTime + minutes * minute;
+    await scanYouTubeWatcher(ctx as never, { ...staleDeps, ...options });
+  };
+  await scanStaleAt(0);
+  assert.equal(staleChecks, 1);
+  assert.equal(errorUpdates.at(-1), "動画の一般公開・再生状態を確認できなかったため、通知を保留しました。");
+  assert.equal(posts.get("stale-1")?.status, "deferred");
+
+  // 確認自体に失敗した動画は次のスキャンで確認し直し、直れば最終エラーを消す。
+  staleCheckFails = false;
+  await scanStaleAt(1);
+  assert.equal(staleChecks, 2);
+  assert.equal(errorUpdates.at(-1), null);
+  await scanStaleAt(2);
+  await scanStaleAt(10);
+  assert.equal(staleChecks, 2);
+
+  // 間引いた回でも、解消した RSS の失敗を最終エラーに残さない。
+  subscription.last_error = "http_500";
+  await scanStaleAt(10);
+  assert.equal(staleChecks, 2);
+  assert.equal(errorUpdates.at(-1), null);
+
+  // 手動の実行では、10 分以内でも確認する。
+  await scanStaleAt(10, { recheckAllDeferred: true });
+  assert.equal(staleChecks, 3);
+
+  // 保留でなくなった動画の確認時刻は捨て、10 分以内に再び保留になってもすぐ確認する。
+  posts.get("stale-1")!.status = "sent";
+  await scanStaleAt(11);
+  posts.get("stale-1")!.status = "deferred";
+  await scanStaleAt(12);
+  assert.equal(staleChecks, 4);
+
+  stalePlayable = true;
+  await scanStaleAt(21);
+  assert.equal(staleChecks, 4);
+  await scanStaleAt(22);
+  assert.equal(staleChecks, 5);
+  assert.ok(sent.includes("stale-1"));
+  assert.equal(posts.get("stale-1")?.status, "sent");
+
+  // 送信に失敗した行は、古くても毎回のスキャンで再確認する。
+  const failedEntry = { ...makeEntry("failed-old"), publishedAt: "2026-08-29T00:00:00.000Z" };
+  let failedChecks = 0;
+  posts.clear();
+  entries = [];
+  saves.length = 0;
+  sent.length = 0;
+  errorUpdates.length = 0;
+  subscription.last_error = null;
+  nowMs = baseTime;
+  posts.set("failed-old", {
+    entry: failedEntry, status: "failed", createdAt: new Date(baseTime - 30 * hour),
+  });
+  const failedDeps = {
+    ...deps,
+    isPlayable: async () => {
+      failedChecks += 1;
+      return true;
+    },
+    sendNotification: async () => {
+      throw new Error("Discord unavailable");
+    },
+  };
+  for (let i = 0; i < 3; i += 1) {
+    nowMs = baseTime + i * minute;
+    await scanYouTubeWatcher(ctx as never, failedDeps);
+  }
+  assert.equal(failedChecks, 3);
+  assert.equal(posts.get("failed-old")?.status, "failed");
+
+  // フィードの内容が変わった古い保留は、10 分待たずに確認する。
+  const changedEntry = {
+    ...makeEntry("changed-1"), title: "元のタイトル", publishedAt: "2026-08-28T00:00:00.000Z",
+  };
+  let changedChecks = 0;
+  posts.clear();
+  entries = [changedEntry];
+  saves.length = 0;
+  sent.length = 0;
+  errorUpdates.length = 0;
+  subscription.last_error = null;
+  nowMs = baseTime;
+  posts.set("changed-1", {
+    entry: changedEntry, status: "deferred", createdAt: new Date(baseTime - 25 * hour),
+  });
+  const changedDeps = {
+    ...deps,
+    isPlayable: async () => {
+      changedChecks += 1;
+      return false;
+    },
+  };
+  await scanYouTubeWatcher(ctx as never, changedDeps);
+  nowMs = baseTime + minute;
+  await scanYouTubeWatcher(ctx as never, changedDeps);
+  assert.equal(changedChecks, 1);
+  entries = [{ ...changedEntry, title: "変更後のタイトル" }];
+  saves.length = 0;
+  nowMs = baseTime + 2 * minute;
+  await scanYouTubeWatcher(ctx as never, changedDeps);
+  assert.equal(changedChecks, 2);
+  assert.deepEqual(saves, [{ videoId: "changed-1", status: "deferred" }]);
+  nowMs = baseTime + 3 * minute;
+  await scanYouTubeWatcher(ctx as never, changedDeps);
+  assert.equal(changedChecks, 2);
 }
 
 const noPublicWatcher = startYouTubeWatcher({

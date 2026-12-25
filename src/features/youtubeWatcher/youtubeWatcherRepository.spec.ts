@@ -63,6 +63,7 @@ await test("deferred and failed posts retain feed metadata for retrying after th
         video_id: "early-access", title: "先行公開", channel_title: "チャンネル",
         published_at: new Date("2026-10-18T00:00:00Z"),
         video_url: "https://www.youtube.com/watch?v=early-access", thumbnail_url: null,
+        created_at: new Date("2026-10-18T00:05:00Z"),
       }] };
     },
   } as never);
@@ -71,6 +72,7 @@ await test("deferred and failed posts retain feed metadata for retrying after th
     videoId: "early-access", title: "先行公開", channelTitle: "チャンネル",
     publishedAt: "2026-10-18T00:00:00.000Z",
     videoUrl: "https://www.youtube.com/watch?v=early-access", thumbnailUrl: null,
+    createdAt: "2026-10-18T00:05:00.000Z",
   }]);
   assert.match(calls[0]!.sql, /status IN \('deferred', 'failed'\)/);
   assert.deepEqual(calls[0]!.params, ["subscription-1"]);
