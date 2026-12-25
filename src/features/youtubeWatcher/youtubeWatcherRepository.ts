@@ -89,8 +89,9 @@ export class PostgresYouTubeWatcherRepository {
     return (result.rowCount ?? 0) > 0;
   }
 
+  // 有効な監視を先に並べる。updated_at は毎分の監視では動かないため、有効・無効の並びには使えない
   async list(guildId: string, enabledOnly = false): Promise<YouTubeWatchSubscription[]> {
-    const result = await this.pool.query(`SELECT * FROM youtube_watch_subscriptions WHERE guild_id = $1 ${enabledOnly ? "AND enabled = true" : ""} ORDER BY updated_at DESC`, [guildId]);
+    const result = await this.pool.query(`SELECT * FROM youtube_watch_subscriptions WHERE guild_id = $1 ${enabledOnly ? "AND enabled = true" : ""} ORDER BY enabled DESC, updated_at DESC`, [guildId]);
     return result.rows.map(mapSubscription);
   }
 
@@ -153,8 +154,10 @@ export class PostgresYouTubeWatcherRepository {
     }));
   }
 
+  // 毎分の監視で同じ値を書き直さないよう、エラー内容が変わったときだけ行を更新する。
+  // 監視中に add() が last_error を消すこともあるため、読み込み済みの値ではなくDB上の値と比べる
   async setError(subscriptionId: string, error: string | null): Promise<void> {
-    await this.pool.query("UPDATE youtube_watch_subscriptions SET last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", [error, subscriptionId]);
+    await this.pool.query("UPDATE youtube_watch_subscriptions SET last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND last_error IS DISTINCT FROM $1", [error, subscriptionId]);
   }
 
 }
