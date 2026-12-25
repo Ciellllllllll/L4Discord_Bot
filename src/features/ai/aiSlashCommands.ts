@@ -20,6 +20,8 @@ import { getAiThinkingEnabled, setAiThinkingEnabled } from "./thinkingSettings.j
 import { canUseAi, markAiUse } from "./userCooldown.js";
 
 const Q_COOLDOWN_MS = 15_000;
+// 1メッセージの合計4,000文字から、見出しと省略の注記の分を引いた上限。
+const SHOW_PROMPT_MAX_CHARS = 3_900;
 const Q_FAILED_MESSAGE = "AI への問い合わせに失敗しました。しばらくしてから再度お試しください。";
 const inFlightQUsers = new Set<string>();
 
@@ -52,13 +54,15 @@ export async function handleR18Command(interaction: ChatInputCommandInteraction,
   });
 }
 
+// /show_prompt: 本人のプロンプトを、適用ボタン付きで表示する。
+// 適用ボタンは表示中の本文をそのまま使うため、本文を見出しと別のテキスト部品に入れる。
 export async function handleShowPromptCommand(interaction: ChatInputCommandInteraction, ctx: AiQueryServiceDeps): Promise<void> {
   const svc = new AiQueryService(ctx);
   const prompt = svc.loadUserPrompt(interaction.user.id, interaction.user.username);
   const card = new ComponentCardBuilder()
     .setTitle("現在の /q プロンプト")
-    .setDescription(prompt.slice(0, 4000) || "プロンプトが空です。");
-  if (prompt.length > 4000) {
+    .addTextDisplays(prompt.slice(0, SHOW_PROMPT_MAX_CHARS) || "プロンプトが空です。");
+  if (prompt.length > SHOW_PROMPT_MAX_CHARS) {
     card.setFooter({ text: "プロンプトが長いため一部のみ表示しています。" });
   }
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
