@@ -4,6 +4,8 @@ import { type ChatMessage, sanitizeAiText } from "./chatTypes.js";
 import { setTimeout as delay } from "node:timers/promises";
 
 const DEFAULT_BASE = "https://api.deepseek.com";
+const RETRY_BASE_DELAY_MS = 400;
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429]);
 
 export type { ChatMessage } from "./chatTypes.js";
 
@@ -31,6 +33,8 @@ export type DeepSeekRequestOptions = {
   sanitizeOutput?: boolean;
   timeoutMs?: number;
   maxRetries?: number;
+  // テストで待ち時間を省くための、試行ごとの再送待ち（ミリ秒）。
+  retryDelaysMs?: readonly number[];
 };
 
 // DeepSeek（OpenAI 互換）chat completions。`third` に AbortSignal かオプションオブジェクトを渡せる。
@@ -63,6 +67,8 @@ export async function deepseekChat(
   let lastErr: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    let isRetryable = true;
+
     try {
       const res = await fetchWithLimits(
         url,
@@ -88,6 +94,10 @@ export async function deepseekChat(
 
       if (!res.ok) {
         await res.text();
+        // 4xx のうち 408（時間切れ）と 429（レート制限）以外は、送り直しても直らない。
+        isRetryable = res.status < 400
+          || res.status >= 500
+          || RETRYABLE_HTTP_STATUSES.has(res.status);
         throw new Error(`DeepSeek HTTP ${res.status}`);
       }
       let body: {
@@ -107,8 +117,12 @@ export async function deepseekChat(
       return { content, ms: Date.now() - startedTotal, model: responseModel };
     } catch (e) {
       lastErr = e;
-      if (attempt < maxRetries) {
-        await delay(400 * (attempt + 1));
+      if (!isRetryable || attempt >= maxRetries) {
+        break;
+      }
+      const retryDelayMs = options.retryDelaysMs?.[attempt] ?? RETRY_BASE_DELAY_MS * (attempt + 1);
+      if (retryDelayMs > 0) {
+        await delay(retryDelayMs);
       }
     }
   }

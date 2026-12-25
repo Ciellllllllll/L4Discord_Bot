@@ -64,6 +64,85 @@ async function run(): Promise<void> {
         return true;
       },
     );
+
+    // 4xx のうち 408/429 以外は、送り直さずに1回で失敗する。
+    for (const status of [400, 401, 402]) {
+      let attempts = 0;
+      globalThis.fetch = (async () => {
+        attempts += 1;
+        return new Response("{}", { status });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
+          maxRetries: 2,
+          retryDelaysMs: [0, 0, 0],
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.message, `DeepSeek HTTP ${status}`);
+          return true;
+        },
+      );
+      assert.equal(attempts, 1);
+    }
+
+    // 408・429・5xx は設定した回数まで送り直し、回復すれば成功する。
+    for (const status of [408, 429, 500]) {
+      let attempts = 0;
+      globalThis.fetch = (async () => {
+        attempts += 1;
+        if (attempts < 3) return new Response("{}", { status });
+        return Response.json({ choices: [{ message: { content: "recovered" } }] });
+      }) as typeof fetch;
+
+      const recovered = await deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
+        maxRetries: 2,
+        retryDelaysMs: [0, 0, 0],
+      });
+      assert.equal(recovered.content, "recovered");
+      assert.equal(attempts, 3);
+    }
+
+    // 429・5xx は失敗が続くと、設定した回数（初回＋再送2回）で打ち切る。
+    for (const status of [429, 500]) {
+      let attempts = 0;
+      globalThis.fetch = (async () => {
+        attempts += 1;
+        return new Response("{}", { status });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
+          maxRetries: 2,
+          retryDelaysMs: [0, 0, 0],
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.message, `DeepSeek HTTP ${status}`);
+          return true;
+        },
+      );
+      assert.equal(attempts, 3);
+    }
+
+    // 壊れた JSON と通信エラーは、今までどおり送り直す。
+    {
+      let attempts = 0;
+      globalThis.fetch = (async () => {
+        attempts += 1;
+        if (attempts === 1) return new Response("not json", { status: 200 });
+        if (attempts === 2) throw new TypeError("fetch failed");
+        return Response.json({ choices: [{ message: { content: "recovered" } }] });
+      }) as typeof fetch;
+
+      const recovered = await deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
+        maxRetries: 2,
+        retryDelaysMs: [0, 0, 0],
+      });
+      assert.equal(recovered.content, "recovered");
+      assert.equal(attempts, 3);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
