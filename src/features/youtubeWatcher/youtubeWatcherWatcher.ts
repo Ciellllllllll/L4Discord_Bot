@@ -260,8 +260,12 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
        });
      }
    }
-  for (const subscription of await repo.list(ctx.config.GUILD_ID, true)) {
-    const { history, retryablePosts: retryable } = await repo.loadSubscriptionPostState(subscription.id);
+  const subscriptions = await repo.list(ctx.config.GUILD_ID, true);
+  const postStates = await repo.loadSubscriptionPostStates(
+    subscriptions.map((subscription) => subscription.id),
+  );
+  for (const subscription of subscriptions) {
+    const { history, retryablePosts: retryable } = postStates.get(subscription.id)!;
     // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
     const feed = await resolveYouTubeWatcherEntries(subscription.youtubeChannelId, history.sent, {
       failedVideoIds: history.failed,

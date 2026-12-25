@@ -74,6 +74,7 @@ function mapSubscription(row: YouTubeWatchSubscriptionRow): YouTubeWatchSubscrip
 }
 
 type YouTubeWatchPostRow = {
+  subscription_id: string;
   video_id: string;
   title: string;
   channel_title: string;
@@ -82,6 +83,11 @@ type YouTubeWatchPostRow = {
   thumbnail_url: string | null;
   status: string;
   created_at: Date | string;
+};
+
+type YouTubeWatcherSubscriptionPostState = {
+  history: { sent: Set<string>; failed: Set<string> };
+  retryablePosts: YouTubeWatcherRetryablePost[];
 };
 
 function mapRetryablePost(row: YouTubeWatchPostRow): YouTubeWatcherRetryablePost {
@@ -122,33 +128,48 @@ export class PostgresYouTubeWatcherRepository {
   }
 
   /**
-   * 購読1件の投稿状態を1回の SELECT で読み込む。
+   * 購読ごとの投稿状態をまとめて1回の SELECT で読み込む。
    * pending / sent は通知済み、failed は通知失敗、failed / deferred は再試行対象として返す。
    * 送信中（pending）は二重送信を避けるため通知済みとして扱う。
+   * 投稿が0件の購読にも空の状態を返す。
    */
-  async loadSubscriptionPostState(subscriptionId: string): Promise<{
-    history: { sent: Set<string>; failed: Set<string> };
-    retryablePosts: YouTubeWatcherRetryablePost[];
-  }> {
+  async loadSubscriptionPostStates(
+    subscriptionIds: readonly string[],
+  ): Promise<Map<string, YouTubeWatcherSubscriptionPostState>> {
+    // 投稿が0件の購読でも参照できるよう、全購読分の空の状態を先に用意する
+    const states = new Map<string, YouTubeWatcherSubscriptionPostState>();
+    for (const subscriptionId of subscriptionIds) {
+      states.set(subscriptionId, {
+        history: { sent: new Set(), failed: new Set() },
+        retryablePosts: [],
+      });
+    }
+    if (subscriptionIds.length === 0) {
+      return states;
+    }
+
     const result = await this.pool.query<YouTubeWatchPostRow>(
-      `SELECT video_id, title, channel_title, published_at, video_url, thumbnail_url, status, created_at
-      FROM youtube_watch_posts WHERE subscription_id = $1 ORDER BY published_at ASC`,
-      [subscriptionId],
+      `SELECT subscription_id, video_id, title, channel_title, published_at, video_url, thumbnail_url, status, created_at
+      FROM youtube_watch_posts WHERE subscription_id = ANY($1::text[])
+      ORDER BY subscription_id ASC, published_at ASC`,
+      [subscriptionIds],
     );
-    const sent = new Set<string>();
-    const failed = new Set<string>();
-    const retryablePosts: YouTubeWatcherRetryablePost[] = [];
+    // DB の行を、購読ごとの状態へ振り分ける
     for (const row of result.rows) {
+      const state = states.get(row.subscription_id);
+      if (!state) {
+        continue;
+      }
       if (row.status === "pending" || row.status === "sent") {
-        sent.add(row.video_id);
+        state.history.sent.add(row.video_id);
       } else if (row.status === "failed") {
-        failed.add(row.video_id);
-        retryablePosts.push(mapRetryablePost(row));
+        state.history.failed.add(row.video_id);
+        state.retryablePosts.push(mapRetryablePost(row));
       } else if (row.status === "deferred") {
-        retryablePosts.push(mapRetryablePost(row));
+        state.retryablePosts.push(mapRetryablePost(row));
       }
     }
-    return { history: { sent, failed }, retryablePosts };
+    return states;
   }
 
   async savePost(subscriptionId: string, entry: YouTubeFeedEntry, input: { status: "pending" | "sent" | "failed" | "deferred"; messageId?: string | null; error?: string | null; durableMediaUrl?: string | null }): Promise<void> {

@@ -39,12 +39,13 @@ const entry = {
     if (sql.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
     if (sql.includes("pg_advisory_unlock")) return { rows: [{ unlocked: true }] };
     if (sql.includes("SELECT * FROM youtube_watch_subscriptions")) return { rows: [subscription] };
-    if (sql.includes("FROM youtube_watch_posts WHERE subscription_id = $1")) {
+    if (sql.includes("FROM youtube_watch_posts WHERE subscription_id = ANY($1::text[])")) {
       postStateSelects.push(sql.replace(/\s+/g, " ").trim());
       return { rows: [...posts.entries()]
         .sort(([, a], [, b]) =>
           new Date(a.entry.publishedAt).getTime() - new Date(b.entry.publishedAt).getTime())
         .map(([video_id, { entry: video, status, createdAt }]) => ({
+          subscription_id: subscription.id,
           video_id,
           title: video.title,
           channel_title: video.channelTitle,
@@ -105,7 +106,10 @@ const entry = {
   assert.deepEqual(sent, ["public"]);
   // 1回のスキャンで、1購読の投稿状態を1回の SELECT でまとめて読み込む
   assert.equal(postStateSelects.length, 1);
-  assert.match(postStateSelects[0]!, /FROM youtube_watch_posts WHERE subscription_id = \$1 ORDER BY published_at ASC/);
+  assert.match(
+    postStateSelects[0]!,
+    /FROM youtube_watch_posts WHERE subscription_id = ANY\(\$1::text\[\]\) ORDER BY subscription_id ASC, published_at ASC/,
+  );
   for (const id of ["members", "premiere", "check-error"]) assert.equal(posts.get(id)?.status, "deferred");
   entries = [];
   checkFails = false;
@@ -331,6 +335,154 @@ const entry = {
   nowMs = baseTime + 3 * minute;
   await scanYouTubeWatcher(ctx as never, changedDeps);
   assert.equal(changedChecks, 2);
+}
+
+// 複数購読でも、投稿状態は1回の SELECT にまとめ、購読ごとの状態で処理する。
+{
+  const postStateSelects: Array<{ sql: string; params: unknown[] | undefined }> = [];
+  const sentNotifications: string[] = [];
+  const saves: Array<{ subscriptionId: string; videoId: string; status: string }> = [];
+  let subscriptions = ["a", "b"].map((suffix) => ({
+    id: `sub-${suffix}`,
+    guild_id: "guild-1",
+    youtube_channel_id: `channel-${suffix}`,
+    source_url: `https://www.youtube.com/channel/channel-${suffix}`,
+    discord_channel_id: `discord-${suffix}`,
+    enabled: true,
+    last_error: null as string | null,
+    updated_at: new Date("2026-08-01T00:00:00Z"),
+  }));
+  const postRows = [
+    {
+      subscription_id: "sub-a",
+      video_id: "shared-video",
+      title: "共有動画",
+      channel_title: "チャンネルA",
+      published_at: "2026-08-01T00:00:00.000Z",
+      video_url: "https://www.youtube.com/watch?v=shared-video",
+      thumbnail_url: null,
+      status: "sent",
+      created_at: new Date("2026-08-01T00:05:00Z"),
+    },
+    {
+      subscription_id: "sub-b",
+      video_id: "b-deferred",
+      title: "保留動画",
+      channel_title: "チャンネルB",
+      published_at: "2026-08-01T00:00:00.000Z",
+      video_url: "https://www.youtube.com/watch?v=b-deferred",
+      thumbnail_url: null,
+      status: "deferred",
+      created_at: new Date("2026-08-01T00:05:00Z"),
+    },
+  ];
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
+    if (sql.includes("pg_advisory_unlock")) return { rows: [{ unlocked: true }] };
+    if (sql.includes("SELECT * FROM youtube_watch_subscriptions")) return { rows: subscriptions };
+    if (sql.includes("FROM youtube_watch_posts WHERE subscription_id = ANY($1::text[])")) {
+      postStateSelects.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
+      const subscriptionIds = params[0] as string[];
+      return {
+        rows: postRows
+          .filter((row) => subscriptionIds.includes(row.subscription_id))
+          .sort((a, b) =>
+            a.subscription_id.localeCompare(b.subscription_id)
+            || new Date(a.published_at).getTime() - new Date(b.published_at).getTime()),
+      };
+    }
+    if (sql.startsWith("INSERT INTO youtube_watch_posts")) {
+      saves.push({
+        subscriptionId: params[0] as string,
+        videoId: params[1] as string,
+        status: params[8] as string,
+      });
+      return { rows: [] };
+    }
+    if (sql.startsWith("UPDATE youtube_watch_subscriptions SET last_error")) {
+      return { rows: [] };
+    }
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+  const ctx = {
+    config: {
+      BOT_PROFILE: "debug",
+      GUILD_ID: "guild-1",
+      YOUTUBE_REQUEST_TIMEOUT_MS: 1000,
+      ADHD_RSS_REQUEST_TIMEOUT_MS: 1000,
+    },
+    mainPgPool: { connect: async () => ({ query, release: () => undefined }) },
+    log: { warn: () => undefined },
+    client: {
+      channels: {
+        fetch: async (id: string) => ({
+          id,
+          guildId: "guild-1",
+          isTextBased: () => true,
+          isDMBased: () => false,
+          isSendable: () => true,
+          isThread: () => false,
+        }),
+      },
+    },
+  };
+  const makeEntry = (videoId: string, publishedAt: string) => ({
+    ...entry,
+    videoId,
+    publishedAt,
+    videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+  });
+  const scanDeps = {
+    fetchFeed: async (channelId: string) => ({
+      ok: true as const,
+      entries: channelId === "channel-a"
+        ? [
+          makeEntry("shared-video", "2026-08-01T00:00:00.000Z"),
+          makeEntry("a-new", "2026-08-01T02:00:00.000Z"),
+        ]
+        : [makeEntry("shared-video", "2026-08-01T02:00:00.000Z")],
+    }),
+    fetchFallback: async () => ({ ok: false as const, error: "unused" }),
+    isPlayable: async () => true,
+    sendNotification: async (_ctx: unknown, target: { id: string }, video: YouTubeFeedEntry) => {
+      sentNotifications.push(`${target.id}:${video.videoId}`);
+      return { message: { id: `message-${video.videoId}` } } as never;
+    },
+    now: () => Date.parse("2026-08-02T00:00:00Z"),
+  };
+
+  await scanYouTubeWatcher(ctx as never, scanDeps);
+
+  assert.equal(postStateSelects.length, 1);
+  assert.match(
+    postStateSelects[0]!.sql,
+    /FROM youtube_watch_posts WHERE subscription_id = ANY\(\$1::text\[\]\) ORDER BY subscription_id ASC, published_at ASC/,
+  );
+  assert.deepEqual(postStateSelects[0]!.params, [["sub-a", "sub-b"]]);
+  // sub-a の通知済み動画は sub-b では通知し、sub-b の保留動画も再試行する
+  assert.deepEqual(
+    sentNotifications,
+    ["discord-a:a-new", "discord-b:b-deferred", "discord-b:shared-video"],
+  );
+  assert.deepEqual(
+    saves.map((save) => `${save.subscriptionId}:${save.videoId}:${save.status}`),
+    [
+      "sub-a:a-new:deferred",
+      "sub-a:a-new:pending",
+      "sub-a:a-new:sent",
+      "sub-b:b-deferred:pending",
+      "sub-b:b-deferred:sent",
+      "sub-b:shared-video:deferred",
+      "sub-b:shared-video:pending",
+      "sub-b:shared-video:sent",
+    ],
+  );
+
+  // 購読が0件のときは、投稿状態の SELECT を発行しない
+  subscriptions = [];
+  await scanYouTubeWatcher(ctx as never, scanDeps);
+  assert.equal(postStateSelects.length, 1);
+  assert.equal(sentNotifications.length, 3);
 }
 
 const noPublicWatcher = startYouTubeWatcher({
