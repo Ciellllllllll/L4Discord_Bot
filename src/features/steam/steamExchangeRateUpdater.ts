@@ -33,10 +33,14 @@ export function startSteamExchangeRateUpdater(options: {
   const setTimer = options.setInterval ?? setInterval;
   const clearTimer = options.clearInterval ?? clearInterval;
   let running = Promise.resolve();
+  let claimedDate: string | undefined;
 
   const run = async (): Promise<void> => {
-    if (abort.signal.aborted || tokyoHour(now()) < 12) return;
-    const date = tokyoDateKey(now());
+    const current = now();
+    if (abort.signal.aborted || tokyoHour(current) < 12) return;
+    const date = tokyoDateKey(current);
+    // 日次取得を問い合わせ済みの日付は、同じ日には再問い合わせしない
+    if (claimedDate === date) return;
     let claimed: boolean;
     try {
       claimed = await options.repository.tryClaimDailyFetch(date);
@@ -44,6 +48,7 @@ export function startSteamExchangeRateUpdater(options: {
       options.log?.warn?.({ error: String(error), date }, "steam exchange rate claim failed");
       return;
     }
+    claimedDate = date;
     if (!claimed) return;
     try {
       const rate = await (options.fetchRate
