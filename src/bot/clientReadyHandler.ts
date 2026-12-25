@@ -131,7 +131,9 @@ export function registerClientReadyHandler(
             deleteExpiredPreviewSummaries(ctx.db),
           ]),
           deleteLegacy: () => deleteExpiredVxTwitterPreviewStates(ctx.db),
-          reconcileExpansions: () => utilitiesBundle.expansions.reconcile(),
+          reconcileExpansions: (full) => {
+            return full ? utilitiesBundle.expansions.reconcile() : utilitiesBundle.expansions.reconcileIncomplete();
+          },
           logWarning: (err, message) => log.warn({ err }, message),
         });
       },

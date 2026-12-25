@@ -45,7 +45,9 @@ void test("PostgreSQL keeps durable expansion mappings for seven days, upserts r
     assert.equal((await restarted.source("source"))?.content_hash, "fingerprint-only-no-body");
     await restarted.markIncomplete("source");
     assert.equal((await restarted.source("source"))?.content_hash, null, "an incomplete render discards the stored hash");
+    assert.deepEqual((await restarted.incompletePage()).map((row) => row.message_id), ["source"]);
     await restarted.markRendered("source", "fingerprint-only-no-body");
+    assert.deepEqual(await restarted.incompletePage(), []);
     assert.equal((await restarted.page())[0]?.message_id, "source");
     assert.deepEqual(await restarted.page("source"), []);
     const debug = new LinkExpansionRepository(pool, () => "debug-bot");

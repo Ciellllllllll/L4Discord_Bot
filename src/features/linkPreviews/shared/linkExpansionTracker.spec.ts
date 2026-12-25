@@ -54,6 +54,10 @@ class MemoryRepository extends LinkExpansionRepository {
     return [...this.sources.values()].filter((row) => ids.has(row.message_id) && row.expires_at.getTime() > Date.now());
   }
   override async page(after = "") { return [...this.sources.values()].filter((row) => row.message_id > after && row.expires_at.getTime() > Date.now()); }
+  override async incompletePage(after = "") {
+    return [...this.sources.values()].filter((row) => row.message_id > after
+      && row.expires_at.getTime() > Date.now() && row.content_hash === null);
+  }
   override async cleanup() {
     for (const [id, row] of this.sources) if (row.expires_at.getTime() <= Date.now()) await this.forgetSource(id);
   }
@@ -79,11 +83,13 @@ function fixture() {
   let lookupFailure = false;
   let retryReplies = false;
   let failSends = 0;
+  let fetches = 0;
   const payloads: MessageCreateOptions[] = [];
   const entered = deferred();
   const channel = {
     isTextBased: () => true, isDMBased: () => false,
     messages: { fetch: async (input: string | { message: string }) => {
+      fetches += 1;
       const id = typeof input === "string" ? input : input.message;
       const message = messages.get(id);
       if (fetchErrors.has(id) || !message) throw Object.assign(new Error("fetch error"), { code: fetchErrors.get(id) ?? 10008 });
@@ -146,7 +152,7 @@ function fixture() {
     payload(value: MessageCreateOptions) { overridePayload = value; },
     failLookup(value: boolean) { lookupFailure = value; },
     retryReplies(value: boolean) { retryReplies = value; },
-    renders: () => renders, sent: () => count,
+    renders: () => renders, sent: () => count, fetches: () => fetches,
   };
 }
 
@@ -223,13 +229,15 @@ void test("lookup failures preserve existing cards and retry the changed source 
   f.source.content = "https://example.com/edited";
   f.failLookup(true);
   await assert.rejects(f.tracker.onUpdate(f.source), /temporary lookup/);
-  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash, "a failed update keeps the hash and requests a full check");
   assert.deepEqual(f.deleted, []);
   assert.equal(f.repository.responses.size, 2);
   f.failLookup(false);
-  await f.tracker.reconcile();
+  await f.tracker.reconcileIncomplete();
   assert.equal(f.edits[0]?.id, "response-1");
   assert.deepEqual(f.deleted, ["response-2"]);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+  assert.notEqual(f.repository.sources.get("source")!.content_hash, hash);
 });
 
 void test("retryable fallback replies keep the source unrendered until reconciliation restores the preview", async () => {
@@ -242,10 +250,10 @@ void test("retryable fallback replies keep the source unrendered until reconcili
   assert.equal(f.repository.sources.get("source")!.content_hash, null, "the incomplete render is retried by reconciliation");
   assert.equal(f.repository.responses.size, 2);
   f.retryReplies(false);
-  await f.tracker.reconcile();
+  await f.tracker.reconcileIncomplete();
   assert.equal(f.edits.length, 4, "reconciliation rebuilds the cards after the upstream recovers");
   assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
-  await f.tracker.reconcile();
+  await f.tracker.reconcileIncomplete();
   assert.equal(f.edits.length, 4, "a completed render is not rebuilt again");
 });
 
@@ -260,7 +268,7 @@ void test("a quote edit with a current source hash still leaves retryable failur
   await f.tracker.onUpdate(f.quote);
   assert.equal(f.repository.sources.get("source")!.content_hash, null, "the unchanged source hash must not hide the pending retry");
   f.retryReplies(false);
-  await f.tracker.reconcile();
+  await f.tracker.reconcileIncomplete();
   assert.equal(f.repository.sources.get("source")!.content_hash, hash);
 });
 
@@ -295,7 +303,7 @@ void test("deferred renders register the source without finishing so reconciliat
   await deferring.onCreate(f.source);
   assert.equal(f.repository.sources.get("source")?.content_hash, null, "the source is registered but not marked rendered");
   assert.equal(f.repository.responses.size, 0);
-  await f.tracker.reconcile();
+  await f.tracker.reconcileIncomplete();
   assert.equal(f.sent(), 2, "reconciliation renders the deferred source again");
   assert.notEqual(f.repository.sources.get("source")?.content_hash, null);
 });
@@ -406,10 +414,12 @@ void test("temporary permission or API failures keep associations for reconcilia
   for (const code of [50001, 50013, 503]) {
     const f = fixture();
     await f.tracker.onCreate(f.source);
+    const hash = f.repository.sources.get("source")!.content_hash;
     f.fetchErrors.set("source", code);
     await f.tracker.reconcile();
     assert.equal(f.repository.responses.size, 2);
     assert.deepEqual(f.deleted, []);
+    assert.equal(f.repository.sources.get("source")?.content_hash, hash);
     assert.equal(f.warnings.length, 1);
   }
 });
@@ -515,6 +525,244 @@ void test("shutdown drains queued renders without sending further responses", as
   await f.tracker.onUpdate(f.source);
   await f.tracker.reconcile();
   assert.equal(f.sent(), 0);
+});
+
+void test("hourly reconciliation visits only incomplete sources while full reconciliation catches completed edits and cleanup", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.source.content = "https://example.com/edited";
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.renders(), 1, "completed sources are not fetched again hourly");
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+  await f.tracker.reconcile();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+
+  const expired = fixture();
+  expired.repository.sources.set("expired", {
+    bot_id: "bot", message_id: "expired", channel_id: "channel", guild_id: "other-guild",
+    content_hash: null, expires_at: new Date(Date.now() - 1),
+  });
+  await expired.tracker.reconcileIncomplete();
+  assert.equal(expired.repository.sources.size, 0, "hourly cleanup still removes expired sources");
+});
+
+void test("a full reconciliation requested during hourly reconciliation runs on the next hourly check", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  f.source.content = "https://example.com/queued";
+  const entered = deferred();
+  const gate = deferred();
+  const incompletePage = f.repository.incompletePage.bind(f.repository);
+  f.repository.incompletePage = async (after = "") => {
+    entered.resolve();
+    await gate.promise;
+    return incompletePage(after);
+  };
+  const hourly = f.tracker.reconcileIncomplete();
+  await entered.promise;
+  const full = f.tracker.reconcile();
+  gate.resolve();
+  await Promise.all([hourly, full]);
+  assert.equal(f.edits.length, 0, "the request waits for the next hourly check instead of restarting immediately");
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+});
+
+void test("a failed source fetch during full reconciliation is rechecked later without changing the hash", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.source.content = "https://example.com/edited";
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  assert.equal(f.repository.sources.get("source")?.content_hash, hash);
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.warnings.length, 1);
+  f.fetchErrors.delete("source");
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+});
+
+void test("a transient reconciliation failure rechecks an unchanged source without rebuilding its card", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  const rendersBefore = f.renders();
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  f.fetchErrors.delete("source");
+  const fetchesBefore = f.fetches();
+  await f.tracker.reconcileIncomplete();
+  assert.ok(f.fetches() > fetchesBefore, "the source is fetched again on the hourly check");
+  assert.equal(f.renders(), rendersBefore);
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+});
+
+void test("a transient reconciliation failure keeps healthy cards when the external site is unavailable", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const original = { ...f.messages.get("response-1")!.components[0] } as { content: string };
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  f.fetchErrors.delete("source");
+  f.payload({ components: [{ type: ComponentType.TextDisplay, content: "代替表示" }], flags: MessageFlags.IsComponentsV2 });
+  f.retryReplies(true);
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.renders(), 1);
+  assert.equal(f.edits.length, 0);
+  assert.deepEqual(f.messages.get("response-1")!.components[0], original);
+  assert.equal(original.content, "https://example.com/one");
+});
+
+void test("a source that keeps failing stays hourly without repeating full scans", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.source.content = "https://example.com/edited";
+  f.fetchErrors.set("source", 503);
+  await f.tracker.reconcile();
+  const page = f.repository.page.bind(f.repository);
+  let pageCalls = 0;
+  f.repository.page = async (after = "") => {
+    pageCalls += 1;
+    return page(after);
+  };
+  await f.tracker.reconcileIncomplete();
+  assert.equal(pageCalls, 0, "the next hourly check reads only incomplete sources");
+  assert.equal(f.warnings.length, 2, "the failing source is rechecked without a full scan");
+  assert.equal(f.repository.sources.get("source")?.content_hash, hash);
+});
+
+void test("a quoted deletion during render schedules a recheck that removes stale cards", async () => {
+  const f = fixture();
+  const entered = deferred();
+  const gate = deferred();
+  let hold = false;
+  const card = (text: string): MessageCreateOptions => ({
+    components: [{ type: ComponentType.TextDisplay, content: text }],
+    flags: MessageFlags.IsComponentsV2,
+  });
+  const tracker = new LinkExpansionTracker(f.ctx, f.repository, async (message) => {
+    if (message.content.includes("removed")) {
+      await tracker.reply(message, "web:9", card("removed"));
+    }
+    const quote = f.messages.get("quote");
+    if (quote) {
+      await tracker.reply(message, "discord:0", card("quote"), quote);
+    }
+    if (hold) {
+      entered.resolve();
+      await gate.promise;
+    }
+  });
+  f.source.content = "https://example.com/removed 引用";
+  await tracker.onCreate(f.source);
+  f.source.content = "引用だけ";
+  hold = true;
+  const update = tracker.onUpdate(f.source);
+  await entered.promise;
+  f.messages.delete("quote");
+  const removal = tracker.onDelete({ id: "quote" });
+  gate.resolve();
+  await Promise.all([update, removal]);
+  hold = false;
+  await tracker.reconcileIncomplete();
+  assert.deepEqual([...f.repository.responses.values()], []);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+});
+
+void test("a full reconciliation requested during a failing hourly check runs next hour", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  f.source.content = "https://example.com/after-db-recovery";
+  const cleanup = f.repository.cleanup.bind(f.repository);
+  let failCleanup = true;
+  f.repository.cleanup = async () => {
+    if (failCleanup) {
+      throw new Error("database unavailable");
+    }
+    return cleanup();
+  };
+  const hourly = f.tracker.reconcileIncomplete().catch(() => undefined);
+  const full = f.tracker.reconcile().catch(() => undefined);
+  await Promise.all([hourly, full]);
+  assert.equal(f.edits.length, 0);
+  failCleanup = false;
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1);
+});
+
+void test("a failed update runs a full hourly check and then hourly checks return to incomplete only", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.source.content = "https://example.com/fetch-retry";
+  f.fetchErrors.set("source", 503);
+  await assert.rejects(f.tracker.onUpdate(f.source), /fetch error/);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash, "the failure keeps the hash and requests a full check");
+  f.fetchErrors.delete("source");
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+  f.source.content = "https://example.com/next-hour";
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1, "the full request was cleared so the next hourly check visits only incomplete sources");
+  await f.tracker.reconcile();
+  assert.equal(f.edits.length, 2);
+});
+
+void test("a failed update lookup schedules a full hourly check", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  f.source.content = "https://example.com/lookup-retry";
+  const affected = f.repository.affected.bind(f.repository);
+  let fail = true;
+  f.repository.affected = async (id, includeResponses = false) => {
+    if (fail) throw new Error("database unavailable");
+    return affected(id, includeResponses);
+  };
+  await assert.rejects(f.tracker.onUpdate(f.source), /database unavailable/);
+  assert.equal(f.edits.length, 0);
+  fail = false;
+  await f.tracker.reconcileIncomplete();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.repository.sources.get("source")!.content_hash, createHash("sha256").update(f.source.content).digest("hex"));
+});
+
+void test("a transient delete failure schedules a full check that finishes the deletion", async () => {
+  const f = fixture();
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.fetchErrors.set("response-1", 503);
+  await assert.rejects(f.tracker.onDelete({ id: f.source.id }), /fetch error/);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+  assert.equal(f.repository.responses.size, 2);
+  f.fetchErrors.delete("response-1");
+  f.messages.delete("source");
+  await f.tracker.reconcileIncomplete();
+  assert.deepEqual(f.deleted.sort(), ["response-1", "response-2"]);
+  assert.equal(f.repository.sources.size, 0);
+});
+
+void test("a transient quoted-message delete failure schedules a full check that removes the card", async () => {
+  const f = fixture();
+  f.source.content = "https://discord.com/channels/1/2/quote https://example.com/other";
+  await f.tracker.onCreate(f.source);
+  const hash = f.repository.sources.get("source")!.content_hash;
+  f.fetchErrors.set("response-1", 503);
+  await assert.rejects(f.tracker.onDelete({ id: "quote" }), /fetch error/);
+  assert.equal(f.repository.sources.get("source")!.content_hash, hash);
+  f.fetchErrors.delete("response-1");
+  f.messages.delete("quote");
+  await f.tracker.reconcileIncomplete();
+  assert.deepEqual(f.deleted, ["response-1"]);
+  assert.equal(f.repository.responses.size, 1);
 });
 
 void test("self-referential quotes are removed instead of repeatedly editing their own response", async () => {

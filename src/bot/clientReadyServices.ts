@@ -18,17 +18,18 @@ export function shouldStartYouTubeVideoCacheMaintenance(config: Pick<BotContext[
 export function startPreviewStateCleanup(options: {
   deleteCommon(): Promise<unknown>;
   deleteLegacy(): Promise<unknown>;
-  reconcileExpansions?(): Promise<unknown>;
+  /** 起動時は全件 (full=true)、毎時は未完了だけ (full=false) を確認する。 */
+  reconcileExpansions?(full: boolean): Promise<unknown>;
   logWarning(error: unknown, message: string): void;
   setInterval?: (callback: () => void, delay: number) => NodeJS.Timeout;
 }): NodeJS.Timeout {
-  const run = () => {
+  const run = (full: boolean) => {
     void options.deleteCommon().catch((error) => options.logWarning(error, "preview translation state cleanup failed"));
     void options.deleteLegacy().catch((error) => options.logWarning(error, "vxtwitter preview state cleanup failed"));
-    void options.reconcileExpansions?.().catch((error) => options.logWarning(error, "link expansion reconciliation failed"));
+    void options.reconcileExpansions?.(full).catch((error) => options.logWarning(error, "link expansion reconciliation failed"));
   };
-  run();
-  return (options.setInterval ?? setInterval)(run, 60 * 60 * 1_000);
+  run(true);
+  return (options.setInterval ?? setInterval)(() => run(false), 60 * 60 * 1_000);
 }
 
 export async function startClientReadyBackgroundServices(options: {

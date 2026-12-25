@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,6 +80,65 @@ void test("runtime synchronizes edits and bulk deletions outside GUILD_ID, inclu
     assert.equal((await pool.query("SELECT * FROM link_expansion_sources")).rowCount, 2);
   } finally {
     if (timer) clearTimeout(timer);
+    await runtime?.shutdown();
+    await pool.end();
+    await admin.query(`DROP SCHEMA ${quotePgIdent(schema)} CASCADE`);
+    await admin.end();
+  }
+});
+
+void test("runtime rechecks completed expansions after a new shard session and removes the listener on shutdown", async () => {
+  const url = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "linkExpansionRuntime.postgres.spec.ts");
+  if (!url) return;
+  const schema = `expansion_reconnect_${process.pid}_${Date.now()}`;
+  const admin = await createPgPool(url);
+  const pool = await createPgPool(url, schema);
+  let runtime: Awaited<ReturnType<typeof registerRuntimeHandlers>> | undefined;
+  try {
+    await ensurePostgresLinkExpansionSchema(pool);
+    const repository = new LinkExpansionRepository(pool, () => "bot");
+    const content = "リンクのない本文";
+    const message = {
+      id: "source-complete", guildId: "other-guild", channelId: "channel",
+      guild: { id: "other-guild" }, author: { id: "reader", bot: false }, content,
+      embeds: [], components: [], attachments: new Map(),
+    };
+    await repository.register(message);
+    await repository.markRendered(message.id, createHash("sha256").update(content).digest("hex"));
+    let fetchCount = 0;
+    let notifyFetch!: () => void;
+    const fetched = new Promise<void>((resolve) => { notifyFetch = resolve; });
+    const channel = {
+      isTextBased: () => true, isDMBased: () => false,
+      messages: { fetch: async () => { fetchCount += 1; notifyFetch(); return message; } },
+    };
+    const client = Object.assign(new EventEmitter(), {
+      user: { id: "bot" }, guilds: { cache: new Map() }, channels: { fetch: async () => channel }, destroy: () => undefined,
+    });
+    const warn = (entry: unknown) => { throw new Error(`Unexpected runtime warning: ${JSON.stringify(entry)}`); };
+    const ctx = {
+      client, mainPgPool: pool, log: { debug() {}, info() {}, error: warn, warn }, vcTemp: { stopSweep() {} },
+      config: {
+        GUILD_ID: "main-guild", SENRYU_ENABLED: false, JAPANESE_WORKER_ENABLED: false,
+        COLD_LAUGH_STORE_PATH: join(tmpdir(), `${schema}-unused.json`),
+      },
+    } as unknown as BotContext;
+    const listenerCountBefore = client.listenerCount("shardReady");
+    runtime = await registerRuntimeHandlers(ctx);
+    assert.ok(client.listenerCount("shardReady") > listenerCountBefore);
+    client.emit("shardReady", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fetchCount, 0, "the initial shardReady does not duplicate startup reconciliation");
+    client.emit("shardResume", 0, 0);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fetchCount, 0, "a resumed session replays missed events instead of rechecking completed sources");
+    client.emit("shardReady", 0, null);
+    await fetched;
+    const listenerCountBeforeShutdown = client.listenerCount("shardReady");
+    await runtime.shutdown();
+    assert.equal(fetchCount, 1);
+    assert.equal(client.listenerCount("shardReady"), listenerCountBeforeShutdown - 1);
+  } finally {
     await runtime?.shutdown();
     await pool.end();
     await admin.query(`DROP SCHEMA ${quotePgIdent(schema)} CASCADE`);
