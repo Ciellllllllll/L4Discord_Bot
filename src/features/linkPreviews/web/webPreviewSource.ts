@@ -152,7 +152,9 @@ type HtmlNode = {
 
 function pushChildrenReversed(stack: HtmlNode[], node: HtmlNode): void {
   const children = node.children;
-  if (!children) return;
+  if (!children) {
+    return;
+  }
   for (let i = children.length - 1; i >= 0; i -= 1) {
     stack.push(children[i]);
   }
@@ -160,7 +162,9 @@ function pushChildrenReversed(stack: HtmlNode[], node: HtmlNode): void {
 
 /** 本文から取り除く要素か。script と style は名前で判定する */
 function isRemovedElement(node: HtmlNode): boolean {
-  if (node.name !== undefined && REMOVED_ELEMENT_NAMES.has(node.name)) return true;
+  if (node.name !== undefined && REMOVED_ELEMENT_NAMES.has(node.name)) {
+    return true;
+  }
   return node.attribs?.["aria-hidden"] === "true";
 }
 
@@ -176,7 +180,9 @@ function collectMetaEntries(root: HtmlNode): {
   const stack: HtmlNode[] = [root];
   while (stack.length > 0) {
     const node = stack.pop();
-    if (node === undefined) break;
+    if (node === undefined) {
+      break;
+    }
 
     // meta は property と name を別々に最初の1件だけ覚える
     const attribs = node.attribs;
@@ -217,18 +223,22 @@ function extractRawText(node: HtmlNode): string {
   const stack: HtmlNode[] = [node];
   while (stack.length > 0) {
     const current = stack.pop();
-    if (current === undefined) break;
+    if (current === undefined) {
+      break;
+    }
     if (current.type === "text") {
       parts.push(current.data ?? "");
       continue;
     }
-    if (current.type === "comment") continue;
+    if (current.type === "comment") {
+      continue;
+    }
     pushChildrenReversed(stack, current);
   }
   return parts.join("");
 }
 
-/** 空白を1文字の半角スペースにまとめる。正規表現の \\s と同じ文字を空白として扱う */
+/** 空白を1文字の半角スペースにまとめる。正規表現の \s と同じ文字を空白として扱う */
 function isWhitespaceCode(code: number): boolean {
   return code === 0x20
     || (code >= 0x09 && code <= 0x0d)
@@ -248,15 +258,21 @@ function isWhitespaceCode(code: number): boolean {
  * 取り除く要素の子孫は飛ばす。本文の上限に達したら残りを数えずにやめる
  */
 function extractNormalizedText(node: HtmlNode, maxChars: number): string {
-  if (maxChars <= 0) return "";
+  if (maxChars <= 0) {
+    return "";
+  }
   const stack: HtmlNode[] = [];
   pushChildrenReversed(stack, node);
   let result = "";
   let hasPendingSpace = false;
   while (stack.length > 0) {
     const current = stack.pop();
-    if (current === undefined) break;
-    if (isRemovedElement(current)) continue;
+    if (current === undefined) {
+      break;
+    }
+    if (isRemovedElement(current)) {
+      continue;
+    }
 
     // 文字ノードは空白の連続を1つにまとめ、前後に余分な空白が残らないようにする
     if (current.type === "text") {
@@ -269,23 +285,35 @@ function extractNormalizedText(node: HtmlNode, maxChars: number): string {
         if (hasPendingSpace) {
           result += " ";
           hasPendingSpace = false;
-          if (result.length >= maxChars) return result;
+          if (result.length >= maxChars) {
+            return result;
+          }
         }
         result += data[i];
-        if (result.length >= maxChars) return result;
+        if (result.length >= maxChars) {
+          return result;
+        }
       }
       continue;
     }
-    if (current.type === "comment") continue;
+    if (current.type === "comment") {
+      continue;
+    }
     pushChildrenReversed(stack, current);
   }
   return result;
 }
 
 function matchesContentRoot(node: HtmlNode, selector: ContentRootSelector): boolean {
-  if (selector === "article") return node.name === "article";
-  if (selector === "main") return node.name === "main";
-  if (selector === "[role='main']") return node.attribs?.role === "main";
+  if (selector === "article") {
+    return node.name === "article";
+  }
+  if (selector === "main") {
+    return node.name === "main";
+  }
+  if (selector === "[role='main']") {
+    return node.attribs?.role === "main";
+  }
   return node.name === "body";
 }
 
@@ -295,9 +323,15 @@ function findFirstContentRoot(root: HtmlNode, selector: ContentRootSelector): Ht
   pushChildrenReversed(stack, root);
   while (stack.length > 0) {
     const node = stack.pop();
-    if (node === undefined) break;
-    if (isRemovedElement(node)) continue;
-    if (matchesContentRoot(node, selector)) return node;
+    if (node === undefined) {
+      break;
+    }
+    if (isRemovedElement(node)) {
+      continue;
+    }
+    if (matchesContentRoot(node, selector)) {
+      return node;
+    }
     pushChildrenReversed(stack, node);
   }
   return null;
@@ -310,30 +344,42 @@ function extractRootText(root: HtmlNode): string {
   pushChildrenReversed(stack, root);
   while (stack.length > 0 && joined.length < MAX_TEXT_CHARS) {
     const node = stack.pop();
-    if (node === undefined) break;
-    if (isRemovedElement(node)) continue;
+    if (node === undefined) {
+      break;
+    }
+    if (isRemovedElement(node)) {
+      continue;
+    }
 
     // 本文ブロックは、入れ子のブロックも含めた文字をそのまま1行として扱う
     if (node.name !== undefined && TEXT_BLOCK_NAMES.has(node.name)) {
       if (joined.length === 0) {
         joined = extractNormalizedText(node, MAX_TEXT_CHARS);
-        if (joined.length === 0) continue;
+        if (joined.length === 0) {
+          continue;
+        }
       } else {
         const remaining = MAX_TEXT_CHARS - joined.length - 1;
         if (remaining > 0) {
           const blockText = extractNormalizedText(node, remaining);
-          if (blockText.length === 0) continue;
+          if (blockText.length === 0) {
+            continue;
+          }
           joined += `\n${blockText}`;
         } else {
           // 残りが改行1文字だけのときも、後ろに本文ブロックがあるかを確かめる
-          if (extractNormalizedText(node, 1).length === 0) continue;
+          if (extractNormalizedText(node, 1).length === 0) {
+            continue;
+          }
           joined += "\n";
         }
       }
     }
     pushChildrenReversed(stack, node);
   }
-  if (joined.length > 0) return joined;
+  if (joined.length > 0) {
+    return joined;
+  }
   return extractNormalizedText(root, MAX_TEXT_CHARS);
 }
 
@@ -345,9 +391,13 @@ function resolveHttpsUrl(value: string | undefined, base: string): string | unde
 function extractMainText(root: HtmlNode): string {
   for (const selector of CONTENT_ROOT_SELECTORS) {
     const contentRoot = findFirstContentRoot(root, selector);
-    if (contentRoot === null) continue;
+    if (contentRoot === null) {
+      continue;
+    }
     const text = extractRootText(contentRoot);
-    if (text.length >= MIN_MAIN_TEXT_LENGTH || selector === "body") return text;
+    if (text.length >= MIN_MAIN_TEXT_LENGTH || selector === "body") {
+      return text;
+    }
   }
   return "";
 }
