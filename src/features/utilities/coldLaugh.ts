@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
@@ -11,6 +12,7 @@ type ColdLaughDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 export const COLD_LAUGH_KEYWORD =
   "うお,うおｗ,uo,おお,oo,どわー,ったく,かっこよw,えぐー！笑,えぐー！w,えぐー!笑,えぐー!w,冗談ですやん,きちー,おもろいなあ！,おもろいなあ!,ど、どした？,ど、どした?,ちょw,落ち着けw,落ち着け,ええて,必死やんw,すごいなあキミw,すごいなあw,すごいなあキミｗ,すごいなあｗ,怒んなやw,怒んなやｗ,";
 
+const COLD_LAUGH_SAVE_DEBOUNCE_MS = 1_000;
 const LINK_IN_CONTENT_PATTERN =
   /(?:https?:\/\/|www\.)[^\s<>\u3000]+|(?:discord\.gg|discord(?:app)?\.com\/channels|x\.com|twitter\.com|mobile\.twitter\.com|vxtwitter\.com|fxtwitter\.com|fixupx\.com|youtube\.com|m\.youtube\.com|music\.youtube\.com|youtu\.be)\/[^\s<>\u3000]+/gi;
 const BARE_URL_BOUNDARY_CHARS = new Set(["<", "(", "[", "{", "\"", "'"]);
@@ -61,6 +63,10 @@ export class ColdLaughHandler {
   private readonly storePath: string;
   private readonly countsReady: Promise<void>;
   private coldLaughCounts: Record<string, number> = {};
+  private countsRevision = 0;
+  private savedRevision = 0;
+  private saveTimer: NodeJS.Timeout | undefined;
+  private writeQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly ctx: ColdLaughDeps) {
     this.storePath = path.resolve(ctx.config.COLD_LAUGH_STORE_PATH);
@@ -89,17 +95,52 @@ export class ColdLaughHandler {
     });
   }
 
-  private async saveCounts(): Promise<void> {
+  private async saveCounts(snapshot: Record<string, number>): Promise<void> {
+    const serialized = JSON.stringify(snapshot, null, 2);
     await withStoreLock(async () => {
       try {
-        fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
+        await mkdir(path.dirname(this.storePath), { recursive: true });
         const temporaryPath = `${this.storePath}.tmp`;
-        fs.writeFileSync(temporaryPath, JSON.stringify(this.coldLaughCounts, null, 2), "utf8");
-        fs.renameSync(temporaryPath, this.storePath);
+        await writeFile(temporaryPath, serialized, "utf8");
+        await rename(temporaryPath, this.storePath);
       } catch (err) {
         this.ctx.log.warn({ err: String(err) }, "cold_laugh_counts save error");
       }
     });
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined;
+      // 保存は失敗しても内部でログに残して完了するため、タイマー発火後の Promise は待ち合わせない。
+      void this.flushColdLaughCounts();
+    }, COLD_LAUGH_SAVE_DEBOUNCE_MS);
+    this.saveTimer.unref();
+  }
+
+  /** 保留中の冷笑回数をディスクへ書き出し、デバウンス中のタイマーを止める。 */
+  async flushColdLaughCounts(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = undefined;
+    }
+    await this.countsReady;
+    const flush = this.writeQueue.then(async () => {
+      // 書き込み中に増えた回数も取りこぼさないよう、保存済みの版まで追いつくまで繰り返す。
+      while (this.savedRevision < this.countsRevision) {
+        const targetRevision = this.countsRevision;
+        const snapshot = { ...this.coldLaughCounts };
+        await this.saveCounts(snapshot);
+        this.savedRevision = targetRevision;
+      }
+      if (this.saveTimer) {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = undefined;
+      }
+    });
+    this.writeQueue = flush.catch(() => undefined);
+    await flush;
   }
 
   async onMessage(message: Message): Promise<void> {
@@ -113,10 +154,9 @@ export class ColdLaughHandler {
 
     await this.countsReady;
     const userId = String(message.author.id);
-    await withStoreLock(async () => {
-      this.coldLaughCounts[userId] = Number(this.coldLaughCounts[userId] || 0) + coldCount;
-    });
-    await this.saveCounts();
+    this.coldLaughCounts[userId] = Number(this.coldLaughCounts[userId] || 0) + coldCount;
+    this.countsRevision += 1;
+    this.scheduleSave();
 
     try {
       await message.reply({

@@ -33,6 +33,7 @@ export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeH
   const utilitiesBundle = createLinkPreviewRuntime(ctx);
   const lifecycle = createRuntimeResourceLifecycle({ vcTemp: ctx.vcTemp, client, shutdownModerationFlows: async () => {
     stopFeatureTimers();
+    await utilitiesBundle.coldLaugh.flushColdLaughCounts();
     await utilitiesBundle.expansions.stop();
     await shutdownModerationFlowRuntimes();
   } });
