@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import kuromoji from "kuromoji";
 import type { IpadicToken } from "kuromoji";
 import type pino from "pino";
+import type { CoreDeps } from "../../core/deps.js";
 import { KATAKANA_ONLY_PATTERN } from "./senryuText.js";
 import type { KuromojiToken } from "./senryuTypes.js";
 
@@ -15,32 +16,66 @@ function defaultKuromojiDictPath(): string {
 }
 
 let tokenizer: import("kuromoji").Tokenizer | null = null;
+let tokenizerLoadPromise: Promise<void> | null = null;
 
 export function isKuromojiTokenizerReady(): boolean {
   return tokenizer !== null;
 }
 
-export async function initKuromojiTokenizer(
+// 辞書の読み込み処理。失敗しても例外を外へ出さず、ログだけ残す。
+async function loadKuromojiTokenizer(
   dicPath: string | undefined,
   log: pino.Logger,
 ): Promise<void> {
+  const resolvedDicPath = dicPath ?? defaultKuromojiDictPath();
   try {
-    const resolvedDicPath = dicPath ?? defaultKuromojiDictPath();
     const builder = kuromoji.builder({ dicPath: resolvedDicPath });
-    await new Promise<void>((resolve, reject) => {
+    const built = await new Promise<import("kuromoji").Tokenizer>((resolve, reject) => {
       builder.build((err, t) => {
-        if (err) reject(err);
-        else {
-          tokenizer = t;
-          resolve();
+        if (err) {
+          reject(err);
+        } else {
+          resolve(t);
         }
       });
     });
+    tokenizer = built;
     log.info({ dicPath: resolvedDicPath }, "kuromoji tokenizer initialized");
   } catch (err) {
     tokenizer = null;
     log.error({ err }, "kuromoji tokenizer init failed (senryu disabled)");
   }
+}
+
+// 辞書の読み込みを1回だけ始める。2回目以降は同じ Promise を返し、失敗後も再試行しない。
+export async function initKuromojiTokenizer(
+  dicPath: string | undefined,
+  log: pino.Logger,
+): Promise<void> {
+  if (!tokenizerLoadPromise) {
+    tokenizerLoadPromise = loadKuromojiTokenizer(dicPath, log);
+  }
+  await tokenizerLoadPromise;
+}
+
+// 起動時に kuromoji 辞書を読み込む必要があるか。
+// go-worker モードでは、通常の判定が worker だけで完結するなら fallback の初回まで読み込まない。
+export function shouldLoadKuromojiAtStartup(
+  config: Pick<
+    CoreDeps["config"],
+    | "SENRYU_DETECTOR_MODE"
+    | "SENRYU_WORKER_FALLBACK_ON_NO_MATCH"
+    | "SENRYU_WORKER_FALLBACK_ENABLED"
+    | "JAPANESE_WORKER_ENABLED"
+  >,
+): boolean {
+  if (config.SENRYU_DETECTOR_MODE !== "go-worker") {
+    return true;
+  }
+  if (config.SENRYU_WORKER_FALLBACK_ON_NO_MATCH) {
+    return true;
+  }
+  return !config.JAPANESE_WORKER_ENABLED && config.SENRYU_WORKER_FALLBACK_ENABLED;
 }
 
 function padPos(
