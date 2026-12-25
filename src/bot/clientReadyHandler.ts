@@ -78,10 +78,11 @@ export function registerClientReadyHandler(
       }
     } else {
       log.info({ guildId: g.id, guildName: g.name }, "target guild resolved");
-      // メンバー一覧の取得は時間がかかる場合があるため、完了を待たずバックグラウンドで実行する。
-      void warmGuildMembersCacheInBackground(g, log);
       const startupReport = new StartupReport(log, g.id);
       await startupReport.run("raid mode reconciliation", () => reconcileRaidModeOnReady(ctx, g));
+      // Raid 中の再開処理も全員を取得する。同時に頼むと回数制限で失敗するため、その後に始める。
+      // メンバー一覧の取得は時間がかかる場合があるため、完了を待たずバックグラウンドで実行する。
+      void warmGuildMembersCacheInBackground(g, log);
       if (lifecycle.isClosed()) return;
       await startupReport.run("panel reconciliation", () => reconcilePanelsForGuild(ctx, g.id));
       if (lifecycle.isClosed()) return;
