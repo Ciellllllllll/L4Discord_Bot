@@ -28,11 +28,16 @@ const MAX_HTML_DEPTH = 512;
  */
 const MAX_HTML_ATTRIBUTES_PER_TAG = 256;
 /**
- * 表の中の文字や要素を表の外へ移す処理（foster parenting）の回数の上限。
- * 1ページ通算で数える。実ページ27件の最大は0回。
- * 1.5MB の悪意ある入力でも0.5秒以内に打ち切れる回数にする
+ * 1ページで作る要素と属性の量の上限。要素1個を1、属性1個を1として数える。
+ * 実ページ27件の最大は 16,381 で、その約12.2倍。解析で使うメモリを抑える
  */
-const MAX_TABLE_FOSTER_INSERTIONS = 40_000;
+const MAX_CREATED_ELEMENT_WEIGHT = 200_000;
+/**
+ * 親の子要素リストを探す・ずらす処理の量の上限。1ページ通算で数える。
+ * 1回あたりの量は対象の子要素リストの長さ（0なら1）。実ページ27件の最大は0。
+ * 子要素リストの走査が重なる解析で時間が伸びるのを防ぐ
+ */
+const MAX_CHILDREN_LIST_WORK = 200_000_000;
 /** page から読む meta のキー */
 const META_KEYS = new Set([
   "og:title", "twitter:title",
@@ -218,25 +223,33 @@ function resolveHttpsUrl(value: string | undefined, base: string): string | unde
 }
 
 /**
- * 開いている要素の深さと、表の外への挿入回数を数え、上限を超えたら例外を投げて
- * 読み込みをやめる treeAdapter を返す。parse5 は要素を積むたびに onItemPush、
- * 降ろすたびに onItemPop を対で呼ぶ。表の中の文字や要素を表の外へ移すときは
- * insertBefore か insertTextBefore を呼ぶ
+ * 開いている要素の深さ、1ページで作る要素と属性の量、親の子要素リストを扱う量を数え、
+ * 上限を超えたら例外を投げて読み込みをやめる treeAdapter を返す。parse5 は要素を積むたびに
+ * onItemPush、降ろすたびに onItemPop を対で呼ぶ。要素を作るときは createElement、
+ * 子要素リストを探す・ずらすときは insertBefore、insertTextBefore、detachNode を呼ぶ
  */
 function createDepthLimitedTreeAdapter(): typeof htmlparser2TreeAdapter {
   let depth = 0;
-  let tableFosterInsertionCount = 0;
+  let createdElementWeight = 0;
+  let childrenListWork = 0;
 
-  /** 表の外への挿入を1回数え、上限を超えたら例外を投げる */
-  function countTableFosterInsertion(): void {
-    tableFosterInsertionCount += 1;
-    if (tableFosterInsertionCount > MAX_TABLE_FOSTER_INSERTIONS) {
-      throw new RangeError("HTML table foster insertions are too many");
+  /** 子要素リストを扱う処理の量を足し、上限を超えたら例外を投げる */
+  function addChildrenListWork(length: number): void {
+    childrenListWork += Math.max(1, length);
+    if (childrenListWork > MAX_CHILDREN_LIST_WORK) {
+      throw new RangeError("HTML child list work is too high");
     }
   }
 
   return {
     ...htmlparser2TreeAdapter,
+    createElement(tagName, namespaceURI, attrs) {
+      createdElementWeight += 1 + attrs.length;
+      if (createdElementWeight > MAX_CREATED_ELEMENT_WEIGHT) {
+        throw new RangeError("HTML created element weight is too high");
+      }
+      return htmlparser2TreeAdapter.createElement(tagName, namespaceURI, attrs);
+    },
     onItemPush() {
       depth += 1;
       if (depth > MAX_HTML_DEPTH) {
@@ -247,12 +260,18 @@ function createDepthLimitedTreeAdapter(): typeof htmlparser2TreeAdapter {
       depth -= 1;
     },
     insertBefore(parentNode, newNode, referenceNode) {
-      countTableFosterInsertion();
+      addChildrenListWork(parentNode.children.length);
       return htmlparser2TreeAdapter.insertBefore(parentNode, newNode, referenceNode);
     },
     insertTextBefore(parentNode, text, referenceNode) {
-      countTableFosterInsertion();
+      addChildrenListWork(parentNode.children.length);
       return htmlparser2TreeAdapter.insertTextBefore(parentNode, text, referenceNode);
+    },
+    detachNode(node) {
+      if (node.parent) {
+        addChildrenListWork(node.parent.children.length);
+      }
+      return htmlparser2TreeAdapter.detachNode(node);
     },
   };
 }
