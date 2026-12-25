@@ -24,37 +24,50 @@ export function createGithubPreviewSite(
       const targets = collectGithubReplyTargets(extractGithubLinksFromMessage(message));
       const imageUrlByCanonicalUrl = extractGithubEmbedImageUrls(message);
       let results: GithubPreviewBuildResult[] = [];
-      let staged: StagedBuild<GithubPreviewBuildResult[]> | undefined;
+      let staged: StagedBuild<GithubPreviewBuildResult> | undefined;
       return {
         hasTargets: targets.length > 0,
         async build() {
           if (targets.length === 0) {
             return;
           }
-          staged = startStagedBuild<GithubPreviewBuildResult[]>((onInitial) => buildReplyPayloads(targets, {
-            ...(reply.replyInitial ? { onInitial } : {}),
-            token: ctx.config.GITHUB_API_TOKEN,
-            config: ctx.config,
-            log: ctx.log,
-            aiRouter: ctx.aiRouter,
-            guildId: message.guildId ?? ctx.config.GUILD_ID,
-            imageUrlByCanonicalUrl,
-          }).catch((error: unknown): GithubPreviewBuildResult[] => {
-            ctx.log.warn({ error: String(error) }, "github preview build failed");
-            return [];
-          }));
+          staged = startStagedBuild<GithubPreviewBuildResult>(
+            (onInitial) => buildReplyPayloads(targets, {
+              ...(reply.replyInitial ? { onInitial } : {}),
+              token: ctx.config.GITHUB_API_TOKEN,
+              config: ctx.config,
+              log: ctx.log,
+              aiRouter: ctx.aiRouter,
+              guildId: message.guildId ?? ctx.config.GUILD_ID,
+              imageUrlByCanonicalUrl,
+            }).catch((error: unknown): GithubPreviewBuildResult[] => {
+              ctx.log.warn({ error: String(error) }, "github preview build failed");
+              return [];
+            }),
+            (result) => result.status === "success",
+          );
           results = await staged.initial ?? await staged.final;
         },
         shouldSuppress: () => results.some((result) => result.status === "success"),
         async expand(run) {
           if (results.length > 0 && run.showCards) {
             await runStaged(run, async (initialSent) => {
+              // 先頭から全件の先出しを試したら、次のサイトへ進む。
+              // すでにカードがある作り直しや先出しの失敗でも進む。完成が先に済んだときだけ、完成形を送ってから進む
+              let triedAll = false;
               if (reply.replyInitial) {
-                for (const [index, result] of results.entries()) {
-                  if (staged?.settled()) break;
+                triedAll = true;
+                for (let index = 0; index < targets.length; index += 1) {
+                  const result = await staged?.initialAt(index);
+                  if (!result || staged?.settled()) {
+                    triedAll = false;
+                    break;
+                  }
                   await reply.replyInitial(message, `github:${index}`, result.payload);
                 }
-                initialSent();
+                if (triedAll) {
+                  initialSent();
+                }
               }
               await sendGithubLinkExpansion(message, await staged?.final ?? results, {
                 db: ctx.db,
@@ -63,6 +76,9 @@ export function createGithubPreviewSite(
                 log: ctx.log,
                 aiRouter: ctx.aiRouter,
               }, { includeFailures: true });
+              if (reply.replyInitial && !triedAll) {
+                initialSent();
+              }
             });
           } else if (results.some((result) => result.status === "error" && isTransientGithubFailure(result.reason))) {
             await reply.deferExpansion(message, "github:retry");

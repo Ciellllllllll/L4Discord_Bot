@@ -149,3 +149,95 @@ console.log("twitterLinkExpansion.spec.ts: all assertions passed");
   assert.equal(json.includes("\"url\":\"https://example.com/news/1\""), true);
   assert.equal(payloads[0]?.previewState?.document.secondaryAction?.url, "https://example.com/news/1");
 }
+
+{
+  const tweetResponse = (id: string): Response => new Response(JSON.stringify({
+    code: 200,
+    tweet: {
+      id,
+      url: `https://twitter.com/example/status/${id}`,
+      text: `tweet ${id}`,
+      author: { name: "Example", screen_name: "example" },
+    },
+  }), { status: 200 });
+  const targets: TwitterReplyTarget[] = [
+    target,
+    {
+      vxUrl: "https://vxtwitter.com/example/status/2",
+      screenName: "example",
+      statusId: "2",
+    },
+  ];
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+    }
+  };
+  const waitUntil = async (condition: () => boolean): Promise<void> => {
+    for (let i = 0; i < 1000 && !condition(); i += 1) {
+      await Promise.resolve();
+    }
+    assert.equal(condition(), true);
+  };
+  const runCase = async (resolveOrder: readonly ["1" | "2", "1" | "2"]): Promise<void> => {
+    let releaseTranslation!: () => void;
+    const translation = new Promise<void>((resolve) => {
+      releaseTranslation = resolve;
+    });
+    const gates = new Map<string, (value: Response) => void>();
+    const fetcher = (url: string): Promise<Response> => {
+      const id = /\/status\/(\d+)/.exec(url)?.[1] ?? "";
+      return new Promise<Response>((resolve) => {
+        gates.set(id, resolve);
+      });
+    };
+    const initialKeys: string[] = [];
+    const finalKeys: string[] = [];
+    const run = expandTwitterLinks(
+      { guildId: "guild-1", channelId: "channel-1" } as never,
+      targets,
+      {
+        db: {} as never,
+        log: { warn() {} },
+        replyInitial: async (_message, key) => {
+          initialKeys.push(key);
+          return true;
+        },
+        replyExpansion: async (_message, key) => {
+          finalKeys.push(key);
+          return { id: key } as never;
+        },
+        buildReplyPayloads: (buildTargets, options) => buildTwitterReplyPayloads(buildTargets, {
+          ...options,
+          fetcher,
+          translate: async () => {
+            await translation;
+            return { translations: {} };
+          },
+        }),
+      },
+    );
+    await waitUntil(() => gates.size === 2);
+
+    // 遅いレスポンスが2件目なら、1件目の下書きを先に送る
+    gates.get(resolveOrder[0])!(tweetResponse(resolveOrder[0]));
+    if (resolveOrder[0] === "1") {
+      await waitUntil(() => initialKeys.length === 1);
+      assert.deepEqual(initialKeys, ["twitter:0"]);
+      assert.deepEqual(finalKeys, []);
+    } else {
+      // 遅いレスポンスが先頭なら、2件目が届いていても順番を崩さない
+      await flush();
+      assert.deepEqual(initialKeys, []);
+    }
+
+    gates.get(resolveOrder[1])!(tweetResponse(resolveOrder[1]));
+    await waitUntil(() => initialKeys.length === 2);
+    assert.deepEqual(initialKeys, ["twitter:0", "twitter:1"]);
+    releaseTranslation();
+    await run;
+    assert.deepEqual(finalKeys, ["twitter:0", "twitter:1"]);
+  };
+  await runCase(["1", "2"]);
+  await runCase(["2", "1"]);
+}

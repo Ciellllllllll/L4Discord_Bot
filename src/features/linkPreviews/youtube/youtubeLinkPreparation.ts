@@ -45,8 +45,12 @@ export async function sendInitialYouTubeDrafts(
   if (!replyInitial) {
     return [];
   }
-  const drafts = await Promise.all(items.map((item) => loadDraft(item)));
-  for (const [index, draft] of drafts.entries()) {
+  // 先頭から順に読み込み、届いた下書きから順番に送る
+  const drafts: YouTubeDraft[] = [];
+  const loading = items.map((item) => loadDraft(item));
+  for (const [index, pending] of loading.entries()) {
+    const draft = await pending;
+    drafts.push(draft);
     if (draft.payload) {
       await replyInitial(message, `youtube:${index}`, draft.payload);
     }
