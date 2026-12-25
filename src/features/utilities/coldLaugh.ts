@@ -110,7 +110,9 @@ export class ColdLaughHandler {
   }
 
   private scheduleSave(): void {
-    if (this.saveTimer) return;
+    if (this.saveTimer) {
+      return;
+    }
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined;
       // 保存は失敗しても内部でログに残して完了するため、タイマー発火後の Promise は待ち合わせない。
