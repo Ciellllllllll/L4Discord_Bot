@@ -5,7 +5,6 @@ export type AutoModSettings = {
   linkBlock: boolean;
   inviteBlock: boolean;
   spamBlock: boolean;
-  raidMode: boolean;
   spamWindowSec: number;
   spamThreshold: number;
   timeoutSec: number;
@@ -19,10 +18,8 @@ export const AUTOMOD_RAID_CONFIRM_PREFIX = "automod_raid_confirm:";
 export const AUTOMOD_RAID_CANCEL_PREFIX = "automod_raid_cancel:";
 
 export const PANEL_TOGGLE_OPTIONS: readonly {
-  key: keyof Pick<
-    AutoModSettings,
-    "enabled" | "linkBlock" | "inviteBlock" | "spamBlock" | "raidMode"
-  >;
+  // raidMode だけは設定値ではなく、raid_sessions 表の状態を表す。
+  key: "enabled" | "linkBlock" | "inviteBlock" | "spamBlock" | "raidMode";
   label: string;
   description: string;
 }[] = [
@@ -49,6 +46,6 @@ export const PANEL_TOGGLE_OPTIONS: readonly {
   {
     key: "raidMode",
     label: "Raidモードを有効化",
-    description: "荒らし対策の緊急モードです（変更時は確認が必要）",
+    description: "招待停止・投稿禁止・参加者のKickを行います（要確認）",
   },
 ] as const;

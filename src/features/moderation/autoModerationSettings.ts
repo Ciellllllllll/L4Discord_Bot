@@ -14,7 +14,6 @@ export function getDefaultAutoModSettings(ctx: Pick<CoreDeps, "config">): AutoMo
     linkBlock: false,
     inviteBlock: false,
     spamBlock: true,
-    raidMode: false,
     spamWindowSec: 8,
     spamThreshold: 6,
     timeoutSec: 600,
@@ -22,15 +21,9 @@ export function getDefaultAutoModSettings(ctx: Pick<CoreDeps, "config">): AutoMo
   };
 }
 
-type StoredAutoMod = Partial<AutoModSettings> & { anti_raid_mode?: boolean };
-
 function normalizeStored(raw: unknown): Partial<AutoModSettings> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const o = raw as StoredAutoMod;
-  const next: Partial<AutoModSettings> = { ...o };
-  if (typeof next.raidMode !== "boolean" && typeof o.anti_raid_mode === "boolean") {
-    next.raidMode = o.anti_raid_mode;
-  }
+  const next: Partial<AutoModSettings> = { ...raw };
   if (next.modlogChannelId !== undefined) {
     next.modlogChannelId = String(next.modlogChannelId).trim();
   }
@@ -66,15 +59,9 @@ export async function updateAutoModSettings(
   patch: Partial<AutoModSettings>,
 ): Promise<AutoModSettings> {
   const current = await getMergedAutoModSettings(ctx, guildId);
-  const nextPatch = { ...patch };
-  if (Object.prototype.hasOwnProperty.call(nextPatch, "raidMode")) {
-    const raidMode = Boolean(nextPatch.raidMode);
-    (nextPatch as StoredAutoMod).raidMode = raidMode;
-    (nextPatch as StoredAutoMod).anti_raid_mode = raidMode;
-  }
   const next: AutoModSettings = {
     ...current,
-    ...nextPatch,
+    ...patch,
   };
 
   await ctx.automodDb

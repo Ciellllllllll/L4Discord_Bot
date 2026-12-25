@@ -15,6 +15,7 @@ import { ensurePanelMessageRow, savePanelMessageRow } from "../panels/panelMessa
 import { parsePanelState } from "../panels/panelState.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import { AUTOMOD_SELECT_PREFIX, PANEL_TOGGLE_OPTIONS } from "./autoModerationTypes.js";
+import { getRaidSession } from "./raidSessionRepo.js";
 
 function messageHasAutomodSelect(message: Message, guildId: string): boolean {
   const prefix = `${AUTOMOD_SELECT_PREFIX}${guildId}`;
@@ -28,6 +29,13 @@ export function automodPanelMessageMatches(message: Message, botUserId: string, 
 
 export async function buildAutoModPanelPayload(ctx: Pick<CoreDeps, "config" | "automodDb" | "db">, guildId: string) {
   const s = await getMergedAutoModSettings(ctx, guildId);
+  const raidSession = await getRaidSession(ctx.automodDb, guildId);
+  const isRaidActive = raidSession !== null;
+  const raidModeLabel = !raidSession
+    ? "OFF"
+    : raidSession.phase === "restoring"
+      ? "ON（復元途中）"
+      : "ON";
   const enabledLabel = (value: boolean): string => (value ? "ON" : "OFF");
   const panelText = [
     "## 自動モデレーション管理",
@@ -39,7 +47,7 @@ export async function buildAutoModPanelPayload(ctx: Pick<CoreDeps, "config" | "a
     `外部リンク: **${enabledLabel(s.linkBlock)}**`,
     `招待リンク: **${enabledLabel(s.inviteBlock)}**`,
     `連投スパム: **${enabledLabel(s.spamBlock)}**`,
-    `Raidモード: **${enabledLabel(s.raidMode)}**`,
+    `Raidモード: **${raidModeLabel}**`,
     `スパム判定時間: **${s.spamWindowSec}秒**`,
     `スパムしきい値: **${s.spamThreshold}件**`,
     "",
@@ -56,7 +64,7 @@ export async function buildAutoModPanelPayload(ctx: Pick<CoreDeps, "config" | "a
           .setLabel(item.label)
           .setDescription(item.description)
           .setValue(item.key)
-          .setDefault(Boolean(s[item.key])),
+          .setDefault(item.key === "raidMode" ? isRaidActive : Boolean(s[item.key])),
       ),
     );
 

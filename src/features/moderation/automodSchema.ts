@@ -9,3 +9,17 @@ export async function ensurePostgresAutomoderationSchema(pool: PgQueryable): Pro
     );
   `);
 }
+
+// Raidモードの発動・復元状態を保存する表を作成する。
+export async function ensurePostgresRaidSessionSchema(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS raid_sessions (
+      guild_id text PRIMARY KEY,
+      phase text NOT NULL,
+      started_at timestamptz NOT NULL,
+      started_by text,
+      invites_were_paused boolean NOT NULL,
+      permission_snapshot jsonb NOT NULL
+    );
+  `);
+}

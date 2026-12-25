@@ -12,6 +12,7 @@ import {
 import type { createRuntimeResourceLifecycle } from "./runtimeLifecycle.js";
 import type { UtilitiesMessageBundle } from "../features/utilities/utilitiesMessage.js";
 import { reconcilePanelsForGuild } from "../features/panelHub/panelService.js";
+import { reconcileRaidModeOnReady } from "../features/moderation/raidMode.js";
 import { restoreModmailUiState } from "../features/modmail/modmailRestore.js";
 import { reconcileExecutionFlows } from "../features/execution/executionFlow.js";
 import { reconcileTimeoutExtendFlows } from "../features/execution/timeoutExtendFlow.js";
@@ -77,9 +78,12 @@ export function registerClientReadyHandler(
       }
     } else {
       log.info({ guildId: g.id, guildName: g.name }, "target guild resolved");
+      const startupReport = new StartupReport(log, g.id);
+      await startupReport.run("raid mode reconciliation", () => reconcileRaidModeOnReady(ctx, g));
+      // Raid 中の再開処理も全員を取得する。同時に頼むと回数制限で失敗するため、その後に始める。
       // メンバー一覧の取得は時間がかかる場合があるため、完了を待たずバックグラウンドで実行する。
       void warmGuildMembersCacheInBackground(g, log);
-      const startupReport = new StartupReport(log, g.id);
+      if (lifecycle.isClosed()) return;
       await startupReport.run("panel reconciliation", () => reconcilePanelsForGuild(ctx, g.id));
       if (lifecycle.isClosed()) return;
       await startupReport.run("modmail UI restore", () => restoreModmailUiState(ctx));
