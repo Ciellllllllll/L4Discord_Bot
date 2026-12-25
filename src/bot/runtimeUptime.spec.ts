@@ -59,8 +59,11 @@ test("稼働時間コントローラーは60秒間隔でDBへ保存し、累計�
   now += 12_500;
   assert.equal(controller.getUptimeSeconds(), 162);
 
+  // 正常停止では、最後の定期保存から後の12秒も保存する
   await controller.stop();
-  assert.equal(fixture.calls.some(({ sql }) => sql.includes("end_reason = 'graceful'")), true);
+  const finishCall = fixture.calls.find(({ sql }) => sql.includes("end_reason = 'graceful'"));
+  assert.ok(finishCall);
+  assert.equal(finishCall.values[1], 12);
 });
 
 test("起動時に未終了セッションを中断扱いにし、保存済み累計を引き継ぐ", async () => {
