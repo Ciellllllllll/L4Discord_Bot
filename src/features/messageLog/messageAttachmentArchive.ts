@@ -1,13 +1,14 @@
-import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createWriteStream, existsSync, statSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { AttachmentBuilder } from "discord.js";
 import type { Message, PartialMessage } from "discord.js";
 import type { Pool } from "pg";
 import type { PgQueryable } from "../../core/db/postgres.js";
 import type pino from "pino";
-import { readResponseArrayBufferWithLimit } from "../../core/http/fetchWithLimits.js";
 
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const ATTACHMENT_FETCH_TIMEOUT_MS = 45_000;
@@ -15,6 +16,48 @@ const ATTACHMENT_FETCH_TIMEOUT_MS = 45_000;
 
 export const BOT_RESEND_MAX_BYTES = 8 * 1024 * 1024;
 const MAX_DISCORD_FILES = 10;
+
+type SavedAttachmentFile = {
+  sizeBytes: number;
+  sha256Hex: string;
+};
+
+// 応答本文をメモリにためず一時ファイルへ流し、成功時だけ正規の名前へ改名する。
+async function saveResponseBodyToFile(
+  res: Response,
+  absPath: string,
+  maxBytes: number,
+): Promise<SavedAttachmentFile> {
+  const tempPath = `${absPath}.${process.pid}-${randomUUID()}.part`;
+  const hash = createHash("sha256");
+  let sizeBytes = 0;
+  const meter = new Transform({
+    transform(chunk, _encoding, callback) {
+      sizeBytes += Buffer.byteLength(chunk);
+      if (sizeBytes > maxBytes) {
+        callback(new Error(`HTTP response too large (${sizeBytes} > ${maxBytes})`));
+        return;
+      }
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  });
+
+  // 途中失敗では一時ファイルだけを消し、すでに正規名で存在するファイルは触らない。
+  try {
+    if (res.body) {
+      await pipeline(Readable.fromWeb(res.body as never), meter, createWriteStream(tempPath));
+    } else {
+      await writeFile(tempPath, "");
+    }
+    const sha256Hex = hash.digest("hex");
+    await rename(tempPath, absPath);
+    return { sizeBytes, sha256Hex };
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 export type StoredAttachmentRow = {
   attachment_id: string;
@@ -100,17 +143,21 @@ export async function archiveMessageAttachmentsFromDiscordPostgres(
         signal: AbortSignal.timeout(ATTACHMENT_FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
         log.warn({ guildId, messageId, attachmentId, status: res.status }, "attachment archive fetch failed");
         continue;
       }
       const cl = res.headers.get("content-length");
       if (cl && Number.isFinite(Number(cl)) && Number(cl) > MAX_DOWNLOAD_BYTES) {
+        await res.body?.cancel().catch(() => undefined);
         log.debug({ guildId, messageId, attachmentId, cl }, "attachment archive skipped (too large header)");
         continue;
       }
-      const buf = Buffer.from(await readResponseArrayBufferWithLimit(res, MAX_DOWNLOAD_BYTES));
-      await writeFile(absPath, buf);
-      const sha256 = createHash("sha256").update(buf).digest("hex");
+      const { sizeBytes, sha256Hex } = await saveResponseBodyToFile(
+        res,
+        absPath,
+        MAX_DOWNLOAD_BYTES,
+      );
       const relpath = relative(process.cwd(), absPath).replace(/\\/g, "/") || absPath;
       const now = new Date().toISOString();
       await pool.query(
@@ -118,7 +165,7 @@ export async function archiveMessageAttachmentsFromDiscordPostgres(
           (guild_id, message_id, attachment_id, filename, content_type, size_bytes, kind, storage_relpath, sha256_hex, source_url, fetched_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (guild_id, message_id, attachment_id) DO NOTHING`,
-        [guildId, messageId, attachmentId, filename, a.contentType ?? null, buf.length, kind, relpath, sha256, url, now],
+        [guildId, messageId, attachmentId, filename, a.contentType ?? null, sizeBytes, kind, relpath, sha256Hex, url, now],
       );
     } catch (e) {
       log.warn({ err: e, guildId, messageId, attachmentId }, "attachment archive error");
