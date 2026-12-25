@@ -6,6 +6,8 @@ subject="$repo_root/scripts/app-data-backup.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf -- "$test_root"' EXIT
 real_tar=$(command -v tar)
+real_gzip=$(command -v gzip)
+real_nice=$(command -v nice)
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -38,6 +40,31 @@ exec "$real_tar" "\$@"
 MOCK
 
   chmod +x "$bin_dir/docker" "$bin_dir/tar"
+
+  cat >"$bin_dir/gzip" <<MOCK
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'gzip %s\n' "\$*" >>"\${MOCK_DOCKER_LOG:?}"
+if [[ \${1:-} == -c && \${FAIL_GZIP_COMPRESS:-} == 1 ]]; then
+  exit 2
+fi
+if [[ \${1:-} == -t && \${FAIL_GZIP_TEST:-} == 1 ]]; then
+  exit 2
+fi
+exec "$real_gzip" "\$@"
+MOCK
+
+  cat >"$bin_dir/nice" <<MOCK
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ \${MOCK_NICE_TERM:-} == 1 ]]; then
+  kill -TERM "\$PPID"
+  exit 0
+fi
+exec "$real_nice" "\$@"
+MOCK
+
+  chmod +x "$bin_dir/gzip" "$bin_dir/nice"
 }
 
 make_app_dir() {
@@ -85,6 +112,7 @@ run_text_case() {
 
   local archive="$case_root/backups/backup-text-20261020-040000.tar.gz"
   [[ -s $archive ]] || fail 'text backup was not published'
+  "$real_tar" -tzf "$archive" >/dev/null || fail 'text backup could not be listed'
   archive_has "$archive" './.env' || archive_has "$archive" '.env' || fail '.env was not saved'
   archive_has "$archive" 'data/production/server/json/counts.json' || fail 'text data was not saved'
   if archive_has "$archive" 'message_log_attachments'; then
@@ -94,6 +122,12 @@ run_text_case() {
     "$case_root/docker.log" || fail 'bot container was not looked up by Compose labels'
   grep -qx 'stop test-bot' "$case_root/docker.log" || fail 'running bot was not stopped'
   grep -qx 'start test-bot' "$case_root/docker.log" || fail 'bot was not restarted'
+  awk '
+    /^stop test-bot$/ { stop_at = NR }
+    /^start test-bot$/ { start_at = NR }
+    /^gzip -c / { gzip_at = NR }
+    END { exit !(stop_at && start_at && gzip_at && stop_at < start_at && start_at < gzip_at) }
+  ' "$case_root/docker.log" || fail 'compression did not start after the bot restarted'
   [[ $(stat -c '%a' "$archive") == 600 ]] || [[ $OSTYPE == cygwin || $OSTYPE == msys ]] ||
     fail 'backup is readable by other users'
 }
@@ -218,6 +252,53 @@ run_failure_case() {
   fi
 }
 
+run_compression_failure_case() {
+  local kind=$1
+  local variable=FAIL_GZIP_COMPRESS
+  local case_root
+  case_root=$(setup_case "compression-$kind")
+  printf 'old\n' >"$case_root/backups/backup-text-20261001-040000.tar.gz"
+  MODE_ARG=()
+  if [[ $kind == test ]]; then
+    variable=FAIL_GZIP_TEST
+  fi
+  if run_backup "$case_root" BACKUP_TIMESTAMP=20261020-040000 BACKUP_WEEKDAY=2 \
+    "$variable=1" 2>/dev/null; then
+    fail "backup succeeded after gzip $kind failure"
+  fi
+
+  local start_count
+  start_count=$(grep -cx 'start test-bot' "$case_root/docker.log" || true)
+  [[ $start_count -eq 1 ]] || fail "expected one restart after gzip $kind failure, found $start_count"
+  [[ ! -e "$case_root/backups/backup-text-20261020-040000.tar.gz" ]] ||
+    fail "failed backup was published after gzip $kind failure"
+  [[ -e "$case_root/backups/backup-text-20261001-040000.tar.gz" ]] ||
+    fail "failed backup removed old backups after gzip $kind failure"
+  if find "$case_root/backups" -name '.partial-*' | grep -q .; then
+    fail "partial backup was not cleaned up after gzip $kind failure"
+  fi
+}
+
+run_term_during_compression_case() {
+  local case_root
+  case_root=$(setup_case term-compression)
+  printf 'old\n' >"$case_root/backups/backup-text-20261001-040000.tar.gz"
+  MODE_ARG=()
+  local status=0
+  run_backup "$case_root" BACKUP_TIMESTAMP=20261020-040000 BACKUP_WEEKDAY=2 MOCK_NICE_TERM=1 \
+    >/dev/null 2>&1 || status=$?
+  [[ $status -eq 143 ]] || fail "expected exit 143 after TERM during compression, got $status"
+
+  local start_count
+  start_count=$(grep -cx 'start test-bot' "$case_root/docker.log" || true)
+  [[ $start_count -eq 1 ]] || fail "expected one restart after TERM during compression, found $start_count"
+  [[ ! -e "$case_root/backups/backup-text-20261020-040000.tar.gz" ]] || fail 'interrupted backup was published'
+  [[ -e "$case_root/backups/backup-text-20261001-040000.tar.gz" ]] || fail 'interrupted backup removed old backups'
+  if find "$case_root/backups" -name '.partial-*' | grep -q .; then
+    fail 'partial backup was not cleaned up after TERM'
+  fi
+}
+
 run_text_case
 run_full_case
 run_manual_mode_case
@@ -226,4 +307,7 @@ run_container_lookup_case
 run_retention_case
 run_lock_case
 run_failure_case
+run_compression_failure_case compress
+run_compression_failure_case test
+run_term_during_compression_case
 printf 'app data backup tests passed\n'
