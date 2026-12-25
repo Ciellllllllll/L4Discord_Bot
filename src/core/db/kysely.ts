@@ -1,18 +1,21 @@
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, ReminderDatabase, TicketDatabase } from "./types.js";
-import { pgSearchPathOption } from "./postgres.js";
+import { attachPoolErrorLogger, PG_POOL_IDLE_TIMEOUT_MS, pgSearchPathOption, type PgPoolLogger } from "./postgres.js";
 
 export type PostgresKyselyOptions = {
   connectionString: string;
   schema: string;
+  log?: PgPoolLogger;
 };
 
 function createPostgresKysely<T>(options: PostgresKyselyOptions): Kysely<T> {
   const pool = new Pool({
     connectionString: options.connectionString,
     options: `-c search_path=${pgSearchPathOption(options.schema)},public`,
+    idleTimeoutMillis: PG_POOL_IDLE_TIMEOUT_MS,
   });
+  attachPoolErrorLogger(pool, options.log);
   return new Kysely<T>({
     dialect: new PostgresDialect({ pool }),
   });

@@ -91,8 +91,8 @@ async function pingPostgresKysely<T>(
   await sql`SELECT 1 AS ok`.execute(db);
 }
 
-async function migrateTemporarySchema(connectionString: string, schema: string, migrations: PostgresMigration[]): Promise<void> {
-  const pool = await createPgPool(connectionString, schema);
+async function migrateTemporarySchema(connectionString: string, schema: string, migrations: PostgresMigration[], log: pino.Logger): Promise<void> {
+  const pool = await createPgPool(connectionString, schema, log);
   try { await applyPostgresMigrations(pool, migrations); } finally { await pool.end(); }
 }
 
@@ -105,22 +105,22 @@ async function createDatabaseRuntimeUnsafe(
   log: pino.Logger,
   register: (cleanup: DatabaseRuntimeCleanup) => void,
 ): Promise<DatabaseRuntime> {
-  const db = createPostgresMainKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_MAIN_SCHEMA });
+  const db = createPostgresMainKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_MAIN_SCHEMA, log });
   register(() => db.destroy());
-  const ticketDb = createPostgresTicketKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_TICKET_SCHEMA });
+  const ticketDb = createPostgresTicketKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_TICKET_SCHEMA, log });
   register(() => ticketDb.destroy());
-  const aiHistoryDb = createPostgresAiHistoryKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AI_HISTORY_SCHEMA });
+  const aiHistoryDb = createPostgresAiHistoryKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AI_HISTORY_SCHEMA, log });
   register(() => aiHistoryDb.destroy());
-  const automodDb = createPostgresAutomoderationKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AUTOMOD_SCHEMA });
+  const automodDb = createPostgresAutomoderationKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AUTOMOD_SCHEMA, log });
   register(() => automodDb.destroy());
 
-  const messageLogPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_LOG_SCHEMA);
+  const messageLogPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_LOG_SCHEMA, log);
   register(() => messageLogPgPool.end());
-  const mainPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MAIN_SCHEMA);
+  const mainPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MAIN_SCHEMA, log);
   register(() => mainPgPool.end());
-  const vcTimePgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_VC_TIME_SCHEMA);
+  const vcTimePgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_VC_TIME_SCHEMA, log);
   register(() => vcTimePgPool.end());
-  const messageAttachmentPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA);
+  const messageAttachmentPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA, log);
   register(() => messageAttachmentPgPool.end());
 
   await applyPostgresMigrations(mainPgPool, [
@@ -172,10 +172,10 @@ async function createDatabaseRuntimeUnsafe(
     { version: 32, name: "model_tracker_initial", apply: ensurePostgresModelTrackerSchema },
     { version: 33, name: "model_tracker_releases", apply: migratePostgresModelTrackerReleases },
   ]);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }]);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }]);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AUTOMOD_SCHEMA, [{ version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema }]);
-  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [{ version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema }]);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [{ version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema }], log);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }], log);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AUTOMOD_SCHEMA, [{ version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema }], log);
+  await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [{ version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema }], log);
   await applyPostgresMigrations(vcTimePgPool, [
     { version: 1, name: "vc_time_sessions_initial", apply: ensurePostgresVcTimeSchema },
     { version: 2, name: "vc_temp_initial", apply: ensurePostgresVcTempSchema },
