@@ -1051,6 +1051,118 @@ async function run(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(events.slice(beforeTikTok), ["tiktok-cards", "fetch", "suppress-late"]);
   }
+
+  // カードを出すか決める前の build の失敗は、onMessage の呼び出し元へ返す
+  {
+    const events: string[] = [];
+    const handler = new LinkPreviewMessageHandler(createCtx() as never, { lateEmbedWatcher: null });
+    (handler as unknown as { sites: unknown[] }).sites = [{
+      hasLinks: () => true,
+      open: () => ({
+        hasTargets: true,
+        shouldSuppress: () => false,
+        build: async () => {
+          events.push("build");
+          throw new Error("build failed early");
+        },
+        expand: async () => {
+          events.push("expand");
+          return false;
+        },
+      }),
+    }];
+    await assert.rejects(
+      handler.onMessage({
+        id: "build-fails-early",
+        content: "x",
+        channelId: "channel",
+        author: { bot: false },
+        guild: { id: "guild-1" },
+        guildId: "guild-1",
+      } as never),
+      /build failed early/,
+    );
+    assert.deepEqual(events, ["build"]);
+  }
+
+  // 先のサイトの展開を待つ間に別の build が失敗しても呼び出し元へ返す
+  // 待っていない build の失敗が unhandledRejection にならないことも確かめる
+  {
+    const events: string[] = [];
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    let startExpand!: () => void;
+    let releaseExpand!: () => void;
+    let rejectBuild!: (error: Error) => void;
+    const expandStarted = new Promise<void>((resolve) => {
+      startExpand = resolve;
+    });
+    const expandGate = new Promise<void>((resolve) => {
+      releaseExpand = resolve;
+    });
+    const handler = new LinkPreviewMessageHandler(createCtx() as never, { lateEmbedWatcher: null });
+    (handler as unknown as { sites: unknown[] }).sites = [
+      {
+        hasLinks: () => true,
+        open: () => ({
+          hasTargets: true,
+          shouldSuppress: () => true,
+          expand: async () => {
+            events.push("expand-start");
+            startExpand();
+            await expandGate;
+            events.push("expand-end");
+            return false;
+          },
+        }),
+      },
+      {
+        hasLinks: () => true,
+        open: () => ({
+          hasTargets: true,
+          shouldSuppress: () => false,
+          build: () => new Promise<void>((_resolve, reject) => {
+            rejectBuild = reject;
+          }),
+          expand: async () => {
+            events.push("second-expand");
+            return false;
+          },
+        }),
+      },
+    ];
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const handled = handler.onMessage({
+        id: "build-fails-late",
+        content: "x",
+        channelId: "channel",
+        author: { bot: false },
+        guild: { id: "guild-1" },
+        guildId: "guild-1",
+        suppressEmbeds: async () => undefined,
+      } as never).then(
+        () => "resolved",
+        (error: unknown) => {
+          events.push(String(error));
+          return "rejected";
+        },
+      );
+      await expandStarted;
+      rejectBuild(new Error("build failed late"));
+      // まだ待っていない build の拒否が起きても unhandledRejection にしない
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(unhandled, []);
+      assert.deepEqual(events, ["expand-start"]);
+      releaseExpand();
+      assert.equal(await handled, "rejected");
+      assert.deepEqual(events, ["expand-start", "expand-end", "Error: build failed late"]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }
 }
 
 // 展開が無くなった投稿は、監視を止め、抑制していた場合だけ公式 Embed を戻す

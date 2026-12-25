@@ -152,6 +152,7 @@ export async function buildGithubReplyPayloads(
     all.findIndex((candidate) => candidate.canonicalUrl === target.canonicalUrl) === index
   )).slice(0, 5);
   type Prepared = { initial: GithubPreviewBuildResult; finish?: () => Promise<GithubPreviewBuildResult> };
+  // 先頭から準備できた結果を、増えるたびに onInitial へ渡す
   const notifyInitial = createInitialPrefix<GithubPreviewBuildResult>(options.onInitial);
   const preparedPromises = uniqueTargets.map(async (target): Promise<Prepared> => {
     const failure = (reason: GithubApiErrorReason): GithubPreviewBuildResult => (
@@ -193,10 +194,11 @@ export async function buildGithubReplyPayloads(
       return { initial: buildFailure(error) };
     }
   });
-  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
-    notifyInitial(index, item.initial);
-    return item;
-  })));
+  const prepared = await Promise.all(preparedPromises.map((promise, index) =>
+    promise.then((item) => {
+      notifyInitial(index, item.initial);
+      return item;
+    })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
   return await finals;
 }

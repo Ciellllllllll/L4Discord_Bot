@@ -153,6 +153,7 @@ export async function buildWebReplyPayloads(
   options: WebPreviewBuildOptions = {},
 ): Promise<WebPreviewBuildResult[]> {
   type Prepared = { initial: WebPreviewBuildResult; finish?: () => Promise<WebPreviewBuildResult> };
+  // 先頭から準備できた結果を、増えるたびに onInitial へ渡す
   const notifyInitial = createInitialPrefix<WebPreviewBuildResult>(options.onInitial);
   const preparedPromises = targets.map(async (target): Promise<Prepared> => {
     let loaded: WebPageLoadResult;
@@ -192,10 +193,11 @@ export async function buildWebReplyPayloads(
       },
     };
   });
-  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
-    notifyInitial(index, item.initial);
-    return item;
-  })));
+  const prepared = await Promise.all(preparedPromises.map((promise, index) =>
+    promise.then((item) => {
+      notifyInitial(index, item.initial);
+      return item;
+    })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
   return await finals;
 }

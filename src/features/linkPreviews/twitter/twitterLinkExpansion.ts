@@ -12,7 +12,11 @@ import type { PreviewDocument } from "../shared/previewDocument.js";
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, isTransientPreviewFailure, markRetryablePreview } from "../shared/previewMediaDownload.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import { createInitialPrefix, startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
+import {
+  createInitialPrefix,
+  startStagedBuild,
+  type ExpansionInitialReply,
+} from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   translatePreviewDocument,
@@ -106,6 +110,7 @@ export async function buildTwitterReplyPayloads(
   const targets = typeof targetsOrLinks[0] === "string"
     ? collectTwitterReplyTargets(targetsOrLinks as readonly string[])
     : targetsOrLinks as readonly TwitterReplyTarget[];
+  // 先頭から準備できたカードを、増えるたびに onInitial へ渡す
   const notifyInitial = createInitialPrefix<TwitterReplyPayload>(options.onInitial);
   const preparedPromises = targets.map(async (target): Promise<{
     initial: TwitterReplyPayload;
@@ -143,10 +148,11 @@ export async function buildTwitterReplyPayloads(
       },
     };
   });
-  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
-    notifyInitial(index, item.initial);
-    return item;
-  })));
+  const prepared = await Promise.all(preparedPromises.map((promise, index) =>
+    promise.then((item) => {
+      notifyInitial(index, item.initial);
+      return item;
+    })));
   const finals = Promise.all(prepared.map(async ({ initial, finish }) => finish ? await finish() : initial));
   return await finals;
 }
@@ -179,14 +185,28 @@ export async function expandTwitterLinks(
     guildId: message.guildId ?? deps.config?.GUILD_ID,
   }));
   const initialPayloads = await staged.initial;
+  const steamLinksOf = (items: readonly TwitterReplyPayload[]): string[] =>
+    items.flatMap((payload) => (payload as TwitterPreviewPayload).detectedSteamLinks ?? []);
+  let initialSent = false;
   if (initialPayloads && replyInitial) {
+    // 下書きを全件送れたときだけ、完成形を待たずに次のサイトへ進む
+    let draftedAll = true;
     for (let index = 0; index < targets.length; index += 1) {
       const payload = await staged.initialAt(index);
-      if (!payload || staged.settled()) break;
+      if (!payload || staged.settled()) {
+        draftedAll = false;
+        break;
+      }
       const { detectedSteamLinks: _links, ...replyPayload } = payload as TwitterPreviewPayload;
-      await replyInitial(message, `twitter:${index}`, replyPayload);
+      const sent = await replyInitial(message, `twitter:${index}`, replyPayload);
+      if (!sent) {
+        draftedAll = false;
+      }
     }
-    deps.onInitialSent?.(initialPayloads.flatMap((payload) => (payload as TwitterPreviewPayload).detectedSteamLinks ?? []));
+    if (draftedAll) {
+      deps.onInitialSent?.(steamLinksOf(initialPayloads));
+      initialSent = true;
+    }
   }
   const payloads = await staged.final;
   const detectedSteamLinks: string[] = [];
@@ -214,6 +234,9 @@ export async function expandTwitterLinks(
     } catch (err) {
       deps.log.warn({ err: String(err) }, "twitter preview reply error");
     }
+  }
+  if (initialPayloads && replyInitial && !initialSent) {
+    deps.onInitialSent?.(steamLinksOf(initialPayloads));
   }
   return detectedSteamLinks;
 }

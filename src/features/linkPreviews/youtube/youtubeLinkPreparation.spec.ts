@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ComponentType } from "discord.js";
-import { trackSettlement, updateDraftWithEarlyVideo } from "./youtubeLinkPreparation.js";
+import {
+  sendInitialYouTubeDrafts,
+  trackSettlement,
+  updateDraftWithEarlyVideo,
+  type PreparedYouTubeExpansionItem,
+  type YouTubeDraft,
+} from "./youtubeLinkPreparation.js";
 
 test("trackSettlement reports false while pending and true once settled", async () => {
   let resolve!: (value: string) => void;
@@ -59,4 +65,54 @@ test("updateDraftWithEarlyVideo updates draft only when translation is still pen
     () => false,
   );
   assert.equal(calls.length, 1);
+});
+
+test("sendInitialYouTubeDrafts sends the first draft early and keeps order", async () => {
+  const draft = (text: string): YouTubeDraft => ({
+    payload: { content: text, components: [] },
+    steamLinks: [text],
+  });
+  const items: PreparedYouTubeExpansionItem[] = ["first", "second"].map((id) => ({
+    target: {
+      kind: "video" as const,
+      id,
+      canonicalUrl: `https://www.youtube.com/watch?v=${id}`,
+      originalUrl: `https://youtu.be/${id}`,
+    },
+    nativeEmbed: null,
+  }));
+  const loaders: Array<(value: YouTubeDraft) => void> = [];
+  const loading = items.map(() => new Promise<YouTubeDraft>((resolve) => {
+    loaders.push(resolve);
+  }));
+  const sent: string[] = [];
+  const steamLinks: string[][] = [];
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+    }
+  };
+  const run = sendInitialYouTubeDrafts(
+    {} as never,
+    items,
+    (item) => loading[item.target.id === "first" ? 0 : 1]!,
+    async (_message, key) => {
+      sent.push(key);
+      return true;
+    },
+    (links) => {
+      steamLinks.push(links);
+    },
+  );
+
+  // 2件目が未完了でも、1件目の下書きを先に送る
+  loaders[0]!(draft("first"));
+  await flush();
+  assert.deepEqual(sent, ["youtube:0"]);
+
+  // 2件目が届いたら、先頭からの順番で送る
+  loaders[1]!(draft("second"));
+  await run;
+  assert.deepEqual(sent, ["youtube:0", "youtube:1"]);
+  assert.deepEqual(steamLinks, [["first", "second"]]);
 });

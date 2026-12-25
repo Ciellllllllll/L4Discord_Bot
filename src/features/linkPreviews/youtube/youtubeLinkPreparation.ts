@@ -45,11 +45,15 @@ export async function sendInitialYouTubeDrafts(
   if (!replyInitial) {
     return [];
   }
+  // 先頭から順に読み込み、届いた下書きから順番に送る
   const drafts: YouTubeDraft[] = [];
-  for (const [index, pending] of items.map((item) => loadDraft(item)).entries()) {
+  const loading = items.map((item) => loadDraft(item));
+  for (const [index, pending] of loading.entries()) {
     const draft = await pending;
     drafts.push(draft);
-    if (draft.payload) await replyInitial(message, `youtube:${index}`, draft.payload);
+    if (draft.payload) {
+      await replyInitial(message, `youtube:${index}`, draft.payload);
+    }
   }
   onInitialSent?.(drafts.flatMap((draft) => draft.steamLinks));
   return drafts;

@@ -103,9 +103,19 @@ export class LinkPreviewMessageHandler {
     }
 
     // 公式 Embed を抑制する前に済ませる準備と、カードの生成を同時に進める。
-    const builds = sessions.map((session) => Promise.resolve(session.build?.()).catch(() => undefined));
+    // build の失敗は結果で受け取り、返すまで unhandledRejection にしない
+    const builds = sessions.map(async (session): Promise<PromiseSettledResult<void>> => {
+      try {
+        await session.build?.();
+        return { status: "fulfilled", value: undefined };
+      } catch (reason: unknown) {
+        return { status: "rejected", reason };
+      }
+    });
     const prepare = async (): Promise<void> => {
-      for (const session of sessions) await session.prepare?.();
+      for (const session of sessions) {
+        await session.prepare?.();
+      }
     };
     await prepare();
     const showCards = await this.waitForShowCards(sessions, builds);
@@ -125,7 +135,12 @@ export class LinkPreviewMessageHandler {
     let sentCardsHere = false;
     try {
       for (const [index, session] of sessions.entries()) {
-        if (session.build) await builds[index];
+        if (session.build) {
+          const outcome = await builds[index];
+          if (outcome.status === "rejected") {
+            throw outcome.reason;
+          }
+        }
         if (await session.expand(run)) {
           sentCardsHere = true;
         }
@@ -144,15 +159,34 @@ export class LinkPreviewMessageHandler {
     if (this.tracked) await Promise.all(run.backgroundTasks);
   }
 
-  // いずれかのサイトがカードを出すと決まるまで待つ。build が済んだサイトから順に判定する。
-  private waitForShowCards(sessions: readonly LinkPreviewSession[], builds: readonly Promise<void>[]): Promise<boolean> {
-    if (sessions.some((session) => session.shouldSuppress())) return Promise.resolve(true);
+  // いずれかのサイトがカードを出すと決まるまで待つ
+  // build が済んだサイトから順に判定する
+  private waitForShowCards(
+    sessions: readonly LinkPreviewSession[],
+    builds: readonly Promise<PromiseSettledResult<void>>[],
+  ): Promise<boolean> {
+    if (sessions.some((session) => session.shouldSuppress())) {
+      return Promise.resolve(true);
+    }
     let remaining = builds.length;
-    return new Promise((resolve) => {
-      for (const build of builds) void build.then(() => {
-        if (sessions.some((session) => session.shouldSuppress())) resolve(true);
-        else if ((remaining -= 1) === 0) resolve(false);
-      });
+    return new Promise((resolve, reject) => {
+      for (const build of builds) {
+        // 返り値は使わず、outcome で結果を受け取り未処理の拒否にしない
+        void build.then((outcome) => {
+          if (outcome.status === "rejected") {
+            reject(outcome.reason);
+            return;
+          }
+          if (sessions.some((session) => session.shouldSuppress())) {
+            resolve(true);
+            return;
+          }
+          remaining -= 1;
+          if (remaining === 0) {
+            resolve(false);
+          }
+        });
+      }
     });
   }
 

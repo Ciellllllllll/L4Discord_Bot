@@ -13,7 +13,11 @@ import { SteamStoreClient, type SteamPagePreview, type SteamStoreFetchOptions } 
 import { buildTranslatedPreview, type PreviewPipelineState } from "../shared/previewPipeline.js";
 import { isRetryablePreview, markRetryablePreview } from "../shared/previewMediaDownload.js";
 import { buildPreviewComponents } from "../shared/previewRenderer.js";
-import { createInitialPrefix, startStagedBuild, type ExpansionInitialReply } from "../shared/stagedPreview.js";
+import {
+  createInitialPrefix,
+  startStagedBuild,
+  type ExpansionInitialReply,
+} from "../shared/stagedPreview.js";
 import { savePreviewTranslationState } from "../shared/previewStateRepository.js";
 import {
   collectPreviewTranslationSegments,
@@ -126,6 +130,7 @@ export async function buildSteamReplyPayloads(
 ): Promise<SteamPreviewPayload[]> {
   const client = options.client ?? new SteamStoreClient(options.log);
   const exchangeRate = await resolveExchangeRate(options);
+  // 先頭から準備できたカードを、増えるたびに onInitial へ渡す
   const notifyInitial = createInitialPrefix<SteamPreviewPayload>(options.onInitial);
   const preparedPromises = targets.slice(0, 5).map(async (target) => {
     let preview: SteamPagePreview;
@@ -162,10 +167,11 @@ export async function buildSteamReplyPayloads(
       },
     };
   });
-  const prepared = await Promise.all(preparedPromises.map((promise, index) => promise.then((item) => {
-    notifyInitial(index, item.initial);
-    return item;
-  })));
+  const prepared = await Promise.all(preparedPromises.map((promise, index) =>
+    promise.then((item) => {
+      notifyInitial(index, item.initial);
+      return item;
+    })));
   const finals = Promise.all(prepared.map(({ finish }) => finish()));
   return await finals;
 }
@@ -199,13 +205,25 @@ export async function sendSteamLinkExpansion(
     guildId: message.guildId ?? deps.config.GUILD_ID,
   }));
   const initialPayloads = await staged.initial;
+  let initialSent = false;
   if (initialPayloads && replyInitial) {
+    // 下書きを全件送れたときだけ、完成形を待たずに次のサイトへ進む
+    let draftedAll = true;
     for (let index = 0; index < targets.slice(0, 5).length; index += 1) {
       const payload = await staged.initialAt(index);
-      if (!payload || staged.settled()) break;
-      await replyInitial(message, `steam:${index}`, payload);
+      if (!payload || staged.settled()) {
+        draftedAll = false;
+        break;
+      }
+      const sent = await replyInitial(message, `steam:${index}`, payload);
+      if (!sent) {
+        draftedAll = false;
+      }
     }
-    deps.onInitialSent?.();
+    if (draftedAll) {
+      deps.onInitialSent?.();
+      initialSent = true;
+    }
   }
   const payloads = await staged.final;
   for (const [index, payload] of payloads.entries()) {
@@ -231,5 +249,8 @@ export async function sendSteamLinkExpansion(
     } catch (error) {
       deps.log.warn({ error: String(error) }, "steam preview reply error");
     }
+  }
+  if (initialPayloads && replyInitial && !initialSent) {
+    deps.onInitialSent?.();
   }
 }

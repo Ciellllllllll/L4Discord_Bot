@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ButtonStyle, ComponentType } from "discord.js";
 import { PREVIEW_SHOW_ORIGINAL_ID, PREVIEW_SUMMARY_ID } from "../shared/previewRenderer.js";
-import { buildWebReplyPayloads, loadWebPage, sendWebLinkExpansion, type WebPreviewBuildResult } from "./webLinkExpansion.js";
+import {
+  buildWebReplyPayloads,
+  loadWebPage,
+  sendWebLinkExpansion,
+  type WebPreviewBuildResult,
+} from "./webLinkExpansion.js";
 import type { WebFetchResult, WebPageFetcher } from "./webPageFetcher.js";
 
 const HTML = `<html><head>
@@ -139,35 +144,56 @@ void test("marks only transient failure cards as retryable", async () => {
   assert.deepEqual(retries, [["web:0", true], ["web:1", true], ["web:2", false], ["web:3", false]]);
 });
 
-void test("reports the ready prefix as each fetch resolves and keeps a failed result in its link order", async () => {
+void test("reports the ready prefix and keeps a failed result in order", async () => {
   const gates = new Map<string, (result: WebFetchResult) => void>();
-  const fetcher: WebPageFetcher = (url) => new Promise<WebFetchResult>((resolve) => { gates.set(url, resolve); });
+  const fetcher: WebPageFetcher = (url) => new Promise<WebFetchResult>((resolve) => {
+    gates.set(url, resolve);
+  });
   const ok = (url: string, title: string): WebFetchResult => ({
     status: "ok",
-    response: { status: 200, finalUrl: url, contentType: "text/html", body: Buffer.from(`<title>${title}</title>`) },
+    response: {
+      status: 200,
+      finalUrl: url,
+      contentType: "text/html",
+      body: Buffer.from(`<title>${title}</title>`),
+    },
   });
   const updates: string[][] = [];
   const pending = buildWebReplyPayloads([
-    { url: "https://a.example/" }, { url: "https://b.example/" }, { url: "https://c.example/" },
+    { url: "https://a.example/" },
+    { url: "https://b.example/" },
+    { url: "https://c.example/" },
   ], {
     fetcher,
     onInitial: (results) => {
       updates.push(results.map((result) => `${result.target.url}:${result.status}`));
     },
   });
-  const flush = async (): Promise<void> => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+    }
+  };
   assert.deepEqual(updates, [], "no callback before a prefix link resolves");
   gates.get("https://a.example/")!(ok("https://a.example/", "A"));
   await flush();
   assert.deepEqual(updates, [["https://a.example/:success"]]);
   gates.get("https://c.example/")!(ok("https://c.example/", "C"));
   await flush();
-  assert.deepEqual(updates, [["https://a.example/:success"]], "a later link waits for the earlier links");
+  assert.deepEqual(
+    updates,
+    [["https://a.example/:success"]],
+    "a later link waits for the earlier links",
+  );
   gates.get("https://b.example/")!({ status: "error", reason: "timeout" });
   await flush();
   assert.deepEqual(updates, [
     ["https://a.example/:success"],
-    ["https://a.example/:success", "https://b.example/:error", "https://c.example/:success"],
+    [
+      "https://a.example/:success",
+      "https://b.example/:error",
+      "https://c.example/:success",
+    ],
   ]);
   const results: WebPreviewBuildResult[] = await pending;
   assert.deepEqual(results.map((result) => result.status), ["success", "error", "success"]);
