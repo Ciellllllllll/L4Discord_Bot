@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 const DEFAULT_BASE = "https://api.deepseek.com";
 const RETRY_BASE_DELAY_MS = 400;
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429]);
+// 制限時間切れは、1回の呼び出しでこの回数（初回を含む）までで打ち切る。
+const MAX_TIMEOUT_ATTEMPTS = 2;
 
 export type { ChatMessage } from "./chatTypes.js";
 
@@ -65,6 +67,7 @@ export async function deepseekChat(
 
   const startedTotal = Date.now();
   let lastErr: unknown;
+  let timeoutAttempts = 0;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     let isRetryable = true;
@@ -117,7 +120,18 @@ export async function deepseekChat(
       return { content, ms: Date.now() - startedTotal, model: responseModel };
     } catch (e) {
       lastErr = e;
-      if (!isRetryable || attempt >= maxRetries) {
+      // fetchWithLimits の制限時間切れは DOMException の TimeoutError。呼び出し元の signal による中止は除外する。
+      const isRequestTimeout = e instanceof DOMException
+        && e.name === "TimeoutError"
+        && !options.signal?.aborted;
+      if (isRequestTimeout) {
+        timeoutAttempts += 1;
+      }
+      if (
+        !isRetryable
+        || attempt >= maxRetries
+        || timeoutAttempts >= MAX_TIMEOUT_ATTEMPTS
+      ) {
         break;
       }
       const retryDelayMs = options.retryDelaysMs?.[attempt] ?? RETRY_BASE_DELAY_MS * (attempt + 1);

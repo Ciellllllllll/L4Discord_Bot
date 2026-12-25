@@ -16,6 +16,68 @@ function testConfig(): AppConfig {
   } as AppConfig;
 }
 
+const SHORT_TIMEOUT_MS = 20;
+const HANG_SAFETY_TIMEOUT_MS = 5_000;
+
+function timeoutOptions(maxRetries: number): {
+  maxRetries: number;
+  timeoutMs: number;
+  retryDelaysMs: number[];
+} {
+  return {
+    maxRetries,
+    timeoutMs: SHORT_TIMEOUT_MS,
+    retryDelaysMs: [0, 0, 0, 0, 0, 0],
+  };
+}
+
+function hangOnAbort(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) {
+      reject(new Error("signal is missing"));
+      return;
+    }
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    // AbortSignal.timeout のタイマーは unref されるため、待機中は別のタイマーでプロセスを動かす。
+    const safetyTimer = setTimeout(() => {
+      reject(new Error("timeout signal did not abort"));
+    }, HANG_SAFETY_TIMEOUT_MS);
+    signal.addEventListener("abort", () => {
+      clearTimeout(safetyTimer);
+      reject(signal.reason);
+    }, { once: true });
+  });
+}
+
+function hangingBodyResponse(init?: RequestInit): Response {
+  const signal = init?.signal;
+  const stream = new ReadableStream({
+    start(controller) {
+      if (!signal) {
+        controller.error(new Error("signal is missing"));
+        return;
+      }
+      if (signal.aborted) {
+        controller.error(signal.reason);
+        return;
+      }
+      // AbortSignal.timeout のタイマーは unref されるため、待機中は別のタイマーでプロセスを動かす。
+      const safetyTimer = setTimeout(() => {
+        controller.error(new Error("timeout signal did not abort"));
+      }, HANG_SAFETY_TIMEOUT_MS);
+      signal.addEventListener("abort", () => {
+        clearTimeout(safetyTimer);
+        controller.error(signal.reason);
+      }, { once: true });
+    },
+  });
+  return new Response(stream, { status: 200 });
+}
+
 async function run(): Promise<void> {
   const originalFetch = globalThis.fetch;
   const requestModels: string[] = [];
@@ -120,6 +182,118 @@ async function run(): Promise<void> {
         (error: unknown) => {
           assert.ok(error instanceof Error);
           assert.equal(error.message, `DeepSeek HTTP ${status}`);
+          return true;
+        },
+      );
+      assert.equal(attempts, 3);
+    }
+
+    // 制限時間切れは、ヘッダー待ちでも本文の受信中でも、初回と送り直し1回の合計2回で打ち切る。
+    for (const mode of ["headers", "body"] as const) {
+      let attempts = 0;
+      globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        attempts += 1;
+        if (mode === "headers") {
+          return hangOnAbort(init);
+        }
+        return hangingBodyResponse(init);
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(5)),
+        (error: unknown) => {
+          assert.ok(error instanceof DOMException);
+          assert.equal(error.name, "TimeoutError");
+          return true;
+        },
+      );
+      assert.equal(attempts, 2);
+    }
+
+    // 制限時間切れのあとに成功すれば、1回だけ送り直して回復する。
+    {
+      let attempts = 0;
+      globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        attempts += 1;
+        if (attempts === 1) {
+          return hangOnAbort(init);
+        }
+        return Response.json({ choices: [{ message: { content: "recovered" } }] });
+      }) as typeof fetch;
+
+      const recovered = await deepseekChat(
+        testConfig(),
+        [{ role: "user", content: "hello" }],
+        timeoutOptions(5),
+      );
+      assert.equal(recovered.content, "recovered");
+      assert.equal(attempts, 2);
+    }
+
+    // maxRetries が 0 なら送り直さず、1 なら2回で打ち切る。
+    for (const maxRetries of [0, 1]) {
+      let attempts = 0;
+      globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        attempts += 1;
+        return hangOnAbort(init);
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(
+          testConfig(),
+          [{ role: "user", content: "hello" }],
+          timeoutOptions(maxRetries),
+        ),
+        (error: unknown) => {
+          assert.ok(error instanceof DOMException);
+          assert.equal(error.name, "TimeoutError");
+          return true;
+        },
+      );
+      assert.equal(attempts, maxRetries === 0 ? 1 : 2);
+    }
+
+    // 時間切れと 5xx が混ざっても、合計の試行回数は maxRetries + 1 を超えない。
+    {
+      let attempts = 0;
+      globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        attempts += 1;
+        if (attempts === 1) {
+          return hangOnAbort(init);
+        }
+        return new Response("{}", { status: 500 });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(2)),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.message, "DeepSeek HTTP 500");
+          return true;
+        },
+      );
+      assert.equal(attempts, 3);
+    }
+
+    // 5xx のあとに時間切れが2回続いたら、maxRetries が残っていても打ち切る。
+    {
+      let attempts = 0;
+      globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response("{}", { status: 500 });
+        }
+        if (attempts === 2 || attempts === 3) {
+          return hangOnAbort(init);
+        }
+        return Response.json({ choices: [{ message: { content: "late" } }] });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(5)),
+        (error: unknown) => {
+          assert.ok(error instanceof DOMException);
+          assert.equal(error.name, "TimeoutError");
           return true;
         },
       );
