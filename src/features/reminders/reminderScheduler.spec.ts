@@ -2127,9 +2127,8 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
     }
   }
 
-  // Edit modal skips channel validation (and REST fetch) when channel_id is unchanged
+  // Edit modal still saves when channel_id is unchanged and the bot can no longer send there
   {
-    let fetchCalled = false;
     let contentUpdated = false;
     const editReplies: unknown[] = [];
     const unchangedFields: Record<string, string> = {
@@ -2145,10 +2144,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
         id: "guild-1",
         channels: {
           cache: new Map<string, unknown>(),
-          fetch: async () => {
-            fetchCalled = true;
-            return null;
-          },
+          fetch: async () => null,
         },
       },
       user: { id: "user-1" },
@@ -2177,7 +2173,6 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
       },
       listActiveByType: async () => [],
     });
-    assert.equal(fetchCalled, false);
     assert.equal(contentUpdated, true);
     assert.match(JSON.stringify(editReplies[0]), /更新しました/);
   }
@@ -4146,5 +4141,201 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
     });
     assert.equal(handled, true);
     assert.equal(loggedErrors.length, 2);
+  }
+});
+
+test("reminder create, edit, channel change, and manual post reject when actor lacks channel permissions", async () => {
+  const makePerms = (allowed: bigint[]) => ({
+    has: (flag: bigint) => allowed.includes(flag),
+  });
+  const botMember = { id: "bot-1" };
+  const makeGuildWithActorPerms = (channelId: string, actorAllowed: bigint[], isThread = false) => {
+    const channel = {
+      id: channelId,
+      guildId: "guild-1",
+      isTextBased: () => true,
+      isSendable: () => true,
+      isThread: () => isThread,
+      permissionsFor: (target: unknown) => {
+        if (target === botMember) {
+          return makePerms([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.SendMessagesInThreads,
+          ]);
+        }
+        return makePerms(actorAllowed);
+      },
+    };
+    return {
+      id: "guild-1",
+      members: { me: botMember },
+      channels: {
+        cache: new Map([[channelId, channel]]),
+        fetch: async (id: string) => (id === channelId ? channel : null),
+      },
+    };
+  };
+  const ctx = {
+    log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+  };
+  const baseFields: Record<string, string> = {
+    title: "title",
+    body: "body",
+    due_at: "2026-05-01T12:00:00.000Z",
+    recurrence: "",
+    channel_id: "777777",
+  };
+
+  // 1. 作成モーダル: 本人に SendMessages が無いと保存されない
+  {
+    let created = false;
+    const replies: unknown[] = [];
+    await handleReminderHubModal(
+      {
+        customId: "reminder_modal:reminder",
+        guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.ViewChannel]),
+        user: { id: "user-1" },
+        fields: { getTextInputValue: (k: string) => baseFields[k] ?? "" },
+        deferReply: async () => undefined,
+        editReply: async (p: unknown) => {
+          replies.push(p);
+        },
+      } as never,
+      ctx as never,
+      {
+        createReminderHubEntry: async () => {
+          created = true;
+          return "new-id";
+        },
+      },
+    );
+    assert.equal(created, false);
+    assert.match(JSON.stringify(replies[0]), /あなたはこのチャンネルに投稿できません（権限: SendMessages）/);
+  }
+
+  // 2. 編集モーダル（スレッド）: チャンネル未変更でも本人に SendMessagesInThreads が無いと更新されない
+  {
+    let updated = false;
+    const replies: unknown[] = [];
+    await handleReminderHubModal(
+      {
+        customId: "rem_manage_edit_modal:rem-edit-perm:1767225600000",
+        guild: makeGuildWithActorPerms(
+          "777777",
+          [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages],
+          true,
+        ),
+        user: { id: "user-1" },
+        fields: { getTextInputValue: (k: string) => baseFields[k] ?? "" },
+        deferReply: async () => undefined,
+        editReply: async (p: unknown) => {
+          replies.push(p);
+        },
+      } as never,
+      ctx as never,
+      {
+        getActiveForAuthor: async () => ({
+          id: "rem-edit-perm",
+          ev_type: "reminder",
+          title: "old",
+          body: "old",
+          channel_id: "777777",
+          author_id: "user-1",
+          fire_at: "2026-01-01T00:00:00.000Z",
+          status: "pending",
+          recurrence_json: null,
+        }),
+        updateReminderHubContentAndChannel: async () => {
+          updated = true;
+          return 1;
+        },
+        listActiveByType: async () => [],
+      },
+    );
+    assert.equal(updated, false);
+    assert.match(
+      JSON.stringify(replies[0]),
+      /あなたはこのチャンネルに投稿できません（権限: SendMessagesInThreads）/,
+    );
+  }
+
+  // 3. 投稿先変更: 本人に ViewChannel が無いと変更されない
+  {
+    let updated = false;
+    const replies: unknown[] = [];
+    await handleReminderHubChannelSelect(
+      {
+        customId: "rem_manage_channel_pick:rem-ch-perm",
+        guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.SendMessages]),
+        user: { id: "user-1" },
+        values: ["777777"],
+        deferUpdate: async () => undefined,
+        editReply: async (p: unknown) => {
+          replies.push(p);
+        },
+      } as never,
+      ctx as never,
+      {
+        getActiveForAuthor: async () => ({
+          id: "rem-ch-perm",
+          ev_type: "reminder",
+          title: "old",
+          body: "old",
+          channel_id: "111111",
+          author_id: "user-1",
+          fire_at: "2026-01-01T00:00:00.000Z",
+          status: "pending",
+          recurrence_json: null,
+        }),
+        updateReminderHubChannel: async () => {
+          updated = true;
+          return 1;
+        },
+        listActiveByType: async () => [],
+      },
+    );
+    assert.equal(updated, false);
+    assert.match(JSON.stringify(replies[0]), /あなたはこのチャンネルに投稿できません（権限: ViewChannel）/);
+  }
+
+  // 4. 即時投稿: 本人に権限が無いと送信されない
+  {
+    let sent = false;
+    const replies: unknown[] = [];
+    const row = makeReminderRow("rem-post-perm", "777777");
+    await handleReminderHubButton(
+      {
+        customId: `rem_manage_post:${row.id}`,
+        guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.ViewChannel]),
+        user: { id: "user-1" },
+        deferUpdate: async () => undefined,
+        editReply: async (p: unknown) => {
+          replies.push(p);
+        },
+      } as never,
+      ctx as never,
+      {
+        getReminderRowForAuthor: async () => row,
+        getActiveForAuthor: async () => ({
+          id: row.id,
+          ev_type: "reminder",
+          title: "title",
+          body: "body",
+          channel_id: "777777",
+          author_id: "user-1",
+          fire_at: row.fire_at,
+          status: "pending",
+          recurrence_json: null,
+        }),
+        sendReminderHubMessage: async () => {
+          sent = true;
+          return { delivered: true, via: "channel" };
+        },
+        listActiveByType: async () => [],
+      },
+    );
+    assert.equal(sent, false);
+    assert.match(JSON.stringify(replies[0]), /あなたはこのチャンネルに投稿できません（権限: SendMessages）/);
   }
 });

@@ -217,12 +217,14 @@ async function learnFromPacchiMessage(
   if (!content.startsWith("!") && !content.startsWith("/")) {
     await repo.learnEmojis(guildId, extractGuildSafeEmojis(message));
   }
-  if (!learnable) return;
+  // カスタム絵文字を含む文も「不適切」と判定されるため、絵文字の学習より後で確認する。
+  if (!learnable || isUnsafeForPacchiLearning(content)) {
+    return;
+  }
 
   if (
     ctx.config.JAPANESE_WORKER_ENABLED &&
-    ctx.config.PACCHI_LEARNING_ANALYZER === "go-worker" &&
-    !isUnsafeForPacchiLearning(content)
+    ctx.config.PACCHI_LEARNING_ANALYZER === "go-worker"
   ) {
     const morph = await analyzeMorph(content, {
       baseUrl: ctx.config.JAPANESE_WORKER_URL,

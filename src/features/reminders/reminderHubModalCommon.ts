@@ -3,6 +3,7 @@ import { componentCardsPayload } from "../../core/componentCard.js";
 import {
   checkSendableGuildChannel,
   formatChannelSendabilityError,
+  isBotSideSendabilityError,
   makeInfoEmbed,
   replyReminderInfo,
   type ReminderHubHandlerDeps,
@@ -46,9 +47,16 @@ export async function ensureSendableOrEditReply(
   guild: Guild,
   channelId: string,
   ctx: ReminderHubHandlerDeps,
+  isChannelUnchanged = false,
 ): Promise<boolean> {
-  const sendability = await checkSendableGuildChannel(guild, channelId, ctx.log);
-  if (sendability.ok) {
+  const sendability = await checkSendableGuildChannel(
+    guild,
+    channelId,
+    ctx.log,
+    interaction.user.id,
+  );
+  // 投稿先を変えない編集は、Bot が今は投稿できなくても保存できるようにする。
+  if (sendability.ok || (isChannelUnchanged && isBotSideSendabilityError(sendability))) {
     return true;
   }
   const title = sendability.reason === "temporary_error" ? "一時エラー" : "入力エラー";
