@@ -1,4 +1,4 @@
-import { fetchSourceJson } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { removeNemotronVendorPrefix } from "./modelIdText.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
@@ -220,8 +220,10 @@ function createHuggingFaceSource(group: HuggingFaceGroup): ModelTrackerSource {
           limit: String(RECENT_REPOSITORY_LIMIT),
         });
         const url = `https://huggingface.co/api/models?${params.toString()}`;
-        const body = await fetchSourceJson(url, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
-        const repositories = readRepositories(body);
+        const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+        const repositories = await fetchSourceParsed(url, options, signal, async (response) => (
+          readRepositories(await response.json())
+        ));
         const state = observeRepositories(repositories, listStates.get(organization), Date.now());
         listStates.set(organization, state);
         entries.push(...toHuggingFaceEntries(repositories, state.oldIds, vendor));

@@ -1,4 +1,4 @@
-import { fetchSourceText } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { isPlaceholderModelId } from "./modelIdText.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { guessVendorId, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
@@ -258,8 +258,10 @@ export const officialDocsSources: readonly ModelTrackerSource[] = OFFICIAL_DOCS_
     badge: "公式資料",
     isInfrequent: page.isInfrequent,
     async fetchModels(signal: AbortSignal) {
-      const text = await fetchSourceText(page.url, { maxResponseBytes: MAX_RESPONSE_BYTES }, signal);
-      return parseOfficialDocsModels(text, page);
+      const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+      return fetchSourceParsed(page.url, options, signal, async (response) => (
+        parseOfficialDocsModels(await response.text(), page)
+      ));
     },
   }),
 );

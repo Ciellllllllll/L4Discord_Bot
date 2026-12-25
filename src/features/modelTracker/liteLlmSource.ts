@@ -1,4 +1,4 @@
-import { fetchSourceJson } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { isOtherVendorModel, modelKey } from "./modelTrackerVendors.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
@@ -71,7 +71,8 @@ export const liteLlmSource: ModelTrackerSource = {
   isInfrequent: true,
   async fetchModels(signal) {
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-    const body = await fetchSourceJson(LITELLM_PRICES_URL, options, signal);
-    return parseLiteLlmModels(body);
+    return fetchSourceParsed(LITELLM_PRICES_URL, options, signal, async (response) => (
+      parseLiteLlmModels(await response.json())
+    ));
   },
 };

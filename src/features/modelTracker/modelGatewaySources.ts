@@ -1,4 +1,4 @@
-import { fetchSourceJson } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { removeNemotronVendorPrefix } from "./modelIdText.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import {
@@ -212,8 +212,9 @@ export const modelGatewaySources: readonly ModelTrackerSource[] = MODEL_GATEWAYS
     isInfrequent: gateway.isInfrequent,
     async fetchModels(signal: AbortSignal) {
       const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-      const body = await fetchSourceJson(gateway.url, options, signal);
-      return parseGatewayModels(body, gateway);
+      return fetchSourceParsed(gateway.url, options, signal, async (response) => (
+        parseGatewayModels(await response.json(), gateway)
+      ));
     },
   }),
 );

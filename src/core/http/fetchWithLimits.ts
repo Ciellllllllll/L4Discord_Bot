@@ -4,6 +4,9 @@ export type FetchWithLimitsOptions = {
   outerSignal?: AbortSignal;
 };
 
+// Response のコンストラクターは、本文を持たない状態コードに null 以外の本文を渡すと例外を投げる
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
 export async function readResponseArrayBufferWithLimit(res: Response, maxResponseBytes: number): Promise<ArrayBuffer> {
   if (!res.body) {
     const buf = await res.arrayBuffer();
@@ -54,7 +57,8 @@ export async function fetchWithLimits(
   const { signal: _ignored, ...rest } = init;
   const res = await fetch(url, { ...rest, signal });
   const buf = await readResponseArrayBufferWithLimit(res, maxResponseBytes);
-  return new Response(buf, {
+  const body = NULL_BODY_STATUSES.has(res.status) ? null : buf;
+  return new Response(body, {
     status: res.status,
     statusText: res.statusText,
     headers: res.headers,
