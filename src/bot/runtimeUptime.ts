@@ -3,7 +3,8 @@ import type { Pool } from "pg";
 import type pino from "pino";
 import type { PgQueryable } from "../core/db/postgres.js";
 
-const CHECKPOINT_INTERVAL_MS = 5_000;
+// 異常終了時は最大約60秒の稼働記録を失うが、正常停止はstop()が最後に保存するため失わない
+const CHECKPOINT_INTERVAL_MS = 60_000;
 
 export type RuntimeUptimeController = {
   getUptimeSeconds(): number;
