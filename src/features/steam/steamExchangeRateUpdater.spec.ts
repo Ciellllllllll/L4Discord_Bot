@@ -5,10 +5,12 @@ import { startSteamExchangeRateUpdater } from "./steamExchangeRateUpdater.js";
 test("為替更新は東京時間の正午以降に日付単位で1回だけ取得する", async () => {
   const claimed = new Set<string>();
   const fetched: string[] = [];
+  let claimCalls = 0;
   let tick: (() => void) | undefined;
   const controller = startSteamExchangeRateUpdater({
     repository: {
       tryClaimDailyFetch: async (date) => {
+        claimCalls += 1;
         if (claimed.has(date)) return false;
         claimed.add(date);
         return true;
@@ -31,6 +33,90 @@ test("為替更新は東京時間の正午以降に日付単位で1回だけ取�
   tick?.();
   await controller.ready;
   assert.deepEqual(fetched, ["called"]);
+  assert.equal(claimCalls, 1);
+  await controller.stop();
+});
+
+test("日次取得の権利が取れなかった日は同じ日にもう問い合わせない", async () => {
+  let claimCalls = 0;
+  let tick: (() => void) | undefined;
+  const controller = startSteamExchangeRateUpdater({
+    repository: {
+      tryClaimDailyFetch: async () => {
+        claimCalls += 1;
+        return false;
+      },
+      recordSuccess: async () => undefined,
+      recordFailure: async () => undefined,
+    },
+    now: () => new Date("2026-08-21T03:00:00.000Z"),
+    setInterval: (callback) => {
+      tick = callback;
+      return 1 as never;
+    },
+    clearInterval: () => undefined,
+  });
+  await controller.ready;
+  tick?.();
+  await controller.ready;
+  assert.equal(claimCalls, 1);
+  await controller.stop();
+});
+
+test("日次取得の問い合わせが例外のときは次の周期で再試行する", async () => {
+  let claimCalls = 0;
+  let tick: (() => void) | undefined;
+  const controller = startSteamExchangeRateUpdater({
+    repository: {
+      tryClaimDailyFetch: async () => {
+        claimCalls += 1;
+        if (claimCalls === 1) throw new Error("database unavailable");
+        return true;
+      },
+      recordSuccess: async () => undefined,
+      recordFailure: async () => undefined,
+    },
+    now: () => new Date("2026-08-21T03:00:00.000Z"),
+    fetchRate: async () => 150,
+    setInterval: (callback) => {
+      tick = callback;
+      return 1 as never;
+    },
+    clearInterval: () => undefined,
+  });
+  await controller.ready;
+  tick?.();
+  await controller.ready;
+  assert.equal(claimCalls, 2);
+  await controller.stop();
+});
+
+test("東京時間の日付が変わったら再び日次取得を問い合わせる", async () => {
+  let current = new Date("2026-08-21T03:00:00.000Z");
+  const claimCalls: string[] = [];
+  let tick: (() => void) | undefined;
+  const controller = startSteamExchangeRateUpdater({
+    repository: {
+      tryClaimDailyFetch: async (date) => {
+        claimCalls.push(date);
+        return true;
+      },
+      recordSuccess: async () => undefined,
+      recordFailure: async () => undefined,
+    },
+    now: () => current,
+    fetchRate: async () => 150,
+    setInterval: (callback) => {
+      tick = callback;
+      return 1 as never;
+    },
+    clearInterval: () => undefined,
+  });
+  await controller.ready;
+  current = new Date("2026-08-22T03:00:00.000Z");
+  tick?.();
+  await controller.ready;
+  assert.deepEqual(claimCalls, ["2026-08-21", "2026-08-22"]);
   await controller.stop();
 });
 
