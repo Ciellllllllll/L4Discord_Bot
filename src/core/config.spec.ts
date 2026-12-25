@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { loadConfig } from "./config.js";
 
 function baseEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
@@ -361,5 +363,22 @@ for (const [key, value] of [
 
 assert.throws(() => loadConfig(baseEnv({ OPENAI_USAGE_CACHE_MS: "-1" })), /OPENAI_USAGE_CACHE_MS/);
 assert.throws(() => loadConfig(baseEnv({ OPENAI_REASONING_EFFORT: "max" })), /OPENAI_REASONING_EFFORT/);
+
+// README の手順どおり、.env.example に必須項目だけを足した設定で起動できること。
+const exampleEnv = parseEnv(readFileSync(new URL("../../.env.example", import.meta.url), "utf8"));
+for (const profile of ["production", "debug"] as const) {
+  const prefix = profile.toUpperCase();
+  const exampleConfig = loadConfig({
+    ...exampleEnv,
+    BOT_PROFILE: profile,
+    [`${prefix}_DISCORD_TOKEN`]: "token",
+    [`${prefix}_DISCORD_CLIENT_ID`]: "client",
+    [`${prefix}_GUILD_ID`]: "guild",
+    [`${prefix}_OWNER_ID`]: "owner",
+    [`${prefix}_ADMIN_ROLE_ID`]: "admin",
+    [`${prefix}_DATABASE_URL`]: "postgres://user:pass@127.0.0.1:5432/l4discord_test",
+  });
+  assert.equal(exampleConfig.BOT_PROFILE, profile);
+}
 
 console.log("config.spec.ts: all assertions passed");
