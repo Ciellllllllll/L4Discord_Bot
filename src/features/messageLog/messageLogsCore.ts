@@ -228,6 +228,21 @@ export async function ingestMessageCreatePostgres(
   await insertLogPostgres(pool, buildLogRecord(message, "normal", now));
 }
 
+// Discord は埋め込み解決やピン留めでも messageUpdate を送るため、実際のユーザー編集だけを記録する。
+// oldMessage が partial のときは編集時刻を比較できないため、新しい editedTimestamp があれば残す。
+export function isRealMessageEdit(
+  oldMessage: Pick<Message | PartialMessage, "partial" | "editedTimestamp">,
+  newMessage: Pick<Message | PartialMessage, "editedTimestamp">,
+): boolean {
+  if (newMessage.editedTimestamp == null) {
+    return false;
+  }
+  if (!oldMessage.partial && oldMessage.editedTimestamp === newMessage.editedTimestamp) {
+    return false;
+  }
+  return true;
+}
+
 export async function ingestMessageUpdatePostgres(
   pool: Pool,
   message: Message,

@@ -26,7 +26,7 @@ import { handleZigAutoReply } from "../features/zig/zigAutoReply.js";
 import { routeButton, routeChannelSelectMenu, routeModal, routeStringSelectMenu } from "../interactions/handleComponents.js";
 import { handlePrefixMessage } from "../message/prefixHandlers.js";
 import { handleAiChatMonitorMessage } from "../features/ai/aiQueryHandlers.js";
-import { hydrateMessageIfPartial, ingestMessageCreatePostgres, ingestMessageDeletePostgres, ingestMessageUpdatePostgres } from "../features/messageLog/messageLogsCore.js";
+import { hydrateMessageIfPartial, ingestMessageCreatePostgres, ingestMessageDeletePostgres, ingestMessageUpdatePostgres, isRealMessageEdit } from "../features/messageLog/messageLogsCore.js";
 import { scheduleArchiveMessageAttachmentsPostgres } from "../features/messageLog/messageAttachmentArchive.js";
 import { registerWrappedTelemetryHandlers } from "../features/wrapped/wrappedEventRegistrar.js";
 
@@ -153,8 +153,10 @@ export async function registerClientEventHandlers(
       const message = newMessage;
       if (!message.guildId || message.author?.bot) return;
       if (message.guildId !== config.GUILD_ID) return;
-      const messageLogOptions = await getMessageLogOptions(message.guildId);
-      await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+      if (isRealMessageEdit(oldMessage, message)) {
+        const messageLogOptions = await getMessageLogOptions(message.guildId);
+        await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+      }
       archiveAttachmentsIfEnabled(message);
     } catch (err) {
       log.error({ err }, "messageUpdate");
