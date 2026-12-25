@@ -16,3 +16,10 @@ export async function ensurePostgresReminderSchema(pool: PgQueryable): Promise<v
     CREATE INDEX IF NOT EXISTS idx_reminders_guild_fire ON reminders(guild_id, fire_at, status);
   `);
 }
+
+// 期限到来した未送信のリマインダーを fire_at 順に取得する問い合わせ用の部分索引を作成する。
+export async function migratePostgresReminderDueIndex(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_reminders_due_pending ON reminders (fire_at) WHERE status = 'pending';
+  `);
+}
