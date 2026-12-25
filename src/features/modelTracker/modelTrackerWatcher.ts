@@ -446,7 +446,7 @@ async function notifyRecordedModels(
 export function startModelTrackerWatcher(
   ctx: ModelTrackerWatcherDeps,
 ): ModelTrackerWatcherController {
-  const sources = createModelTrackerSources(ctx.config);
+  const sources = createModelTrackerSources(ctx.config, ctx.log);
   const rejectedCache = createRejectedCandidateCache();
   // ベースライン済みの情報源は増えるだけなので、確認のたびに作り直さず同じリポジトリで覚える
   const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);

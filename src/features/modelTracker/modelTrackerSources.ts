@@ -6,7 +6,7 @@ import { createChatGptWebSource } from "./chatGptWebSource.js";
 import { falSource } from "./falSource.js";
 import { githubSdkSource } from "./githubSdkSource.js";
 import { createGoogleQuotaSources, type GoogleQuotaSourceConfig } from "./googleQuotaSources.js";
-import { createHuggingFaceSources } from "./huggingFaceSource.js";
+import { createHuggingFaceSources, type HuggingFaceSourceLog } from "./huggingFaceSource.js";
 import {
   createInferenceCodeSource,
   type InferenceCodeSourceConfig,
@@ -34,6 +34,7 @@ import { createVendorApiSources, type VendorApiSourceConfig } from "./vendorApiS
  */
 export function createModelTrackerSources(
   config: VendorApiSourceConfig & GoogleQuotaSourceConfig & InferenceCodeSourceConfig,
+  log?: HuggingFaceSourceLog,
 ): ModelTrackerSource[] {
   return [
     ...createVendorApiSources(config),
@@ -41,7 +42,7 @@ export function createModelTrackerSources(
     ...officialDocsSources,
     ...sitemapSources,
     ...statusPageSources,
-    ...createHuggingFaceSources(),
+    ...createHuggingFaceSources(log),
     openRouterSource,
     liteLlmSource,
     modelsDevSource,
