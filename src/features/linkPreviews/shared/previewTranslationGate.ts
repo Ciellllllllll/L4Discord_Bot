@@ -1,4 +1,5 @@
 import type { AppConfig } from "../../../core/config.js";
+import { stripOptionalMarkdownFence } from "../../../core/text.js";
 import type { AiProviderRouter } from "../../ai/aiProviderRouter.js";
 import type { ChatMessage } from "../../ai/chatTypes.js";
 import { deepseekChat, type DeepSeekResult } from "../../ai/deepseek.js";
@@ -73,14 +74,8 @@ function normalizeTranslationDecision(value: unknown): TranslationDecision | und
   };
 }
 
-function stripCodeFence(text: string): string {
-  const trimmed = text.trim();
-  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return match?.[1]?.trim() ?? trimmed;
-}
-
 export function parsePreviewTranslationJsonResponse(text: string): Record<string, unknown> {
-  return JSON.parse(stripCodeFence(String(text || ""))) as Record<string, unknown>;
+  return JSON.parse(stripOptionalMarkdownFence(String(text || ""))) as Record<string, unknown>;
 }
 
 function isJapaneseLanguage(language: string): boolean {
