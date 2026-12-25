@@ -1,4 +1,4 @@
-import { fetchSourceText } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
 
@@ -49,8 +49,10 @@ export const githubSdkSource: ModelTrackerSource = {
       const rawUrl = `https://raw.githubusercontent.com/${file.repository}/main/${file.path}`;
       const pageUrl = `https://github.com/${file.repository}/blob/main/${file.path}`;
       const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-      const source = await fetchSourceText(rawUrl, options, signal);
-      for (const modelId of extractTypeUnionLiterals(source, file.typeName)) {
+      const modelIds = await fetchSourceParsed(rawUrl, options, signal, async (response) =>
+        extractTypeUnionLiterals(await response.text(), file.typeName),
+      );
+      for (const modelId of modelIds) {
         entries.push({ vendor: file.vendor, modelId, name: null, url: pageUrl });
       }
     }
