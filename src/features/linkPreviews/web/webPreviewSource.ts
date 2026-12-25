@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { Parser, Tokenizer } from "parse5";
 import { adapter as htmlparser2TreeAdapter } from "parse5-htmlparser2-tree-adapter";
 import { URL } from "node:url";
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
@@ -21,6 +22,17 @@ const MAX_TITLE_CHARS = 200;
 const MAX_DESCRIPTION_CHARS = 300;
 /** 読み込む HTML の入れ子の深さの上限。実ページ最大31の約16.5倍で、深い入れ子を読み込み時に打ち切る */
 const MAX_HTML_DEPTH = 512;
+/**
+ * 1つのタグの属性数の上限。実ページ最大13の約19.7倍で、
+ * 属性の探索が2乗で遅くなるのを防ぐ
+ */
+const MAX_HTML_ATTRIBUTES_PER_TAG = 256;
+/**
+ * 表の中の文字や要素を表の外へ移す処理（foster parenting）の回数の上限。
+ * 1ページ通算で数える。実ページ27件の最大は0回。
+ * 1.5MB の悪意ある入力でも0.5秒以内に打ち切れる回数にする
+ */
+const MAX_TABLE_FOSTER_INSERTIONS = 40_000;
 /** page から読む meta のキー */
 const META_KEYS = new Set([
   "og:title", "twitter:title",
@@ -206,11 +218,23 @@ function resolveHttpsUrl(value: string | undefined, base: string): string | unde
 }
 
 /**
- * 開いている要素の深さを数え、上限を超えたら例外を投げて読み込みをやめる treeAdapter を返す。
- * parse5 は要素を積むたびに onItemPush、降ろすたびに onItemPop を対で呼ぶ
+ * 開いている要素の深さと、表の外への挿入回数を数え、上限を超えたら例外を投げて
+ * 読み込みをやめる treeAdapter を返す。parse5 は要素を積むたびに onItemPush、
+ * 降ろすたびに onItemPop を対で呼ぶ。表の中の文字や要素を表の外へ移すときは
+ * insertBefore か insertTextBefore を呼ぶ
  */
 function createDepthLimitedTreeAdapter(): typeof htmlparser2TreeAdapter {
   let depth = 0;
+  let tableFosterInsertionCount = 0;
+
+  /** 表の外への挿入を1回数え、上限を超えたら例外を投げる */
+  function countTableFosterInsertion(): void {
+    tableFosterInsertionCount += 1;
+    if (tableFosterInsertionCount > MAX_TABLE_FOSTER_INSERTIONS) {
+      throw new RangeError("HTML table foster insertions are too many");
+    }
+  }
+
   return {
     ...htmlparser2TreeAdapter,
     onItemPush() {
@@ -222,12 +246,59 @@ function createDepthLimitedTreeAdapter(): typeof htmlparser2TreeAdapter {
     onItemPop() {
       depth -= 1;
     },
+    insertBefore(parentNode, newNode, referenceNode) {
+      countTableFosterInsertion();
+      return htmlparser2TreeAdapter.insertBefore(parentNode, newNode, referenceNode);
+    },
+    insertTextBefore(parentNode, text, referenceNode) {
+      countTableFosterInsertion();
+      return htmlparser2TreeAdapter.insertTextBefore(parentNode, text, referenceNode);
+    },
   };
+}
+
+/**
+ * 1つのタグの属性数が上限を超えたら例外を投げる tokenizer。
+ * parse5 7.3.0 の Tokenizer は、属性を1つ読むたびに同じタグの既存の属性を
+ * 先頭から探すため、属性が多いタグでは属性数の2乗の時間がかかる。
+ * 公開 API ではない protected の _leaveAttrName を上書きして、属性を1つ
+ * 読み終えた時点で数える。parse5 の更新でこのメソッドが呼ばれなくなると、
+ * 上限を1つ超えるタグのテストが失敗する
+ */
+class LimitedAttributeTokenizer extends Tokenizer {
+  protected override _leaveAttrName(): void {
+    // 元の処理で属性を追加し、重複を除いたあとの属性数で判定する
+    super._leaveAttrName();
+    const token = this.currentToken;
+    if (token === null || !("attrs" in token)) {
+      return;
+    }
+    if (token.attrs.length > MAX_HTML_ATTRIBUTES_PER_TAG) {
+      throw new RangeError("HTML tag has too many attributes");
+    }
+  }
+}
+
+/**
+ * cheerio の load と同じ設定（scriptingEnabled: true、treeAdapter）で
+ * HTML を文書に解析する
+ */
+function parseHtmlWithLimits(
+  html: string,
+  treeAdapter: typeof htmlparser2TreeAdapter,
+): ReturnType<typeof htmlparser2TreeAdapter.createDocument> {
+  // Parser が作る tokenizer を、属性数の上限付きのものに
+  // 差し替えてから解析する
+  const parser = new Parser({ scriptingEnabled: true, treeAdapter });
+  parser.tokenizer = new LimitedAttributeTokenizer(parser.options, parser);
+  parser.tokenizer.write(html, true);
+  return parser.document;
 }
 
 /** ページの OGP と本文を読む。タイトルが取れないページは展開しない */
 export function parseWebPageHtml(html: string, url: string, finalUrl = url): WebPagePreview | null {
-  const $ = load(html, { treeAdapter: createDepthLimitedTreeAdapter() });
+  const document = parseHtmlWithLimits(html, createDepthLimitedTreeAdapter());
+  const $ = load(document);
   const pageRoot = $.root()[0] as unknown as HtmlNode;
   const meta = collectMetaEntries(pageRoot);
   const title = metaContent(meta.byProperty, meta.byName, "og:title", "twitter:title")

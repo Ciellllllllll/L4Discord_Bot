@@ -12,6 +12,8 @@ import {
 
 const TEST_MAX_HTML_DEPTH = 512;
 const TEST_MAX_SCAN_CHARS = 600_000;
+const TEST_MAX_HTML_ATTRIBUTES_PER_TAG = 256;
+const TEST_MAX_TABLE_FOSTER_INSERTIONS = 40_000;
 
 function nodeBoundaryHtml(outerBrs: number): string {
   const head = `<html><head><title>T</title><meta property="og:title" content="OG">`
@@ -28,6 +30,16 @@ function charBoundaryHtml(spaceCount: number): string {
     + `<meta property="og:description" content="D">`
     + `<meta property="og:image" content="https://e.example/i.png"></head><body>`;
   return `${head}${" ".repeat(spaceCount)}x</body></html>`;
+}
+
+function tagAttributes(count: number): string {
+  return Array.from({ length: count }, (_, i) => `a${i}`).join(" ");
+}
+
+function fosterBoundaryHtml(pairCount: number, extraInsertion: boolean): string {
+  const pairs = "x<b></b>".repeat(pairCount);
+  return `<html><head><title>Foster</title></head><body>`
+    + `<table>${pairs}${extraInsertion ? "<i>x</i>" : ""}</table></body></html>`;
 }
 
 void test("extracts https links but skips links wrapped in angle brackets", () => {
@@ -328,4 +340,45 @@ void test("shares the scan limits across content root candidates", () => {
   );
   assert.ok(partial);
   assert.equal(partial.text, "b".repeat(100));
+});
+
+void test("accepts attributes at the tag limit and rejects one more on start and end tags", () => {
+  const atLimit = tagAttributes(TEST_MAX_HTML_ATTRIBUTES_PER_TAG);
+  const overLimit = tagAttributes(TEST_MAX_HTML_ATTRIBUTES_PER_TAG + 1);
+  const head = `<html><head><title>Attrs</title></head><body>`;
+  const tail = `</body></html>`;
+
+  // 上限ちょうどの属性は、開始タグでも終了タグでも読み込める
+  for (const body of [
+    `<div ${atLimit}>x</div>`,
+    `<div>x</div ${atLimit}>`,
+  ]) {
+    const page = parseWebPageHtml(`${head}${body}${tail}`, "https://attrs.example/");
+    assert.ok(page);
+    assert.equal(page.title, "Attrs");
+    assert.equal(page.text, "x");
+  }
+
+  // parse5 の Tokenizer が属性を数える _leaveAttrName を呼び続けることも確かめる
+  // parse5 の更新で呼ばれなくなると、上限を1つ超える次の2つが失敗しなくなる
+  assert.throws(
+    () => parseWebPageHtml(`${head}<div ${overLimit}>x</div>${tail}`, "https://attrs.example/"),
+    RangeError,
+  );
+  assert.throws(
+    () => parseWebPageHtml(`${head}<div>x</div ${overLimit}>${tail}`, "https://attrs.example/"),
+    RangeError,
+  );
+});
+
+void test("accepts table foster insertions at the limit and rejects one more", () => {
+  // "x<b></b>" 1組で、文字と要素の表の外への挿入が1回ずつ起きる
+  const pairCount = TEST_MAX_TABLE_FOSTER_INSERTIONS / 2;
+  const atLimit = parseWebPageHtml(fosterBoundaryHtml(pairCount, false), "https://foster.example/");
+  assert.ok(atLimit);
+  assert.equal(atLimit.title, "Foster");
+  assert.throws(
+    () => parseWebPageHtml(fosterBoundaryHtml(pairCount, true), "https://foster.example/"),
+    RangeError,
+  );
 });
