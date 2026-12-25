@@ -29,7 +29,7 @@ function fakePool(options: {
   };
 }
 
-test("稼働時間コントローラーは5秒間隔でDBへ保存し、累計を返す", async () => {
+test("稼働時間コントローラーは60秒間隔でDBへ保存し、累計を返す", async () => {
   const fixture = fakePool({ totalSeconds: 120 });
   let now = 1_700_000_000_000;
   let checkpoint: (() => void) | undefined;
@@ -46,14 +46,18 @@ test("稼働時間コントローラーは5秒間隔でDBへ保存し、累計�
     },
   });
 
-  assert.equal(interval, 5_000);
+  assert.equal(interval, 60_000);
   assert.equal(controller.getUptimeSeconds(), 120);
 
-  now += 12_500;
+  now += 30_000;
+  assert.equal(controller.getUptimeSeconds(), 150);
   checkpoint?.();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(controller.getUptimeSeconds(), 132);
+  assert.equal(controller.getUptimeSeconds(), 150);
   assert.equal(fixture.calls.some(({ sql }) => sql.includes("active_seconds = active_seconds + $2")), true);
+
+  now += 12_500;
+  assert.equal(controller.getUptimeSeconds(), 162);
 
   await controller.stop();
   assert.equal(fixture.calls.some(({ sql }) => sql.includes("end_reason = 'graceful'")), true);
