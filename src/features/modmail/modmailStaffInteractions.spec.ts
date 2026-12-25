@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PermissionFlagsBits } from "discord.js";
 import { MM_IDS } from "./modmailIds.js";
-import { pendingModmailTicketContexts } from "./modmailSessions.js";
+import { REPLY_STATUS } from "./modmailRepliesDb.js";
+import { pendingModmailTicketContexts, replyAttachmentFired } from "./modmailSessions.js";
 import { routeModmailStaffAndUserInteractions } from "./modmailStaffInteractions.js";
 
 const TICKET_ID = "11111111-1111-4111-8111-111111111111";
+const REPLY_ID = "22222222-2222-4222-8222-222222222222";
 
 function makeCtx(row?: unknown) {
   const query = {
@@ -68,4 +70,16 @@ test("ticket start button can be pressed again after the intake modal is dismiss
   await routeModmailStaffAndUserInteractions(interaction as never, makeCtx() as never);
 
   assert.deepEqual(calls, { modals: 2, replies: [], edits: 0 });
+});
+
+test("used attachment button keeps the approve and reject buttons on the message", async (t) => {
+  const key = `${REPLY_ID}:staff1:nonce1`;
+  t.after(() => replyAttachmentFired.delete(key));
+  replyAttachmentFired.add(key);
+  const ctx = makeCtx({ id: REPLY_ID, status: REPLY_STATUS.PENDING, author_staff_id: "staff1", data: {} });
+  const { interaction, calls } = makeButton(`${MM_IDS.REPLY_ATTACHMENT_PREFIX}${REPLY_ID}.staff1.nonce1`);
+
+  await routeModmailStaffAndUserInteractions(interaction as never, ctx as never);
+
+  assert.deepEqual(calls, { modals: 0, replies: ["このボタンは使用済みです。"], edits: 0 });
 });

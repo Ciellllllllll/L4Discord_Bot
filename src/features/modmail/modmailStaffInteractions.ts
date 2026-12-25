@@ -269,7 +269,7 @@ async function handleReplyAttachmentButton(interaction: ButtonInteraction, ctx: 
   }
   const key = `${parsed.partA}:${parsed.partB}:${parsed.nonce}`;
   if (replyAttachmentFired.has(key)) {
-    await removeTopLevelActionRows(interaction.message);
+    // 承認・非承認ボタンも同じ行にあるため、行は消さない。
     await replyEphemeral(interaction, "このボタンは使用済みです。");
     return true;
   }
