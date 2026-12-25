@@ -40,6 +40,12 @@ export function parseEditModalCustomId(
 
 export const RECURRENCE_INPUT_MAX = 20;
 
+// 繰り返し間隔の上限（10年）。大きすぎると次回日時を計算できず、同じ内容が投稿され続ける。
+const RECURRENCE_MAX_SEC = 3650 * 86400;
+
+// 期限の上限。西暦10000年以降は ISO 文字列が "+" で始まり、DB の文字列比較で過去と判定される。
+const DUE_MAX_MS = Date.UTC(9999, 0, 1);
+
 export type ReminderEvType = "reminder" | "todo" | "notice";
 
 export const EVENT_META: Record<
@@ -76,14 +82,13 @@ export function parseDueAt(text: string): Date | null {
     const n = Number(rel[1]);
     const unit = rel[2].toLowerCase();
     const mul = unit === "s" ? 1000 : unit === "m" ? 60000 : unit === "h" ? 3600000 : 86400000;
-    return new Date(Date.now() + n * mul);
+    const dueMs = Date.now() + n * mul;
+    return dueMs < DUE_MAX_MS ? new Date(dueMs) : null;
   }
 
+  // 解釈できない日付は NaN になり、この比較で除かれる。
   const d = new Date(raw);
-  if (!Number.isNaN(d.getTime())) {
-    return d;
-  }
-  return null;
+  return d.getTime() < DUE_MAX_MS ? d : null;
 }
 
 export function parseRecurrence(text: string): { interval_sec: number } | null {
@@ -94,6 +99,9 @@ export function parseRecurrence(text: string): { interval_sec: number } | null {
   const n = Number(rel[1]);
   const unit = rel[2].toLowerCase();
   const sec = unit === "s" ? n : unit === "m" ? n * 60 : unit === "h" ? n * 3600 : n * 86400;
+  if (sec > RECURRENCE_MAX_SEC) {
+    return null;
+  }
   return { interval_sec: sec };
 }
 

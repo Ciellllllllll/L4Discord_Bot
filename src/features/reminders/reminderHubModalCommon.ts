@@ -29,12 +29,12 @@ export async function parseScheduleOrReply(
 ) {
   const dueAt = parseDueAt(dueRaw);
   if (!dueAt) {
-    await replyReminderInfo(interaction, "入力エラー", "期限の形式が不正です。");
+    await replyReminderInfo(interaction, "入力エラー", "期限の形式が不正か、日時が遠すぎます。");
     return null;
   }
   const recParse = parseRecurrenceInput(recRaw);
   if (!recParse.valid) {
-    await replyReminderInfo(interaction, "入力エラー", "繰り返しは `10m` `1h` `1d` 形式で入力してください。");
+    await replyReminderInfo(interaction, "入力エラー", "繰り返しは `10m` `1h` `1d` 形式で、10年（`3650d`）以内にしてください。");
     return null;
   }
   return { dueAt, recurrence: recParse.value };
