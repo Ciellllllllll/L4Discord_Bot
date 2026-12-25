@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import type { Message } from "discord.js";
 import {
+  capLongCharacterRuns,
   containsDiscordTokens,
   containsSpoiler,
   countAmbiguousInReading,
   countMora,
   normalizeSenryuText,
   replySenryu,
+  SENRYU_MAX_SAME_CHARACTER_RUN,
   stripSpoilerMarkers,
 } from "./senryuText.js";
+import {
+  expandUnknownKatakanaTokens,
+  fetchKuromojiTokens,
+  initKuromojiTokenizer,
+} from "./senryuKuromoji.js";
 import {
   buildSenryuAiReviewUserBlock,
   parseSenryuAiReviewVerdict,
@@ -39,6 +46,13 @@ function tok(
   };
 }
 
+async function detectSenryuText(content: string): Promise<string | null> {
+  const normalized = capLongCharacterRuns(normalizeSenryuText(content));
+  const raw = await fetchKuromojiTokens(normalized);
+  const tokens = await expandUnknownKatakanaTokens(raw, fetchKuromojiTokens);
+  return pickSenryuCandidate(tokens, { moraTolerance: 0, bestCandidate: true })?.formatted ?? null;
+}
+
 async function run(): Promise<void> {
   assert.equal(containsDiscordTokens("hello https://x.com/y"), true);
   assert.equal(containsDiscordTokens("hello"), false);
@@ -62,12 +76,54 @@ async function run(): Promise<void> {
   assert.equal(normalizeSenryuText("ねこが すき"), "ねこがすき");
   assert.equal(normalizeSenryuText("ねこが　すき"), "ねこがすき");
 
+  const runLimit = SENRYU_MAX_SAME_CHARACTER_RUN;
+  assert.equal(runLimit, 128);
+  const shortRun = "ア".repeat(runLimit);
+  assert.equal(capLongCharacterRuns(shortRun), shortRun);
+  assert.equal(capLongCharacterRuns("ア".repeat(runLimit + 1)), `${shortRun}ж가ア`);
+  assert.equal(
+    capLongCharacterRuns("ア".repeat(runLimit * 2 + 1)),
+    `${shortRun}ж가${shortRun}ж가ア`,
+  );
+  const mixedRun = `${"ア".repeat(runLimit)}${"あ".repeat(runLimit)}`;
+  assert.equal(capLongCharacterRuns(mixedRun), mixedRun);
+  assert.equal(
+    capLongCharacterRuns("😀".repeat(runLimit + 1)),
+    `${"😀".repeat(runLimit)}ж가😀`,
+  );
+  const longHiragana = "あ".repeat(runLimit + 1);
+  assert.equal(capLongCharacterRuns(longHiragana), longHiragana);
+  const longKanji = "東".repeat(runLimit + 1);
+  assert.equal(capLongCharacterRuns(longKanji), longKanji);
+  const longKanjiNumeric = "二".repeat(runLimit + 1);
+  assert.equal(
+    capLongCharacterRuns(longKanjiNumeric),
+    `${"二".repeat(runLimit)}ж가二`,
+  );
+  const longCyrillic = "ж".repeat(runLimit + 1);
+  assert.equal(
+    capLongCharacterRuns(longCyrillic),
+    `${"ж".repeat(runLimit)}ж가ж`,
+  );
+
   const five = "アイウエオ";
   const seven = "カキクケコアイ";
   const five2 = "サシスセソ";
   assert.equal(countMora(five), 5);
   assert.equal(countMora(seven), 7);
   assert.equal(countMora(five2), 5);
+
+  // 区切りの「ж」は読みが無く読み飛ばし対象でもないため、5-7-5 の探索を切る。
+  const delimiterTokens: KuromojiToken[] = [
+    tok(five, five),
+    tok("ж", "", ["名詞", "一般", "*", "*"]),
+    tok("가", "", ["記号", "空白", "*", "*"]),
+    tok(seven, seven),
+    tok("ж", "", ["名詞", "一般", "*", "*"]),
+    tok("가", "", ["記号", "空白", "*", "*"]),
+    tok(five2, five2),
+  ];
+  assert.equal(extractAll575(delimiterTokens, 0).length, 0);
 
   const exactFirst = { moraTolerance: 0, bestCandidate: false } as const;
   const threePhrase = [tok(five, five), tok(seven, seven), tok(five2, five2)];
@@ -212,6 +268,42 @@ async function run(): Promise<void> {
     true,
   );
   assert.ok(replied.includes("||"));
+
+  await initKuromojiTokenizer(undefined, {
+    info: () => undefined,
+    error: () => undefined,
+  } as never);
+  const poem = "古池や蛙飛び込む水の音";
+  assert.equal(await detectSenryuText(poem), "古池や 蛙飛び込む 水の音");
+  assert.equal(await detectSenryuText(`${poem}${"ア".repeat(200)}`), "古池や 蛙飛び込む 水の音");
+  assert.equal(await detectSenryuText(`${"ア".repeat(200)}${poem}`), "古池や 蛙飛び込む 水の音");
+  assert.equal(await detectSenryuText("古池やж가蛙飛び込むж가水の音"), null);
+  assert.equal(
+    await detectSenryuText(
+      `古池や${"ア".repeat(200)}蛙飛び込む${"ア".repeat(200)}水の音`,
+    ),
+    null,
+  );
+  assert.equal(await detectSenryuText(`${"가".repeat(200)}${poem}`), "古池や 蛙飛び込む 水の音");
+  assert.equal(
+    await detectSenryuText(`古池や${"가".repeat(200)}蛙飛び込む水の音`),
+    null,
+  );
+  const longHiraganaText = "ねこかえるあかとりあるくおおきいたぬき".repeat(8);
+  assert.equal(capLongCharacterRuns(normalizeSenryuText(longHiraganaText)), longHiraganaText);
+  assert.equal(
+    await detectSenryuText(longHiraganaText),
+    "ねこかえる あかとりあるく おおきいたぬき",
+  );
+  assert.equal(await detectSenryuText(`${poem}${"二".repeat(200)}`), "古池や 蛙飛び込む 水の音");
+  const kanjiNumericResult = await detectSenryuText(`${"二".repeat(200)}${poem}`);
+  assert.ok(kanjiNumericResult !== null);
+  assert.equal(/[ж가]/.test(kanjiNumericResult), false);
+  assert.equal(await detectSenryuText(`${"ж".repeat(200)}${poem}`), "古池や 蛙飛び込む 水の音");
+  assert.equal(
+    await detectSenryuText(`古池や${"ж".repeat(200)}蛙飛び込む水の音`),
+    null,
+  );
 
 }
 

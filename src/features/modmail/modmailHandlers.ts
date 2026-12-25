@@ -30,7 +30,6 @@ export async function handleUserPanelModmailStart(
     createdAt: Date.now(),
     guildId,
     userId: uid,
-    buttonFired: false,
   });
 
   try {

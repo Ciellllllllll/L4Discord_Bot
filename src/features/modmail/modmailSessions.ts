@@ -8,7 +8,6 @@ export type PendingModmailTicketCtx = {
   createdAt: number;
   guildId: string;
   userId: string;
-  buttonFired: boolean;
 };
 
 // Ticket.js `pendingModmailContexts` 相当（DM「チケットを作成」→モーダル）
@@ -25,8 +24,6 @@ type PendingUserReplyRef = {
   custom_id: string;
 };
 export const pendingUserReplyButtons = new Map<string, PendingUserReplyRef>();
-
-const closeButtonFired = new Set<string>();
 
 function cleanupPendingModmailTicketContexts(): void {
   const cutoff = Date.now() - PENDING_MODMAIL_TICKET_MS;
@@ -53,14 +50,4 @@ export function stopPendingModmailTicketCleanup(): void {
   }
   clearInterval(cleanupTimer);
   cleanupTimer = null;
-}
-
-export function markCloseButtonFired(key: string): boolean {
-  if (closeButtonFired.has(key)) return false;
-  closeButtonFired.add(key);
-  return true;
-}
-
-export function unmarkCloseButtonFired(key: string): void {
-  closeButtonFired.delete(key);
 }

@@ -122,7 +122,9 @@ export async function handleLolAdminAddCommand(
   ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<void> {
-  if (!ensureLolWatcherAdmin(interaction, ctx, member)) return;
+  if (!(await ensureLolWatcherAdmin(interaction, ctx, member))) {
+    return;
+  }
   if (!ctx.config.DEEPLOL_WATCHER_ENABLED) {
     await interaction.reply({
       content: "lol watcher は無効です。DEEPLOL_WATCHER_ENABLED=true で有効化してください。",
@@ -149,7 +151,9 @@ export async function handleLolAdminRemoveCommand(
   ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<void> {
-  if (!ensureLolWatcherAdmin(interaction, ctx, member)) return;
+  if (!(await ensureLolWatcherAdmin(interaction, ctx, member))) {
+    return;
+  }
   if (!ctx.config.DEEPLOL_WATCHER_ENABLED) {
     await interaction.reply({
       content: "lol watcher は無効です。DEEPLOL_WATCHER_ENABLED=true で有効化してください。",

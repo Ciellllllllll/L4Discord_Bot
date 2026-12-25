@@ -34,10 +34,8 @@ import {
   replyLocks,
 } from "./modmailStaffFlow.js";
 import {
-  markCloseButtonFired,
   pendingUserReplyButtons,
   replyAttachmentFired,
-  unmarkCloseButtonFired,
   userReplyFired,
 } from "./modmailSessions.js";
 import {
@@ -132,11 +130,8 @@ async function handleCloseButton(interaction: ButtonInteraction, ctx: ModmailSta
     await replyEphemeral(interaction, "このチケットはすでに処理済みか、無効です。");
     return true;
   }
-  const triggerKey = `${ticketId}:${interaction.message?.id ?? "nomsg"}`;
-  if (!markCloseButtonFired(triggerKey)) {
-    await replyEphemeral(interaction, "このクローズボタンは既に使用済みです。");
-    return true;
-  }
+  // 入力画面を閉じても Discord から通知は来ないため、ここではボタンを使用済みにしない。
+  // 二重のクローズは、送信時に DB の状態を見て防ぐ。
   const modal = new ModalBuilder()
     .setCustomId(`${MM_IDS.CLOSE_MODAL_PREFIX}${ticketId}`)
     .setTitle("チケットをクローズ")
@@ -152,9 +147,7 @@ async function handleCloseButton(interaction: ButtonInteraction, ctx: ModmailSta
     );
   try {
     await interaction.showModal(modal);
-    await removeTopLevelActionRows(interaction.message);
   } catch {
-    unmarkCloseButtonFired(triggerKey);
     await replyEphemeral(interaction, "モーダル表示に失敗しました。");
   }
   return true;
@@ -276,7 +269,7 @@ async function handleReplyAttachmentButton(interaction: ButtonInteraction, ctx: 
   }
   const key = `${parsed.partA}:${parsed.partB}:${parsed.nonce}`;
   if (replyAttachmentFired.has(key)) {
-    await removeTopLevelActionRows(interaction.message);
+    // 承認・非承認ボタンも同じ行にあるため、行は消さない。
     await replyEphemeral(interaction, "このボタンは使用済みです。");
     return true;
   }
@@ -411,8 +404,6 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
     await replyEphemeral(interaction, "この返信ボタンは使用済みです。");
     return true;
   }
-  userReplyFired.add(key);
-  await removeUserReplyButtonFromDm(key, ctx);
 
   await (interaction.guildId
     ? interaction.deferReply({ flags: MessageFlags.Ephemeral })
@@ -427,6 +418,7 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
   const appealOk = appeal && appeal.status === "hold" && appeal.user_id === parsed.partB;
   const ticketOk = ticket && ticket.status === "open" && ticket.user_id === parsed.partB;
   if (!ticketOk && !appealOk) {
+    await removeUserReplyButtonFromDm(key, ctx);
     await interaction.editReply({ content: "このチケットは返信できません。" }).catch(() => undefined);
     return true;
   }
@@ -441,21 +433,46 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
     }
   }
 
+  userReplyFired.add(key);
+  let relayed = false;
   if (ticketOk && ticket) {
     if (uploaded && uploaded.size > 0) {
       const pseudo = pseudoMessageFromUploads(interaction.user.id, uploaded, body);
-      await relayUserPayloadToThread(ctx, ticket, "User Reply Attachment", pseudo.content, pseudo.attachments);
+      relayed = await relayUserPayloadToThread(
+        ctx,
+        ticket,
+        "User Reply Attachment",
+        pseudo.content,
+        pseudo.attachments,
+      );
     } else {
-      await relayUserPayloadToThread(ctx, ticket, "User Reply", body, []);
+      relayed = await relayUserPayloadToThread(ctx, ticket, "User Reply", body, []);
     }
   } else if (appealOk && appeal) {
     if (uploaded && uploaded.size > 0) {
       const pseudo = pseudoMessageFromUploads(interaction.user.id, uploaded, body);
-      await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply Attachment", pseudo.content, pseudo.attachments);
+      relayed = await relayUserPayloadToAppealHoldThread(
+        ctx,
+        appeal,
+        "User Reply Attachment",
+        pseudo.content,
+        pseudo.attachments,
+      );
     } else {
-      await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply", body, []);
+      relayed = await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply", body, []);
     }
   }
+
+  // 送信に失敗したときは使用済みフラグを戻し、相談者が再送できるようにする。
+  if (!relayed) {
+    userReplyFired.delete(key);
+    await interaction
+      .editReply({ content: "返信を送信できませんでした。時間をおいて再度お試しください。" })
+      .catch(() => undefined);
+    return true;
+  }
+
+  await removeUserReplyButtonFromDm(key, ctx);
   await interaction.editReply({ content: "返信を送信しました。" }).catch(() => undefined);
   return true;
 }

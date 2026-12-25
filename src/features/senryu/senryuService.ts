@@ -9,6 +9,7 @@ import {
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { detectSenryu, type SenryuRun, type SenryuServiceDeps } from "./senryuDetection.js";
 import {
+  capLongCharacterRuns,
   containsDiscordTokens,
   containsSpoiler,
   normalizeSenryuText,
@@ -177,7 +178,7 @@ export async function runSenryuPipeline(
   const content = message.content;
   const spoiler = containsSpoiler(content);
   const stripped = stripSpoilerMarkers(content);
-  const normalized = normalizeSenryuText(stripped);
+  const normalized = capLongCharacterRuns(normalizeSenryuText(stripped));
   const candidate = await detectSenryu(run, normalized);
 
   if (!candidate) {

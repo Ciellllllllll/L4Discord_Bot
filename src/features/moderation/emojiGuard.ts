@@ -49,15 +49,18 @@ function channelExcluded(settings: Awaited<ReturnType<typeof getGuildSettingsDat
   return Boolean(settings.auto_reply_excluded_channel_ids?.includes(channelId));
 }
 
-export async function handleEmojiGuardMessage(message: Message, ctx: Pick<CoreDeps, "db">): Promise<void> {
-  if (!message.guildId || message.author.bot) return;
-  if (!(await isRestricted(ctx, message.guildId, message.author.id))) return;
+// 絵文字制限: 制限中の利用者が絵文字を含む投稿をしたら削除する。
+// 削除の対象にしたときは true を返し、呼び出し側は後続の処理を止める。
+export async function handleEmojiGuardMessage(message: Message, ctx: Pick<CoreDeps, "db">): Promise<boolean> {
+  if (!message.guildId || message.author.bot) return false;
+  if (!(await isRestricted(ctx, message.guildId, message.author.id))) return false;
   const s = await getGuildSettingsData(ctx.db, message.guildId);
-  if (channelExcluded(s, message.channelId)) return;
-  if (!messageContainsEmoji(message.content)) return;
+  if (channelExcluded(s, message.channelId)) return false;
+  if (!messageContainsEmoji(message.content)) return false;
   const me = message.guild?.members.me;
-  if (!me?.permissionsIn(message.channelId).has(PermissionFlagsBits.ManageMessages)) return;
+  if (!me?.permissionsIn(message.channelId).has(PermissionFlagsBits.ManageMessages)) return false;
   await message.delete().catch(() => undefined);
+  return true;
 }
 
 export async function handleEmojiGuardReaction(

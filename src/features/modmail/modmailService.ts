@@ -225,12 +225,18 @@ export async function relayUserPayloadToThread(
   body: string,
   attach: AttachmentMeta[],
   opts?: { isFirstTicketMessage?: boolean },
-): Promise<void> {
-  if (!row.thread_id) return;
+): Promise<boolean> {
+  if (!row.thread_id) {
+    return false;
+  }
   const guild = await ctx.client.guilds.fetch(row.guild_id).catch(() => null);
-  if (!guild) return;
+  if (!guild) {
+    return false;
+  }
   const thread = await guild.channels.fetch(row.thread_id).catch(() => null);
-  if (!thread || !thread.isTextBased()) return;
+  if (!thread || !thread.isTextBased()) {
+    return false;
+  }
   const relayCh = thread as RelayChannel;
   const prefix = opts?.isFirstTicketMessage ? "このメッセージでチケットが作成されました。\n\n" : "";
   const cleaned = trimMax(prefix + (body.trim() || "(本文なし)"), 4000);
@@ -239,7 +245,7 @@ export async function relayUserPayloadToThread(
     await relayCh.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } });
   } catch (e) {
     ctx.log.warn({ err: e, modmailId: row.id }, "relayUserPayloadToThread failed");
-    return;
+    return false;
   }
   if (attach.length > 0) {
     const fwd = await buildForwardDmFiles(attachmentMetaToJson(attach));
@@ -262,6 +268,7 @@ export async function relayUserPayloadToThread(
   } else {
     void logModmailEvent(ctx, "USER_REPLY_RELAY", { ticket_id: row.id, guild_id: row.guild_id, kind });
   }
+  return true;
 }
 
 async function relayModalIntakeToThread(
@@ -284,7 +291,7 @@ async function relayModalIntakeToThread(
     .addFields(
       { name: "送信日時", value: formatDiscordTime(new Date()), inline: true },
       { name: "タイトル", value: trimMax(title || "(未設定)", 1024), inline: false },
-      { name: "相談内容", value: trimMax(body.trim() || "(本文なし)", 1024), inline: false },
+      { name: "相談内容", value: trimMax(body.trim() || "(本文なし)", 2000), inline: false },
     )
     .setTimestamp(new Date());
 
@@ -313,7 +320,7 @@ export async function createTicketFromIntakeForm(
   const gid = params.guildId.trim();
   const uid = params.userId.trim();
   const normalizedTitle = trimMax(params.title.trim(), 120);
-  const normalizedBody = trimMax(params.body.trim(), 1000);
+  const normalizedBody = trimMax(params.body.trim(), 2000);
   const normalizedAttachments = params.attachments.slice(0, 8);
 
   if (!gid || !uid || !normalizedTitle || !normalizedBody) {
@@ -402,6 +409,17 @@ function parseUserSendCommand(content: string): string | null {
   return rest.trim();
 }
 
+// 相談者へ案内カードを DM する。DM を閉じている人には届かないため、失敗は無視する。
+async function sendDmNoticeCard(
+  user: User,
+  title: string,
+  description: string,
+  rows: Parameters<typeof componentCardsPayload>[1] = [],
+): Promise<void> {
+  const card = new ComponentCardBuilder().setTitle(title).setDescription(description).setTimestamp(new Date());
+  await user.send(componentCardsPayload([card], rows)).catch(() => undefined);
+}
+
 export async function handleModmailDmMessage(ctx: Pick<CoreDeps, "ticketDb" | "log" | "client">, message: Message): Promise<boolean> {
   if (message.author.bot) return false;
   const hasBody = Boolean(message.content?.trim());
@@ -412,72 +430,57 @@ export async function handleModmailDmMessage(ctx: Pick<CoreDeps, "ticketDb" | "l
   if (open) {
     const body = parseUserSendCommand(message.content ?? "");
     if (body === null) {
-      await message.author
-        .send({
-          ...componentCardsPayload([
-            new ComponentCardBuilder()
-              .setTitle("お問い合わせ返信方法")
-              .setDescription(
-                "管理者側へ送信するには、管理者から届いた返信メッセージの「返信する」ボタンを押すか、`!send 本文` を送信してください。添付を送る場合も `!send` と一緒に送信してください。",
-              )
-              .setTimestamp(new Date()),
-          ]),
-        })
-        .catch(() => undefined);
+      await sendDmNoticeCard(
+        message.author,
+        "お問い合わせ返信方法",
+        "管理者側へ送信するには、管理者から届いた返信メッセージの「返信する」ボタンを押すか、`!send 本文` を送信してください。添付を送る場合も `!send` と一緒に送信してください。",
+      );
       return true;
     }
 
     const attach = serializeAttachmentsFromMessage(message);
     if (!body && attach.length === 0) {
-      await message.author
-        .send({
-          ...componentCardsPayload([
-            new ComponentCardBuilder()
-              .setTitle("お問い合わせ返信方法")
-              .setDescription("`!send 本文` の形式で送信してください。添付だけ送る場合は、添付と一緒に `!send` と入力してください。")
-              .setTimestamp(new Date()),
-          ]),
-        })
-        .catch(() => undefined);
+      await sendDmNoticeCard(
+        message.author,
+        "お問い合わせ返信方法",
+        "`!send 本文` の形式で送信してください。添付だけ送る場合は、添付と一緒に `!send` と入力してください。",
+      );
       return true;
     }
 
-    await relayUserPayloadToThread(ctx, open, "User DM 受信", hasAttach ? body || "(添付)" : body, hasAttach ? attach : []);
+    const relayed = await relayUserPayloadToThread(
+      ctx,
+      open,
+      "User DM 受信",
+      hasAttach ? body || "(添付)" : body,
+      hasAttach ? attach : [],
+    );
+    if (!relayed) {
+      await sendDmNoticeCard(
+        message.author,
+        "返信の送信に失敗しました",
+        "スタッフ側へ返信を届けられませんでした。時間をおいて再度お試しください。",
+      );
+    }
     return true;
   }
 
   const intake = await activeIntakeByUser(ctx, message.author.id);
   if (!intake) {
-    await message.author
-      .send({
-        ...componentCardsPayload([
-          new ComponentCardBuilder()
-            .setTitle("お問い合わせのご案内")
-            .setDescription(
-              "サーバー内の「お問い合わせを始める」から DM 案内を受け取り、「チケットを作成」ボタンから相談を開始してください。",
-            )
-            .setTimestamp(new Date()),
-        ]),
-      })
-      .catch(() => undefined);
+    await sendDmNoticeCard(
+      message.author,
+      "お問い合わせのご案内",
+      "サーバー内の「お問い合わせを始める」から DM 案内を受け取り、「チケットを作成」ボタンから相談を開始してください。",
+    );
     return true;
   }
 
-  await message.author
-    .send({
-      ...componentCardsPayload(
-        [
-          new ComponentCardBuilder()
-            .setTitle("お問い合わせ受付待機中")
-            .setDescription(
-              "まだチケットは作成されていません。先ほど送信した受付メッセージの「チケットを作成」ボタンから内容を入力してください。",
-            )
-            .setTimestamp(new Date()),
-        ],
-        [buildModmailIntakeCancelRow(intake.guild_id, message.author.id)],
-      ),
-    })
-    .catch(() => undefined);
+  await sendDmNoticeCard(
+    message.author,
+    "お問い合わせ受付待機中",
+    "まだチケットは作成されていません。先ほど送信した受付メッセージの「チケットを作成」ボタンから内容を入力してください。",
+    [buildModmailIntakeCancelRow(intake.guild_id, message.author.id)],
+  );
   return true;
 }
 

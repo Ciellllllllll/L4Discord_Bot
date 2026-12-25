@@ -80,12 +80,16 @@ export async function handleChangePromptModalSubmit(
 
   let fileTextTrim = "";
   if (firstAtt) {
+    // ファイルの取得は時間がかかるため、取得の前に受付を返す。
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => undefined);
+    if (!interaction.deferred && !interaction.replied) {
+      return true;
+    }
     const decoded = await fetchAttachmentAsUtf8(firstAtt, ctx.log);
     if (decoded === null) {
       await interaction
-        .reply({
+        .editReply({
           content: "ファイルの取得に失敗したか、サイズが大きすぎます。別のファイルで再度お試しください。",
-          flags: MessageFlags.Ephemeral,
         })
         .catch(() => undefined);
       return true;
@@ -99,9 +103,8 @@ export async function handleChangePromptModalSubmit(
   } else if (firstAtt) {
     if (!fileTextTrim) {
       await interaction
-        .reply({
+        .editReply({
           content: "テキスト欄に入力するか、中身のある .txt / .md ファイルを添付してください。",
-          flags: MessageFlags.Ephemeral,
         })
         .catch(() => undefined);
       return true;
@@ -117,9 +120,11 @@ export async function handleChangePromptModalSubmit(
     return true;
   }
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => undefined);
   if (!interaction.deferred && !interaction.replied) {
-    return true;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => undefined);
+    if (!interaction.deferred && !interaction.replied) {
+      return true;
+    }
   }
 
   try {

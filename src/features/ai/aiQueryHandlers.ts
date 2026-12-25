@@ -1,4 +1,4 @@
-import { MessageFlags, type ButtonInteraction, type Message } from "discord.js";
+import { ComponentType, MessageFlags, type ButtonInteraction, type Message } from "discord.js";
 import { sendOrReconnectAiHistoryAdminPanel } from "./aiHistoryAdminPanel.js";
 import { AiQueryService, HISTORY_CLEAR_Q_PREFIX, SHOW_PROMPT_APPLY_BUTTON_ID, safeStrip, type AiQueryServiceDeps } from "./aiQueryService.js";
 
@@ -55,15 +55,20 @@ export async function handleAiHistoryClearButton(interaction: ButtonInteraction,
   return true;
 }
 
+// /show_prompt の適用ボタン: 表示中のプロンプトを、押した人の /q に設定する。
+// カードのテキスト部品は「見出し、本文、省略の注記（あるときだけ）」の順に並ぶ。
 export async function handleShowPromptApplyButton(interaction: ButtonInteraction, ctx: AiQueryServiceDeps): Promise<boolean> {
   if (interaction.customId !== SHOW_PROMPT_APPLY_BUTTON_ID) return false;
-  const embed = interaction.message.embeds[0];
-  const prompt = safeStrip(embed?.description ?? "");
+  const container = interaction.message.components.find((component) => component.type === ComponentType.Container);
+  const texts = (container?.components ?? [])
+    .filter((component) => component.type === ComponentType.TextDisplay)
+    .map((component) => component.content);
+  const prompt = safeStrip(texts[1] ?? "");
   if (!prompt || prompt === "プロンプトが空です。") {
     await interaction.reply({ content: "適用できるプロンプトが見つかりません。", flags: MessageFlags.Ephemeral });
     return true;
   }
-  if (embed?.footer?.text?.includes("一部のみ表示")) {
+  if (texts[2]?.includes("一部のみ表示")) {
     await interaction.reply({
       content: "このプロンプトは表示上限で省略されているため適用できません。",
       flags: MessageFlags.Ephemeral,

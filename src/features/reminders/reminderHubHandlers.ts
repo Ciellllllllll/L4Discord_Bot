@@ -33,7 +33,10 @@ import {
 
 import {
   buildManageListForUser,
+  checkSendableGuildChannel,
+  formatChannelSendabilityError,
   handleDeferredPanelError,
+  isBotSideSendabilityError,
   isReminderSystemButtonId,
   replyReminderInfo,
   type ReminderHubButtonDeps,
@@ -195,6 +198,20 @@ async function postReminder(
   }
   await interaction.deferUpdate();
   try {
+    // Bot 側の理由で投稿できないときは止めない。送信処理が本人への DM に切り替える。
+    const sendability = await checkSendableGuildChannel(guild, initial.channel_id, ctx.log, userId);
+    if (!sendability.ok && !isBotSideSendabilityError(sendability)) {
+      const notice = formatChannelSendabilityError(sendability);
+      const refreshed = await getActive(ctx, guildId, userId, rowId);
+      if (refreshed) {
+        await interaction.editReply(buildManageDetailPayload(refreshed, notice));
+      } else {
+        const kindFromRow = reminderRowStoredData(initial).ev_type;
+        const rows = await listActive(ctx, guildId, userId, kindFromRow);
+        await interaction.editReply(buildManageListPayload(kindFromRow, rows, notice));
+      }
+      return;
+    }
     const outcome = await withReminderDispatchLock(rowId, () => postReminderNow(ctx, deps, guildId, userId, initial));
 
     const notice =

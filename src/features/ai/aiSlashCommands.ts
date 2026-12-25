@@ -20,6 +20,8 @@ import { getAiThinkingEnabled, setAiThinkingEnabled } from "./thinkingSettings.j
 import { canUseAi, markAiUse } from "./userCooldown.js";
 
 const Q_COOLDOWN_MS = 15_000;
+// 1メッセージの合計4,000文字から、見出しと省略の注記の分を引いた上限。
+const SHOW_PROMPT_MAX_CHARS = 3_900;
 const Q_FAILED_MESSAGE = "AI への問い合わせに失敗しました。しばらくしてから再度お試しください。";
 const inFlightQUsers = new Set<string>();
 
@@ -52,13 +54,15 @@ export async function handleR18Command(interaction: ChatInputCommandInteraction,
   });
 }
 
+// /show_prompt: 本人のプロンプトを、適用ボタン付きで表示する。
+// 適用ボタンは表示中の本文をそのまま使うため、本文を見出しと別のテキスト部品に入れる。
 export async function handleShowPromptCommand(interaction: ChatInputCommandInteraction, ctx: AiQueryServiceDeps): Promise<void> {
   const svc = new AiQueryService(ctx);
   const prompt = svc.loadUserPrompt(interaction.user.id, interaction.user.username);
   const card = new ComponentCardBuilder()
     .setTitle("現在の /q プロンプト")
-    .setDescription(prompt.slice(0, 4000) || "プロンプトが空です。");
-  if (prompt.length > 4000) {
+    .addTextDisplays(prompt.slice(0, SHOW_PROMPT_MAX_CHARS) || "プロンプトが空です。");
+  if (prompt.length > SHOW_PROMPT_MAX_CHARS) {
     card.setFooter({ text: "プロンプトが長いため一部のみ表示しています。" });
   }
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -292,6 +296,8 @@ export async function handleSwitch(
     });
     return;
   }
+  // Discord の応答期限（3秒）を超えないよう、遅くなりうる状態取得の前に受付を返す。
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const current = await ctx.aiRouter.getPreference(interaction.guildId!);
   const preference = selection === "openai_gpt56"
     ? { provider: "openai" as const, openAiModel: "gpt56" as const }
@@ -312,13 +318,12 @@ export async function handleSwitch(
     : status.preferredProvider === "openrouter"
       ? "OpenRouterは /q のみに使用し、その他のAI機能はDeepSeekを使用"
       : null;
-  await interaction.reply({
+  await interaction.editReply({
     content: [
       `希望: **${preferred}** / 次回実効: **${effectiveRouteLabel(status)}**`,
       fallbackNote,
       `退避理由: ${fallbackReasonLabel(status.fallbackReason)}`,
       `予算退避のUTC復帰時刻: ${status.resetAtUtc}`,
     ].filter(Boolean).join("\n"),
-    flags: MessageFlags.Ephemeral,
   });
 }

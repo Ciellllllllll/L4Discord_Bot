@@ -167,7 +167,12 @@ export async function handleReminderHubChannelSelect(
     }
     await interaction.deferUpdate();
     try {
-      const sendability = await checkSendableGuildChannel(interaction.guild, channelId, ctx.log);
+      const sendability = await checkSendableGuildChannel(
+        interaction.guild,
+        channelId,
+        ctx.log,
+        interaction.user.id,
+      );
       if (!sendability.ok) {
         await interaction.editReply(
           buildManageDetailPayload(current, formatChannelSendabilityError(sendability)),

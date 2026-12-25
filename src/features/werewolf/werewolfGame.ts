@@ -321,6 +321,14 @@ async function handleNightAction(
   })) {
     return replyRejected(interaction);
   }
+
+  // 占いは結果がすぐ出るため、一晩に1人だけにする。同じ相手の選び直しは、結果の再送として許す。
+  const inspectedUserId = game.state.nightActions.inspect[interaction.user.id];
+  if (role === "seer" && inspectedUserId && inspectedUserId !== targetUserId) {
+    await replyError(interaction, "今夜はすでに占いました。");
+    return true;
+  }
+
   if (role === "werewolf") game.state.nightActions.attack[interaction.user.id] = targetUserId;
   if (role === "seer") game.state.nightActions.inspect[interaction.user.id] = targetUserId;
   if (role === "knight") game.state.nightActions.guard[interaction.user.id] = targetUserId;

@@ -80,6 +80,90 @@ async function assertIntegration(): Promise<void> {
       1,
     );
     assert.ok(await repo.endSleep(guildId, "user-1"));
+
+    // forgetWord と forgetAll が形態素学習テーブルも削除し、別サーバーと共有 NG ワードを残すことを検証する。
+    const otherGuildId = "guild-other";
+    await pool.query(
+      "INSERT INTO pacchi_ng_words (id, word, created_at) VALUES ($1, $2, $3) ON CONFLICT (word) DO NOTHING",
+      ["ng-shared-1", "shared-ng", "2026-01-01T00:00:00.000Z"],
+    );
+    await repo.learn(guildId, ["犬", "散歩"], "犬と散歩する");
+    await repo.learnMorph(guildId, [
+      {
+        surface: "犬",
+        base: "犬",
+        reading: "イヌ",
+        pos: ["名詞"],
+        isProperNoun: true,
+        isOov: false,
+        source: "spec",
+      },
+      {
+        surface: "散歩",
+        base: "散歩",
+        reading: "サンポ",
+        pos: ["名詞"],
+        isProperNoun: false,
+        isOov: false,
+        source: "spec",
+      },
+    ]);
+    await repo.learn(otherGuildId, ["犬", "散歩"], "別サーバーの散歩");
+    await repo.learnMorph(otherGuildId, [
+      {
+        surface: "犬",
+        base: "犬",
+        reading: "イヌ",
+        pos: ["名詞"],
+        isProperNoun: true,
+        isOov: false,
+        source: "spec",
+      },
+      {
+        surface: "散歩",
+        base: "散歩",
+        reading: "サンポ",
+        pos: ["名詞"],
+        isProperNoun: false,
+        isOov: false,
+        source: "spec",
+      },
+    ]);
+    await repo.learnSentencePattern(otherGuildId, {
+      surfacePattern: "{NOUN}かも",
+      slots: ["NOUN"],
+      ending: "かも",
+      sourceKind: "spec",
+      safeLevel: 1,
+    });
+
+    const wordDeleted = await repo.forgetWord(guildId, "犬");
+    assert.equal(wordDeleted, 3);
+    assert.equal((await repo.topWords(guildId, 20)).some((row) => row.word === "犬"), false);
+    assert.equal((await repo.topLexiconByPos(guildId, "名詞", 20)).some((row) => row.base === "犬"), false);
+    assert.deepEqual(await repo.relatedWords(guildId, "犬", 20), []);
+    assert.equal((await repo.topLexiconByPos(otherGuildId, "名詞", 20)).some((row) => row.base === "犬"), true);
+    assert.deepEqual(await repo.relatedWords(otherGuildId, "犬", 20), ["散歩"]);
+
+    await repo.logReply(guildId, "channel-1", "user-1", "called", "こんにちは");
+    const allDeleted = await repo.forgetAll(guildId);
+    assert.ok(allDeleted > 0);
+    const guildExportAfterForgetAll = await repo.exportData(guildId);
+    assert.equal(guildExportAfterForgetAll.words.length, 0);
+    assert.equal(guildExportAfterForgetAll.phrases.length, 0);
+    assert.equal(guildExportAfterForgetAll.emojis.length, 0);
+    assert.equal(guildExportAfterForgetAll.lexicon?.length ?? 0, 0);
+    assert.equal(guildExportAfterForgetAll.cooccurrences?.length ?? 0, 0);
+    assert.equal(guildExportAfterForgetAll.userDictionaryEntries?.length ?? 0, 0);
+    assert.equal(guildExportAfterForgetAll.sentencePatterns?.length ?? 0, 0);
+    assert.deepEqual(guildExportAfterForgetAll.ngWords, ["shared-ng"]);
+
+    const otherExportAfterForgetAll = await repo.exportData(otherGuildId);
+    assert.equal(otherExportAfterForgetAll.words.length, 2);
+    assert.equal(otherExportAfterForgetAll.lexicon?.length ?? 0, 2);
+    assert.equal(otherExportAfterForgetAll.cooccurrences?.length ?? 0, 1);
+    assert.equal(otherExportAfterForgetAll.userDictionaryEntries?.length ?? 0, 1);
+    assert.equal(otherExportAfterForgetAll.sentencePatterns?.length ?? 0, 1);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);
     await pool.end();

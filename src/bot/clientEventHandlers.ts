@@ -129,20 +129,36 @@ export async function registerClientEventHandlers(
         if (await handleModmailDmMessage(ctx, message)) return;
       }
       if (message.guildId === config.GUILD_ID && !message.author.bot) {
-        const messageLogOptions = await getMessageLogOptions(message.guildId);
-        await ingestMessageCreatePostgres(messageLogPgPool, message, messageLogOptions);
-        archiveAttachmentsIfEnabled(message);
-        await trackStampMessage(message, ctx);
+        // メッセージログ・添付保存予約・スタンプ集計の失敗で、後続の転送や自動モデレーションを止めない。
+        try {
+          const messageLogOptions = await getMessageLogOptions(message.guildId);
+          await ingestMessageCreatePostgres(messageLogPgPool, message, messageLogOptions);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate message log failed");
+        }
+        try {
+          archiveAttachmentsIfEnabled(message);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate attachment archive failed");
+        }
+        try {
+          await trackStampMessage(message, ctx);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate stamp tracking failed");
+        }
         if (await routeModmailGuildThreadMessage(message, ctx)) return;
       }
+
+      // 違反投稿の検査: 返信系の機能が反応した投稿も検査を通すため、必ず先に実行する。
+      if (await handleAutoModerationMessage(message, ctx)) return;
+      if (await handleEmojiGuardMessage(message, ctx)) return;
+
       if (await handlePrefixMessage(message, ctx)) return;
       if (await handleZigAutoReply(message, ctx)) return;
       if (await handlePacchiMessage(ctx, message)) return;
       await runUtilitiesMessageChain(utilitiesBundle, message);
       if (await handleSenryuMessage(ctx, message)) return;
-      if (await handleAiChatMonitorMessage(message, ctx)) return;
-      await handleAutoModerationMessage(message, ctx);
-      await handleEmojiGuardMessage(message, ctx);
+      await handleAiChatMonitorMessage(message, ctx);
     } catch (err) {
       log.error({ err }, "messageCreate");
     }

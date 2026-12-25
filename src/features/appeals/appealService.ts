@@ -188,13 +188,19 @@ export async function relayUserPayloadToAppealHoldThread(
   kind: "User Reply" | "User Reply Attachment",
   body: string,
   attach: AttachmentMeta[],
-): Promise<void> {
+): Promise<boolean> {
   const threadId = appeal.hold_thread_id;
-  if (!threadId) return;
+  if (!threadId) {
+    return false;
+  }
   const guild = await ctx.client.guilds.fetch(appeal.guild_id).catch(() => null);
-  if (!guild) return;
+  if (!guild) {
+    return false;
+  }
   const thread = await guild.channels.fetch(threadId).catch(() => null);
-  if (!thread || !thread.isTextBased()) return;
+  if (!thread || !thread.isTextBased()) {
+    return false;
+  }
   const relayCh = thread as TextChannel | NewsChannel | ThreadChannel;
   const cleaned = trimMax(body.trim() || "(本文なし)", 4000);
   const embed = buildAppealRelayCard(kind, cleaned);
@@ -202,7 +208,7 @@ export async function relayUserPayloadToAppealHoldThread(
     await relayCh.send({ ...componentCardsPayload([embed]), allowedMentions: { parse: [] } });
   } catch (e) {
     ctx.log.warn({ err: e, appealId: appeal.id }, "appeal hold relay failed");
-    return;
+    return false;
   }
   if (attach.length > 0) {
     const fwd = await buildForwardDmFiles(attachmentMetaToJson(attach));
@@ -214,6 +220,7 @@ export async function relayUserPayloadToAppealHoldThread(
       await sendLongAppealRelay(relayCh, lines.join("\n")).catch(() => undefined);
     }
   }
+  return true;
 }
 
 async function sendLongAppealRelay(

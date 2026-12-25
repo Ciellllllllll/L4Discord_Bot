@@ -21,17 +21,10 @@ export async function handleModmailTicketStartButton(interaction: ButtonInteract
     await replyEphemeral(interaction, "このボタンは対象ユーザーのみ利用できます。");
     return true;
   }
-  if (pending.buttonFired) {
-    await interaction.message?.edit(buildModmailStartDmPayload([])).catch(() => undefined);
-    await replyEphemeral(interaction, "このチケット作成ボタンはすでに使用済みです。");
-    return true;
-  }
-  pending.buttonFired = true;
+  // 入力画面を閉じても Discord から通知は来ないため、ここではボタンを使用済みにしない。
   try {
     await interaction.showModal(buildModmailIntakeTicketModal(ctxId));
-    await interaction.message?.edit(buildModmailStartDmPayload([])).catch(() => undefined);
   } catch (e) {
-    pending.buttonFired = false;
     ctx.log.warn({ err: e }, "modmail intake modal show failed");
     await replyEphemeral(interaction, "モーダルの表示に失敗しました。時間をおいて再試行してください。");
   }
@@ -81,6 +74,7 @@ export async function handleModmailTicketSubmitModal(interaction: ModalSubmitInt
       return true;
     }
     pendingModmailTicketContexts.delete(ctxId);
+    await interaction.message?.edit(buildModmailStartDmPayload([])).catch(() => undefined);
     await interaction.editReply({ content: result.message }).catch(() => undefined);
   } catch (e) {
     ctx.log.warn({ err: e }, "modmail ticket intake submit failed");
