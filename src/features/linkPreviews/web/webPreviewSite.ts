@@ -47,23 +47,21 @@ export function createWebPreviewSite(
           // （抑制していなければカードを出さず、公式の Embed を残す）
           if (results.length > 0 && run.showCards) {
             await runStaged(run, async (initialSent) => {
-              // 下書きを全件送れたときだけ次のサイトへ進む
-              let draftedAll = false;
+              // 先頭から全件の先出しを試したら、次のサイトへ進む。
+              // すでにカードがある作り直しや先出しの失敗でも進む。完成が先に済んだときだけ、完成形を送ってから進む
+              let triedAll = false;
               if (reply.replyInitial) {
-                draftedAll = true;
+                triedAll = true;
                 for (let index = 0; index < targets.length; index += 1) {
                   const result = await staged?.initialAt(index);
                   if (!result || staged?.settled()) {
-                    draftedAll = false;
+                    triedAll = false;
                     break;
                   }
-                  const sent = await reply.replyInitial(message, `web:${index}`,
+                  await reply.replyInitial(message, `web:${index}`,
                     result.status === "success" ? result.payload : buildWebFailurePayload(result.target));
-                  if (!sent) {
-                    draftedAll = false;
-                  }
                 }
-                if (draftedAll) {
+                if (triedAll) {
                   initialSent();
                 }
               }
@@ -72,7 +70,7 @@ export function createWebPreviewSite(
                 replyExpansion: reply.replyExpansion,
                 log: ctx.log,
               }, { includeFailures: true, overflow });
-              if (reply.replyInitial && !draftedAll) {
+              if (reply.replyInitial && !triedAll) {
                 initialSent();
               }
             });

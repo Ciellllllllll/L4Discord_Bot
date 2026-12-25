@@ -52,22 +52,20 @@ export function createGithubPreviewSite(
         async expand(run) {
           if (results.length > 0 && run.showCards) {
             await runStaged(run, async (initialSent) => {
-              // 下書きを全件送れたときだけ次のサイトへ進む
-              let draftedAll = false;
+              // 先頭から全件の先出しを試したら、次のサイトへ進む。
+              // すでにカードがある作り直しや先出しの失敗でも進む。完成が先に済んだときだけ、完成形を送ってから進む
+              let triedAll = false;
               if (reply.replyInitial) {
-                draftedAll = true;
+                triedAll = true;
                 for (let index = 0; index < targets.length; index += 1) {
                   const result = await staged?.initialAt(index);
                   if (!result || staged?.settled()) {
-                    draftedAll = false;
+                    triedAll = false;
                     break;
                   }
-                  const sent = await reply.replyInitial(message, `github:${index}`, result.payload);
-                  if (!sent) {
-                    draftedAll = false;
-                  }
+                  await reply.replyInitial(message, `github:${index}`, result.payload);
                 }
-                if (draftedAll) {
+                if (triedAll) {
                   initialSent();
                 }
               }
@@ -78,7 +76,7 @@ export function createGithubPreviewSite(
                 log: ctx.log,
                 aiRouter: ctx.aiRouter,
               }, { includeFailures: true });
-              if (reply.replyInitial && !draftedAll) {
+              if (reply.replyInitial && !triedAll) {
                 initialSent();
               }
             });

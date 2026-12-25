@@ -1163,6 +1163,53 @@ async function run(): Promise<void> {
       process.off("unhandledRejection", onUnhandled);
     }
   }
+
+  // カードの作り直しで先出しが要らないとき、遅いサイトの完成を待たずに次のサイトを更新する
+  {
+    const events: string[] = [];
+    let releaseGithub!: () => void;
+    const githubGate = new Promise<void>((resolve) => {
+      releaseGithub = resolve;
+    });
+    const buildOne = (gate: Promise<void>) => async (
+      targets: readonly unknown[],
+      options: { onInitial?: (results: unknown[]) => void },
+    ) => {
+      const results = [{ target: targets[0], status: "success", payload: { components: [] } }];
+      options.onInitial?.(results);
+      await gate;
+      return results;
+    };
+    const handler = new LinkPreviewMessageHandler(createCtx() as never, {
+      lateEmbedWatcher: null,
+      suppressLateEmbeds: async () => undefined,
+      replyInitial: async () => false,
+      replyExpansion: async (_message: unknown, key: string) => {
+        events.push(key);
+        return { id: key };
+      },
+      buildGithubReplyPayloads: buildOne(githubGate),
+      buildWebReplyPayloads: buildOne(new Promise((resolve) => setTimeout(resolve, 5))),
+    } as never);
+
+    const handled = handler.onMessage({
+      id: "rerender",
+      content: "https://github.com/octo/hello https://a.example/",
+      channelId: "channel",
+      author: { bot: false },
+      guild: { id: "guild-1" },
+      guildId: "guild-1",
+      embeds: [],
+      suppressEmbeds: async () => undefined,
+    } as never);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const eventsBeforeGithub = [...events];
+    releaseGithub();
+    await handled;
+
+    assert.deepEqual(eventsBeforeGithub, ["web:0"]);
+    assert.deepEqual(events, ["web:0", "github:0"]);
+  }
 }
 
 // 展開が無くなった投稿は、監視を止め、抑制していた場合だけ公式 Embed を戻す

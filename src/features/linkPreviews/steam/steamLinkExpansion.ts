@@ -207,20 +207,18 @@ export async function sendSteamLinkExpansion(
   const initialPayloads = await staged.initial;
   let initialSent = false;
   if (initialPayloads && replyInitial) {
-    // 下書きを全件送れたときだけ、完成形を待たずに次のサイトへ進む
-    let draftedAll = true;
+    // 先頭から全件の先出しを試したら、完成形を待たずに次のサイトへ進む。
+    // すでにカードがある作り直しや先出しの失敗でも進む。完成が先に済んだときだけ、完成形を送ってから進む
+    let triedAll = true;
     for (let index = 0; index < targets.slice(0, 5).length; index += 1) {
       const payload = await staged.initialAt(index);
       if (!payload || staged.settled()) {
-        draftedAll = false;
+        triedAll = false;
         break;
       }
-      const sent = await replyInitial(message, `steam:${index}`, payload);
-      if (!sent) {
-        draftedAll = false;
-      }
+      await replyInitial(message, `steam:${index}`, payload);
     }
-    if (draftedAll) {
+    if (triedAll) {
       deps.onInitialSent?.();
       initialSent = true;
     }
