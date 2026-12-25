@@ -134,14 +134,17 @@ export async function registerClientEventHandlers(
         await trackStampMessage(message, ctx);
         if (await routeModmailGuildThreadMessage(message, ctx)) return;
       }
+
+      // 違反投稿の検査: 返信系の機能が反応した投稿も検査を通すため、必ず先に実行する。
+      if (await handleAutoModerationMessage(message, ctx)) return;
+      if (await handleEmojiGuardMessage(message, ctx)) return;
+
       if (await handlePrefixMessage(message, ctx)) return;
       if (await handleZigAutoReply(message, ctx)) return;
       if (await handlePacchiMessage(ctx, message)) return;
       await runUtilitiesMessageChain(utilitiesBundle, message);
       if (await handleSenryuMessage(ctx, message)) return;
-      if (await handleAiChatMonitorMessage(message, ctx)) return;
-      await handleAutoModerationMessage(message, ctx);
-      await handleEmojiGuardMessage(message, ctx);
+      await handleAiChatMonitorMessage(message, ctx);
     } catch (err) {
       log.error({ err }, "messageCreate");
     }

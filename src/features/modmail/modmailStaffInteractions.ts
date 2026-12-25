@@ -34,10 +34,8 @@ import {
   replyLocks,
 } from "./modmailStaffFlow.js";
 import {
-  markCloseButtonFired,
   pendingUserReplyButtons,
   replyAttachmentFired,
-  unmarkCloseButtonFired,
   userReplyFired,
 } from "./modmailSessions.js";
 import {
@@ -132,11 +130,8 @@ async function handleCloseButton(interaction: ButtonInteraction, ctx: ModmailSta
     await replyEphemeral(interaction, "このチケットはすでに処理済みか、無効です。");
     return true;
   }
-  const triggerKey = `${ticketId}:${interaction.message?.id ?? "nomsg"}`;
-  if (!markCloseButtonFired(triggerKey)) {
-    await replyEphemeral(interaction, "このクローズボタンは既に使用済みです。");
-    return true;
-  }
+  // 入力画面を閉じても Discord から通知は来ないため、ここではボタンを使用済みにしない。
+  // 二重のクローズは、送信時に DB の状態を見て防ぐ。
   const modal = new ModalBuilder()
     .setCustomId(`${MM_IDS.CLOSE_MODAL_PREFIX}${ticketId}`)
     .setTitle("チケットをクローズ")
@@ -152,9 +147,7 @@ async function handleCloseButton(interaction: ButtonInteraction, ctx: ModmailSta
     );
   try {
     await interaction.showModal(modal);
-    await removeTopLevelActionRows(interaction.message);
   } catch {
-    unmarkCloseButtonFired(triggerKey);
     await replyEphemeral(interaction, "モーダル表示に失敗しました。");
   }
   return true;
@@ -276,7 +269,7 @@ async function handleReplyAttachmentButton(interaction: ButtonInteraction, ctx: 
   }
   const key = `${parsed.partA}:${parsed.partB}:${parsed.nonce}`;
   if (replyAttachmentFired.has(key)) {
-    await removeTopLevelActionRows(interaction.message);
+    // 承認・非承認ボタンも同じ行にあるため、行は消さない。
     await replyEphemeral(interaction, "このボタンは使用済みです。");
     return true;
   }

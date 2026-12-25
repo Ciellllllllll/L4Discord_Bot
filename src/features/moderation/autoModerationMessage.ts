@@ -75,26 +75,27 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
 }
 
 // ギルドメッセージの自動モデレーション（DiscordBOTv2 AutoModeration.js と同順序）
+// 違反として処理したときは true を返し、呼び出し側は後続の処理を止める。
 
-export async function handleAutoModerationMessage(message: Message, ctx: AutoModerationMessageDeps): Promise<void> {
-  if (!message.guild || message.author.bot) return;
-  if (message.guild.id !== ctx.config.GUILD_ID) return;
+export async function handleAutoModerationMessage(message: Message, ctx: AutoModerationMessageDeps): Promise<boolean> {
+  if (!message.guild || message.author.bot) return false;
+  if (message.guild.id !== ctx.config.GUILD_ID) return false;
 
   const settings = await getMergedAutoModSettings(ctx, message.guild.id);
-  if (!settings.enabled) return;
+  if (!settings.enabled) return false;
 
-  if (message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) return;
+  if (message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) return false;
 
   const { links, hasInvite } = parseMessageTokens(message.content);
 
   if (settings.inviteBlock && hasInvite) {
     await handleViolation(message, "Invite link blocked by AutoMod", settings, ctx);
-    return;
+    return true;
   }
 
   if (settings.linkBlock && links.length > 0) {
     await handleViolation(message, "External link blocked by AutoMod", settings, ctx);
-    return;
+    return true;
   }
 
   if (settings.spamBlock) {
@@ -112,6 +113,8 @@ export async function handleAutoModerationMessage(message: Message, ctx: AutoMod
         ctx,
       );
       times.length = 0;
+      return true;
     }
   }
+  return false;
 }
