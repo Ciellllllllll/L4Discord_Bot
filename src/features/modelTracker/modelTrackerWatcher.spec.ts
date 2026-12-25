@@ -84,6 +84,19 @@ function createTracker(t: TestContext) {
     }
     return added;
   });
+  mockMethod("recordBaselinedSourceModelsBatch", (
+    entries: readonly { sourceId: string; models: readonly TrackedModel[] }[],
+  ) => {
+    const addedBySource = new Map<string, TrackedModel[]>();
+    for (const { sourceId, models } of entries) {
+      const added = models.filter(({ key }) => !recordedSources.has(key));
+      added.forEach(({ key }) => recordedSources.set(key, sourceId));
+      if (added.length > 0) {
+        addedBySource.set(sourceId, added);
+      }
+    }
+    return addedBySource;
+  });
   mockMethod("listOpenLeaks", (sourceIds: readonly string[]) => (
     [...recordedSources]
       .filter(([key, sourceId]) => sourceIds.includes(sourceId) && !releasedKeys.has(key))
@@ -131,7 +144,17 @@ function createTracker(t: TestContext) {
   const scan = (sources: readonly ModelTrackerSource[], allSources = sources) => (
     scanModelTracker(ctx, new AbortController().signal, sources, allSources)
   );
-  return { ctx, failOnce, hooks, listedGuildIds, releasedKeys, scan, sent, warnings };
+  return {
+    ctx,
+    failOnce,
+    hooks,
+    listedGuildIds,
+    recordedSources,
+    releasedKeys,
+    scan,
+    sent,
+    warnings,
+  };
 }
 
 /** models を書き換えると、次の確認での一覧が変わる情報源。 */
@@ -196,15 +219,52 @@ test("a source that cannot be recorded does not stop the other sources", async (
 
   first.models = [...first.models, trackedModel("xai", "grok-6")];
   second.models = [...second.models, trackedModel("meta", "muse-2")];
+  failOnce.add("recordBaselinedSourceModelsBatch");
   failOnce.add("recordSourceModels");
   await scan([first, second]);
   assert.equal(sent.length, 1);
   assert.ok(sent[0]!.text.includes("muse-2"));
-  assert.deepEqual(warnings, ["model tracker source record failed"]);
+  assert.deepEqual(warnings, [
+    "model tracker batch record failed",
+    "model tracker source record failed",
+  ]);
 
   await scan([first, second]);
   assert.equal(sent.length, 2);
   assert.ok(sent[1]!.text.includes("grok-6"));
+});
+
+test("a failed batch record falls back to sequential records for all sources", async (t) => {
+  const { failOnce, recordedSources, scan, sent, warnings } = createTracker(t);
+  const first = createSource("first", [trackedModel("xai", "grok-5")]);
+  const second = createSource("second", [trackedModel("meta", "muse-1")]);
+  await scan([first, second]);
+
+  first.models = [...first.models, trackedModel("xai", "grok-6")];
+  second.models = [...second.models, trackedModel("meta", "muse-2")];
+  failOnce.add("recordBaselinedSourceModelsBatch");
+  await scan([first, second]);
+
+  assert.equal(recordedSources.get("xai:grok-6"), "first");
+  assert.equal(recordedSources.get("meta:muse-2"), "second");
+  assert.equal(sent.length, 2);
+  assert.ok(sent.some(({ text }) => text.includes("grok-6")));
+  assert.ok(sent.some(({ text }) => text.includes("muse-2")));
+  assert.deepEqual(warnings, ["model tracker batch record failed"]);
+});
+
+test("a model returned by multiple baselined sources belongs to the first source", async (t) => {
+  const { recordedSources, scan } = createTracker(t);
+  const release = createSource("release-first", [trackedModel("xai", "grok-5")], "release");
+  const leak = createSource("leak-second", [trackedModel("meta", "muse-1")], "leak");
+  await scan([release, leak]);
+
+  const shared = trackedModel("google", "gemini-9");
+  release.models = [...release.models, shared];
+  leak.models = [...leak.models, shared];
+  await scan([release, leak]);
+
+  assert.equal(recordedSources.get(shared.key), "release-first");
 });
 
 test("notifications are sent once even if the reply target cannot be saved or read", async (t) => {
@@ -1037,13 +1097,18 @@ test("同一スキャンで誤検知テキスト候補が本物の PR 候補や�
 });
 
 /**
- * ベースラインの保存と、hasBaseline・recordSourceModels・markReleased の DB 問い合わせを数える偽の DB。
- * setFailure を呼んだ次の1回だけ、指定した操作の問い合わせが失敗する。
+ * ベースラインの保存と、hasBaseline・recordSourceModels・バッチ INSERT・markReleased の
+ * DB 問い合わせを数える偽の DB。setFailure を呼んだ次の1回だけ、指定した操作が失敗する。
  */
+type BaselineQueryKind =
+  | "hasBaseline"
+  | "recordSourceModels"
+  | "recordBaselinedSourceModelsBatch";
+
 function createBaselineScanPool(initialBaselines: readonly string[] = []) {
   const baselines = new Set(initialBaselines);
   const queryKinds: string[] = [];
-  let failure: "hasBaseline" | "recordSourceModels" | null = null;
+  let failure: BaselineQueryKind | null = null;
   const pool = {
     query: async (sql: string, params: readonly unknown[] = []) => {
       const normalized = sql.replace(/\s+/g, " ").trim();
@@ -1057,15 +1122,16 @@ function createBaselineScanPool(initialBaselines: readonly string[] = []) {
         return { rows: isBaselineDone ? [{}] : [], rowCount: isBaselineDone ? 1 : 0 };
       }
       if (normalized.startsWith("INSERT INTO model_tracker_models")) {
-        queryKinds.push("recordSourceModels");
-        if (failure === "recordSourceModels") {
+        const isBatch = normalized.includes("RETURNING model_key, source_id");
+        const kind = isBatch ? "recordBaselinedSourceModelsBatch" : "recordSourceModels";
+        queryKinds.push(kind);
+        if (failure === kind) {
           failure = null;
-          throw new Error("recordSourceModels failed");
+          throw new Error(`${kind} failed`);
         }
         return { rows: [], rowCount: 0 };
       }
       if (normalized.startsWith("INSERT INTO model_tracker_sources")) {
-        queryKinds.push("recordSourceModels");
         baselines.add(String(params[0]));
         return { rows: [], rowCount: 1 };
       }
@@ -1087,7 +1153,7 @@ function createBaselineScanPool(initialBaselines: readonly string[] = []) {
   return {
     pool: pool as unknown as PgQueryable,
     baselines,
-    setFailure: (value: "hasBaseline" | "recordSourceModels") => {
+    setFailure: (value: BaselineQueryKind) => {
       failure = value;
     },
     countQueries: (kind: string) => queryKinds.filter((value) => value === kind).length,
@@ -1195,4 +1261,62 @@ test("a failed baseline record is not cached and hasBaseline is checked next sca
   // 記録に失敗した回はキャッシュせず、次の回で問い合わせ直す
   assert.equal(countQueries("hasBaseline"), 2);
   assert.equal(countQueries("markReleased"), 0);
+});
+
+test("multiple baselined sources are recorded with one batch INSERT", async () => {
+  const { pool, countQueries } = createBaselineScanPool(["source-a", "source-b"]);
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const first = createSource("source-a", [trackedModel("xai", "grok-5")]);
+  const second = createSource("source-b", [trackedModel("meta", "muse-2")]);
+  await scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [first, second],
+    [first, second],
+    undefined,
+    repo,
+  );
+
+  assert.equal(countQueries("recordBaselinedSourceModelsBatch"), 1);
+  assert.equal(countQueries("recordSourceModels"), 0);
+});
+
+test("a source without a baseline keeps using the sequential record path", async () => {
+  const { pool, countQueries } = createBaselineScanPool(["source-a"]);
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const first = createSource("source-a", [trackedModel("xai", "grok-5")]);
+  const second = createSource("source-b", [trackedModel("meta", "muse-2")]);
+  await scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [first, second],
+    [first, second],
+    undefined,
+    repo,
+  );
+
+  assert.equal(countQueries("recordBaselinedSourceModelsBatch"), 0);
+  assert.equal(countQueries("recordSourceModels"), 2);
+});
+
+test("a failed batch INSERT falls back to sequential records for every source", async () => {
+  const { pool, countQueries, setFailure } = createBaselineScanPool(["source-a", "source-b"]);
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const first = createSource("source-a", [trackedModel("xai", "grok-5")]);
+  const second = createSource("source-b", [trackedModel("meta", "muse-2")]);
+  setFailure("recordBaselinedSourceModelsBatch");
+  await scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [first, second],
+    [first, second],
+    undefined,
+    repo,
+  );
+
+  assert.equal(countQueries("recordBaselinedSourceModelsBatch"), 1);
+  assert.equal(countQueries("recordSourceModels"), 2);
 });
