@@ -20,7 +20,7 @@ import type { AiProviderRouter } from "./aiProviderRouter.js";
 import { getAiThinkingEnabled } from "./thinkingSettings.js";
 import { classifyUserIntent } from "./queryJudge.js";
 import { runAiSlashCommand } from "./aiCommandExecution.js";
-import { sendOrReconnectAiHistoryAdminPanel } from "./aiHistoryAdminPanel.js";
+import { scheduleAiHistoryAdminPanelUpdate } from "./aiHistoryAdminPanelCoalescer.js";
 import { localLlmChat, type LocalLlmResult } from "./localLlm.js";
 import { LocalLlmQueue } from "./localLlmQueue.js";
 import { getAiR18Enabled } from "./aiR18Settings.js";
@@ -168,10 +168,9 @@ export class AiQueryService {
   }
 
   private touchHistoryAdminPanel(): void {
-    // 管理パネルの更新は補助処理なので、AI の回答を待たせない。失敗しても回答は成立するため、ログだけ残す。
-    void sendOrReconnectAiHistoryAdminPanel(this.ctx).catch((err) => {
-      this.ctx.log.warn({ err }, "ai history admin panel update failed");
-    });
+    // 管理パネルの更新は補助処理なので、AI の回答を待たせない。
+    // 連続回答時はコアレスサーが先頭と末尾の更新にまとめ、失敗時のログもそちらで残す。
+    scheduleAiHistoryAdminPanelUpdate(this.ctx);
   }
 
   private async buildQuestionMessages(
