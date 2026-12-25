@@ -215,7 +215,7 @@ function createHuggingFaceSource(
     badge: "公開リポジトリ",
     stage: "release",
     isInfrequent: group.isInfrequent,
-    async fetchModels(signal): Promise<TrackedModel[]> {
+    async fetchModels(signal, isBaselineDone = true): Promise<TrackedModel[]> {
       // 組織ごとに並列で取得する。グループ内の組織は最大13件で、キーなしの回数制限（5分に500回）には収まる
       const results = await Promise.all(
         group.organizations.map(async ({ organization, vendor }) => {
@@ -255,9 +255,10 @@ function createHuggingFaceSource(
           }
         }),
       );
-      // 全組織が失敗したときは、順番に取得していたときと同じエラーを呼び出し元へ伝える
+      // 初回ベースライン中は、失敗した組織を含まないままベースラインを完了させない。
+      // 全組織が失敗したときも、順番に取得していたときと同じエラーを呼び出し元へ伝える
       const firstFailure = results.find(({ error }) => error !== null);
-      if (firstFailure && results.every(({ error }) => error !== null)) {
+      if (firstFailure && (!isBaselineDone || results.every(({ error }) => error !== null))) {
         throw firstFailure.error;
       }
       return toTrackedModels("Hugging Face", results.flatMap(({ entries }) => entries));

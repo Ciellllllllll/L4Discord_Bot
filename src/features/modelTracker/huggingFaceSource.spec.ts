@@ -124,6 +124,30 @@ test("Hugging Face keeps other organizations when one fails or times out", async
   assert.ok(warnings.every(({ message }) => message === WARNING_MESSAGE));
 });
 
+test("Hugging Face fails the initial baseline when one organization fails", async (t) => {
+  const { log, warnings } = createLog();
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
+    const organization = new URL(String(input)).searchParams.get("author")!;
+    if (organization === "google") {
+      return new Response("unavailable", { status: 503 });
+    }
+    return Response.json(
+      [{ id: `${organization}/Baseline-${organization}`, createdAt: new Date().toISOString() }],
+      { headers: { etag: `"baseline-${organization}"` } },
+    );
+  });
+
+  await assert.rejects(
+    createSource(MAIN_GROUP_ID, log).fetchModels(new AbortController().signal, false),
+    (error: Error) => {
+      assert.match(error.message, /HTTP 503/);
+      assert.match(error.message, /author=google&/);
+      return true;
+    },
+  );
+  assert.deepEqual(warnings.map(({ bindings }) => bindings.organization), ["google"]);
+});
+
 test("Hugging Face fails when every organization fails", async (t) => {
   const { log, warnings } = createLog();
   const requestedOrganizations: string[] = [];
