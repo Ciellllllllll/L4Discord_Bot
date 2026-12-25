@@ -261,8 +261,7 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
      }
    }
   for (const subscription of await repo.list(ctx.config.GUILD_ID, true)) {
-    const history = await repo.notificationHistory(subscription.id);
-    const retryable = await repo.listRetryablePosts(subscription.id);
+    const { history, retryablePosts: retryable } = await repo.loadSubscriptionPostState(subscription.id);
     // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
     const feed = await resolveYouTubeWatcherEntries(subscription.youtubeChannelId, history.sent, {
       failedVideoIds: history.failed,

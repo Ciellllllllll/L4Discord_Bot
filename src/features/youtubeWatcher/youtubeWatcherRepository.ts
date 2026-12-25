@@ -73,6 +73,29 @@ function mapSubscription(row: YouTubeWatchSubscriptionRow): YouTubeWatchSubscrip
   return { id: row.id, guildId: row.guild_id, youtubeChannelId: row.youtube_channel_id, sourceUrl: row.source_url, discordChannelId: row.discord_channel_id, enabled: row.enabled, lastError: row.last_error, updatedAt: new Date(row.updated_at).toISOString() };
 }
 
+type YouTubeWatchPostRow = {
+  video_id: string;
+  title: string;
+  channel_title: string;
+  published_at: Date | string;
+  video_url: string;
+  thumbnail_url: string | null;
+  status: string;
+  created_at: Date | string;
+};
+
+function mapRetryablePost(row: YouTubeWatchPostRow): YouTubeWatcherRetryablePost {
+  return {
+    videoId: row.video_id,
+    title: row.title,
+    channelTitle: row.channel_title,
+    publishedAt: new Date(row.published_at).toISOString(),
+    videoUrl: row.video_url,
+    thumbnailUrl: row.thumbnail_url,
+    createdAt: new Date(row.created_at).toISOString(),
+  };
+}
+
 export class PostgresYouTubeWatcherRepository {
   constructor(private readonly pool: Pool | PoolClient) {}
 
@@ -98,30 +121,34 @@ export class PostgresYouTubeWatcherRepository {
     return result.rows.map(mapSubscription);
   }
 
-  /** 通知済み（送信中を含む）の動画と、通知に失敗した動画。送信中は二重送信を避けるため通知済みとして扱う */
-  async notificationHistory(subscriptionId: string): Promise<{ sent: Set<string>; failed: Set<string> }> {
-    const result = await this.pool.query("SELECT video_id, status FROM youtube_watch_posts WHERE subscription_id = $1", [subscriptionId]);
+  /**
+   * 購読1件の投稿状態を1回の SELECT で読み込む。
+   * pending / sent は通知済み、failed は通知失敗、failed / deferred は再試行対象として返す。
+   * 送信中（pending）は二重送信を避けるため通知済みとして扱う。
+   */
+  async loadSubscriptionPostState(subscriptionId: string): Promise<{
+    history: { sent: Set<string>; failed: Set<string> };
+    retryablePosts: YouTubeWatcherRetryablePost[];
+  }> {
+    const result = await this.pool.query<YouTubeWatchPostRow>(
+      `SELECT video_id, title, channel_title, published_at, video_url, thumbnail_url, status, created_at
+      FROM youtube_watch_posts WHERE subscription_id = $1 ORDER BY published_at ASC`,
+      [subscriptionId],
+    );
     const sent = new Set<string>();
     const failed = new Set<string>();
+    const retryablePosts: YouTubeWatcherRetryablePost[] = [];
     for (const row of result.rows) {
-      if (row.status === "pending" || row.status === "sent") sent.add(row.video_id as string);
-      else if (row.status === "failed") failed.add(row.video_id as string);
+      if (row.status === "pending" || row.status === "sent") {
+        sent.add(row.video_id);
+      } else if (row.status === "failed") {
+        failed.add(row.video_id);
+        retryablePosts.push(mapRetryablePost(row));
+      } else if (row.status === "deferred") {
+        retryablePosts.push(mapRetryablePost(row));
+      }
     }
-    return { sent, failed };
-  }
-
-  async listRetryablePosts(subscriptionId: string): Promise<YouTubeWatcherRetryablePost[]> {
-    const result = await this.pool.query(`SELECT video_id, title, channel_title, published_at, video_url, thumbnail_url, created_at
-      FROM youtube_watch_posts WHERE subscription_id = $1 AND status IN ('deferred', 'failed') ORDER BY published_at ASC`, [subscriptionId]);
-    return result.rows.map((row) => ({
-      videoId: row.video_id as string,
-      title: row.title as string,
-      channelTitle: row.channel_title as string,
-      publishedAt: new Date(row.published_at).toISOString(),
-      videoUrl: row.video_url as string,
-      thumbnailUrl: row.thumbnail_url as string | null,
-      createdAt: new Date(row.created_at).toISOString(),
-    }));
+    return { history: { sent, failed }, retryablePosts };
   }
 
   async savePost(subscriptionId: string, entry: YouTubeFeedEntry, input: { status: "pending" | "sent" | "failed" | "deferred"; messageId?: string | null; error?: string | null; durableMediaUrl?: string | null }): Promise<void> {
