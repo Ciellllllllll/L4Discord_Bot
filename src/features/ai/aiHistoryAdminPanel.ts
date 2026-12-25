@@ -378,14 +378,20 @@ export async function handleAiHistoryAdminStringSelect(
     if (interaction.values.includes("all")) {
       await new AiHistoryStore(ctx.aiHistoryDb).clear(interaction.guildId, userId);
       await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
-      await interaction.reply({ content: `<@${userId}> の全履歴を削除しました。`, flags: MessageFlags.Ephemeral });
+      await interaction.update({
+        content: `<@${userId}> の全履歴を削除しました。`,
+        components: [],
+      });
       return true;
     }
 
     const rows = await new AiHistoryStore(ctx.aiHistoryDb).loadUserRows(interaction.guildId, userId);
     if (!rows.length) {
       await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
-      await interaction.reply({ content: "履歴が見つかりませんでした。", flags: MessageFlags.Ephemeral });
+      await interaction.update({
+        content: "履歴が見つかりませんでした。",
+        components: [],
+      });
       return true;
     }
 
@@ -397,14 +403,36 @@ export async function handleAiHistoryAdminStringSelect(
 
     const removed = await new AiHistoryStore(ctx.aiHistoryDb).deleteRanges(interaction.guildId, userId, ranges);
     if (removed <= 0) {
-      await interaction.reply({ content: "削除対象が見つかりませんでした。", flags: MessageFlags.Ephemeral });
+      await interaction.update({
+        content: "削除対象が見つかりませんでした。",
+        components: [],
+      });
       return true;
     }
 
     await sendOrReconnectAiHistoryAdminPanel(ctx).catch(() => undefined);
-    await interaction.reply({
-      content: `<@${userId}> の会話履歴を削除しました。（${removed}件）`,
-      flags: MessageFlags.Ephemeral,
+
+    // 削除後は行番号が詰まるため、最新の番号でメニューを作り直す（残りが無ければ取り除く）。
+    const latest = await buildConversationOptionsForUser(ctx, interaction.guildId, userId);
+    if (latest.historyCount === 0) {
+      await interaction.update({
+        content: `<@${userId}> の会話履歴を削除しました。（${removed}件）\n残りの履歴はありません。`,
+        components: [],
+      });
+      return true;
+    }
+
+    const nextRow = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`${HISTORY_ADMIN_CONVERSATION_SELECT_PREFIX}${userId}`)
+        .setPlaceholder("削除する会話(複数可)を選択")
+        .setMinValues(1)
+        .setMaxValues(Math.min(25, latest.options.length))
+        .addOptions(latest.options),
+    );
+    await interaction.update({
+      content: `<@${userId}> の会話履歴を削除しました。（${removed}件）\n残り: ${latest.historyCount}件のメッセージ`,
+      components: [nextRow],
     });
     return true;
   }

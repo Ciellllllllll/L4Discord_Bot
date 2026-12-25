@@ -128,10 +128,23 @@ export async function registerClientEventHandlers(
         if (await handleModmailDmMessage(ctx, message)) return;
       }
       if (message.guildId === config.GUILD_ID && !message.author.bot) {
-        const messageLogOptions = await getMessageLogOptions(message.guildId);
-        await ingestMessageCreatePostgres(messageLogPgPool, message, messageLogOptions);
-        archiveAttachmentsIfEnabled(message);
-        await trackStampMessage(message, ctx);
+        // メッセージログ・添付保存予約・スタンプ集計の失敗で、後続の転送や自動モデレーションを止めない。
+        try {
+          const messageLogOptions = await getMessageLogOptions(message.guildId);
+          await ingestMessageCreatePostgres(messageLogPgPool, message, messageLogOptions);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate message log failed");
+        }
+        try {
+          archiveAttachmentsIfEnabled(message);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate attachment archive failed");
+        }
+        try {
+          await trackStampMessage(message, ctx);
+        } catch (err) {
+          log.error({ err, messageId: message.id }, "messageCreate stamp tracking failed");
+        }
         if (await routeModmailGuildThreadMessage(message, ctx)) return;
       }
 

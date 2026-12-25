@@ -24,7 +24,13 @@ function fakeDb(row?: unknown) {
 // messageCreate を1回流し、削除された回数と、ぱっちぃが実行した SQL を返す。
 async function emitMessage(
   content: string,
-  settings: { automod?: unknown; guild?: unknown },
+  settings: {
+    automod?: unknown;
+    guild?: unknown;
+    failGuildSettings?: boolean;
+    failMessageLogPool?: boolean;
+    failStampTracking?: boolean;
+  },
 ): Promise<{ deleted: number; pacchiSql: string[]; errors: unknown[] }> {
   const client = new EventEmitter();
   const pacchiSql: string[] = [];
@@ -39,6 +45,43 @@ async function emitMessage(
       return { rows: [], rowCount: 0 };
     },
   };
+  const messageLogPool = settings.failMessageLogPool
+    ? {
+        query: async () => {
+          throw new Error("message log db down");
+        },
+      }
+    : pool;
+  const baseDb = fakeDb(settings.guild ? { data: settings.guild } : undefined);
+  const db = {
+    selectFrom: (table: string) => {
+      if (settings.failGuildSettings && table === "guild_settings") {
+        const failQuery = {
+          selectAll: () => failQuery,
+          select: () => failQuery,
+          where: () => failQuery,
+          executeTakeFirst: async () => {
+            throw new Error("guild_settings db down");
+          },
+        };
+        return failQuery;
+      }
+      return baseDb.selectFrom();
+    },
+    insertInto: (table: string) => {
+      if (settings.failStampTracking && table === "stamp_usage") {
+        const failInsert = {
+          values: () => failInsert,
+          onConflict: () => failInsert,
+          execute: async () => {
+            throw new Error("stamp_usage db down");
+          },
+        };
+        return failInsert;
+      }
+      return baseDb.insertInto();
+    },
+  };
   const ctx = {
     client,
     config: { GUILD_ID },
@@ -48,11 +91,11 @@ async function emitMessage(
       warn: () => undefined,
       error: (meta: { err: unknown }) => errors.push(meta.err),
     },
-    db: fakeDb(settings.guild ? { data: settings.guild } : undefined),
+    db,
     automodDb: fakeDb(settings.automod ? { data: settings.automod } : undefined),
     ticketDb: fakeDb(),
     mainPgPool: pool,
-    messageLogPgPool: pool,
+    messageLogPgPool: messageLogPool,
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
   };
@@ -115,4 +158,33 @@ test("messageCreate still passes allowed messages to auto replies", async () => 
 
   assert.equal(result.deleted, 0);
   assert.equal(result.pacchiSql.length > 0, true);
+});
+
+test("messageCreate continues AutoMod and replies even when message log options, log insert, or stamp tracking fail", async () => {
+  // 1. getMessageLogOptions が DB エラーでも AutoMod が違反を削除する。
+  const onGuildSettingsFail = await emitMessage("ぱっちぃ https://discord.gg/example", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    failGuildSettings: true,
+  });
+  assert.equal(onGuildSettingsFail.deleted, 1);
+  assert.deepEqual(onGuildSettingsFail.pacchiSql, []);
+  assert.equal(onGuildSettingsFail.errors.length >= 1, true);
+
+  // 2. messageLogPgPool が DB エラーでも返信機能（ぱっちぃ）へ進む。
+  const onMessageLogFail = await emitMessage("ぱっちぃ こんにちは", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    failMessageLogPool: true,
+  });
+  assert.equal(onMessageLogFail.deleted, 0);
+  assert.equal(onMessageLogFail.pacchiSql.length > 0, true);
+  assert.equal(onMessageLogFail.errors.length >= 1, true);
+
+  // 3. スタンプ集計が DB エラーでも後続の AutoMod が動く。
+  const onStampFail = await emitMessage("ぱっちぃ <:test:123456789012345678> https://discord.gg/example", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    failStampTracking: true,
+  });
+  assert.equal(onStampFail.deleted, 1);
+  assert.deepEqual(onStampFail.pacchiSql, []);
+  assert.equal(onStampFail.errors.length >= 1, true);
 });
