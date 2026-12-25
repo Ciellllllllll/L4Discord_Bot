@@ -17,7 +17,13 @@ import {
   resolveYouTubeVideoMediaWithRetry,
 } from "../youtube/youtubeVideoMedia.js";
 import { fetchYouTubeChannelFeed, type YouTubeFeedEntry } from "./youtubeRss.js";
-import { fetchYouTubeChannelVideos, isYouTubeVideoPubliclyPlayable, resolveYouTubeWatcherEntries } from "./youtubeWatcherFallback.js";
+import {
+  fetchYouTubeChannelVideos,
+  isYouTubeVideoPubliclyPlayable,
+  resolveYouTubeWatcherEntries,
+  type YouTubeChannelVideosResult,
+  type YouTubeFeedResult,
+} from "./youtubeWatcherFallback.js";
 import { cacheYouTubeVideoForPost, saveYouTubeVideoCacheReferenceForPost } from "../youtube/youtubeVideoCacheService.js";
 import { createYouTubeVideoCacheMaintenanceForContext, YouTubeVideoCacheReferenceRecoveryError } from "../youtube/youtubeVideoCacheMaintenance.js";
 import { persistYouTubeVideo, youtubeVideoPublicUrl } from "../youtube/youtubeWatcherVideoStore.js";
@@ -29,6 +35,9 @@ export type YouTubeWatcherController = { scanNow(): Promise<void>; stop(): void 
 export const YOUTUBE_VIDEO_CACHE_REFERENCE_RECOVERY_PENDING = "youtube_video_cache_reference_recovery_pending";
 const STALE_DEFERRED_POST_AGE_MS = 24 * 60 * 60 * 1000;
 const STALE_DEFERRED_RECHECK_INTERVAL_MS = 10 * 60 * 1000;
+// 購読ごとの RSS・代替手段・通知先チャンネルの先読みを同時に走らせる上限。
+// YouTube と Discord へのアクセスが一斉に集中しないよう、少なめに抑える。
+export const YOUTUBE_WATCHER_PREFETCH_CONCURRENCY = 8;
 // 24時間を超えて保留中の動画について、まだ非公開だと確認できた時刻。
 // メモリだけに持ち、再起動後はすぐ再確認する。
 const staleDeferredLastCheckedAt = new Map<string, number>();
@@ -67,6 +76,22 @@ async function fetchTarget(client: Client, id: string): Promise<GuildTextBasedCh
   if (!channel || !("guildId" in channel) || !channel.isTextBased() || channel.isDMBased() || !channel.isSendable()) return null;
   if (channel.isThread() && (channel.archived || channel.locked)) return null;
   return channel;
+}
+
+// 先読みのタスクを、同時実行数が上限を超えないように順に実行する。
+async function runWithConcurrency(
+  tasks: ReadonlyArray<() => Promise<void>>,
+  limit: number,
+): Promise<void> {
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (nextIndex < tasks.length) {
+      const task = tasks[nextIndex]!;
+      nextIndex += 1;
+      await task();
+    }
+  });
+  await Promise.all(workers);
 }
 
 export async function saveYouTubeWatcherVideoCacheReference(
@@ -231,6 +256,12 @@ function hasSamePostContent(stored: YouTubeFeedEntry, entry: YouTubeFeedEntry): 
 type YouTubeWatcherScanDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool" | "db">
   & { aiRouter: NonNullable<PreviewTranslationDeps["router"]> };
 
+type YouTubeWatcherFeedResult = Awaited<ReturnType<typeof resolveYouTubeWatcherEntries>>;
+type PrefetchedFeed = { ok: true; feed: YouTubeWatcherFeedResult } | { ok: false; error: unknown };
+type PrefetchedTarget =
+  | { ok: true; target: GuildTextBasedChannel | null }
+  | { ok: false; error: unknown };
+
 export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
   fetchFeed?: typeof fetchYouTubeChannelFeed;
   fetchFallback?: typeof fetchYouTubeChannelVideos;
@@ -264,14 +295,78 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
   const postStates = await repo.loadSubscriptionPostStates(
     subscriptions.map((subscription) => subscription.id),
   );
+  // 通知順と last_error の更新順は購読順のまま保つため、取得だけを先に並列で済ませる。
+  // 同じ YouTube チャンネルの購読では、RSS と代替手段の取得を 1 回に共有する。
+  const feedFetches = new Map<string, Promise<YouTubeFeedResult>>();
+  const fallbackFetches = new Map<string, Promise<YouTubeChannelVideosResult>>();
+  const fetchFeedOnce = (channelId: string): Promise<YouTubeFeedResult> => {
+    let pending = feedFetches.get(channelId);
+    if (!pending) {
+      pending = (deps.fetchFeed ?? fetchYouTubeChannelFeed)(channelId, {
+        timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS,
+      });
+      feedFetches.set(channelId, pending);
+    }
+    return pending;
+  };
+  const fetchFallbackOnce = (channelId: string): Promise<YouTubeChannelVideosResult> => {
+    let pending = fallbackFetches.get(channelId);
+    if (!pending) {
+      pending = (deps.fetchFallback ?? fetchYouTubeChannelVideos)(channelId, {
+        timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS,
+      });
+      fallbackFetches.set(channelId, pending);
+    }
+    return pending;
+  };
+  const prefetchedFeeds = new Map<string, PrefetchedFeed>();
+  const prefetchedTargets = new Map<string, PrefetchedTarget>();
+  const subscriptionsByChannel = new Map<string, YouTubeWatchSubscription[]>();
+  for (const subscription of subscriptions) {
+    const group = subscriptionsByChannel.get(subscription.youtubeChannelId);
+    if (group) {
+      group.push(subscription);
+    } else {
+      subscriptionsByChannel.set(subscription.youtubeChannelId, [subscription]);
+    }
+  }
+  const prefetchTasks: Array<() => Promise<void>> = [];
+  for (const [channelId, group] of subscriptionsByChannel) {
+    prefetchTasks.push(async () => {
+      for (const subscription of group) {
+        try {
+          const { history } = postStates.get(subscription.id)!;
+          // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
+          const feed = await resolveYouTubeWatcherEntries(channelId, history.sent, {
+            failedVideoIds: history.failed,
+            fetchFeed: fetchFeedOnce,
+            fetchFallback: fetchFallbackOnce,
+          });
+          prefetchedFeeds.set(subscription.id, { ok: true, feed });
+        } catch (error) {
+          prefetchedFeeds.set(subscription.id, { ok: false, error });
+        }
+      }
+    });
+  }
+  for (const subscription of subscriptions) {
+    prefetchTasks.push(async () => {
+      try {
+        const target = await fetchTarget(ctx.client, subscription.discordChannelId);
+        prefetchedTargets.set(subscription.id, { ok: true, target });
+      } catch (error) {
+        prefetchedTargets.set(subscription.id, { ok: false, error });
+      }
+    });
+  }
+  await runWithConcurrency(prefetchTasks, YOUTUBE_WATCHER_PREFETCH_CONCURRENCY);
   for (const subscription of subscriptions) {
     const { history, retryablePosts: retryable } = postStates.get(subscription.id)!;
-    // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
-    const feed = await resolveYouTubeWatcherEntries(subscription.youtubeChannelId, history.sent, {
-      failedVideoIds: history.failed,
-      fetchFeed: (channelId) => (deps.fetchFeed ?? fetchYouTubeChannelFeed)(channelId, { timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS }),
-      fetchFallback: (channelId) => (deps.fetchFallback ?? fetchYouTubeChannelVideos)(channelId, { timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS }),
-    });
+    const prefetchedFeed = prefetchedFeeds.get(subscription.id)!;
+    if (!prefetchedFeed.ok) {
+      throw prefetchedFeed.error;
+    }
+    const feed = prefetchedFeed.feed;
     if (!feed.ok) {
       await repo.setError(subscription.id, feed.error);
       ctx.log.warn({ subscriptionId: subscription.id, error: feed.error }, "youtube watcher RSS scan failed");
@@ -280,7 +375,11 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
     if (feed.ok && feed.usedFallback) {
       ctx.log.warn({ subscriptionId: subscription.id, notice: feed.notice, entries: feed.entries.length }, "youtube watcher RSS failed; used fallback");
     }
-    const target = await fetchTarget(ctx.client, subscription.discordChannelId);
+    const prefetchedTarget = prefetchedTargets.get(subscription.id)!;
+    if (!prefetchedTarget.ok) {
+      throw prefetchedTarget.error;
+    }
+    const target = prefetchedTarget.target;
     if (!target) {
       const error = "通知先チャンネルまたはスレッドへ送信できません。";
       await repo.setError(subscription.id, error);
