@@ -2,6 +2,40 @@ import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
 
+export const AUTOMOD_SETTINGS_CACHE_TTL_MS = 30_000;
+
+type AutoModSettingsCacheEntry = {
+  value: AutoModSettings;
+  expiresAt: number;
+};
+
+// automodDb インスタンスごとにキャッシュを分け、テストや複数 DB 間で混ざらないようにする。
+type AutoModSettingsCacheState = {
+  entries: Map<string, AutoModSettingsCacheEntry>;
+  inFlight: Map<string, Promise<AutoModSettings>>;
+  generations: Map<string, number>;
+};
+
+const autoModSettingsCacheStates = new WeakMap<
+  CoreDeps["automodDb"],
+  AutoModSettingsCacheState
+>();
+
+function getAutoModSettingsCacheState(
+  automodDb: CoreDeps["automodDb"],
+): AutoModSettingsCacheState {
+  let state = autoModSettingsCacheStates.get(automodDb);
+  if (!state) {
+    state = {
+      entries: new Map(),
+      inFlight: new Map(),
+      generations: new Map(),
+    };
+    autoModSettingsCacheStates.set(automodDb, state);
+  }
+  return state;
+}
+
 function defaultModlogChannelId(ctx: Pick<CoreDeps, "config">): string {
   const c = ctx.config;
   return String(c.MOD_LOG_CHANNEL_ID || c.LOGGER_CHANNEL_ID || c.LOG_CHANNEL_ID || "").trim();
@@ -39,18 +73,83 @@ function parseRowData(data: unknown): Partial<AutoModSettings> {
   }
 }
 
-export async function getMergedAutoModSettings(ctx: Pick<CoreDeps, "config" | "automodDb">, guildId: string): Promise<AutoModSettings> {
-  const row = await ctx.automodDb
-    .selectFrom("automod_guild_settings")
-    .selectAll()
-    .where("guild_id", "=", guildId)
-    .executeTakeFirst();
-  const stored = row ? parseRowData(row.data) : {};
-  const defaults = getDefaultAutoModSettings(ctx);
-  return {
-    ...defaults,
-    ...stored,
+// キャッシュに渡す値は共有されるため、ネストした配列やオブジェクトまで凍結する。
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    deepFreeze(child);
+  }
+  return Object.freeze(value);
+}
+
+// 設定の書き込み後に、同じ automodDb のギルドキャッシュを即時破棄する。
+export function invalidateAutoModSettingsCache(
+  automodDb: CoreDeps["automodDb"],
+  guildId: string,
+): void {
+  const state = autoModSettingsCacheStates.get(automodDb);
+  if (!state) {
+    return;
+  }
+  // 書き込み前から進行中の読み取りが古い結果をキャッシュしないよう世代を進める。
+  state.generations.set(guildId, (state.generations.get(guildId) ?? 0) + 1);
+  state.entries.delete(guildId);
+  state.inFlight.delete(guildId);
+}
+
+export async function getMergedAutoModSettings(
+  ctx: Pick<CoreDeps, "config" | "automodDb">,
+  guildId: string,
+  now: () => number = Date.now,
+): Promise<AutoModSettings> {
+  // キャッシュまたは進行中の読み取りを再利用し、なければ DB 読み取りを開始する。
+  const state = getAutoModSettingsCacheState(ctx.automodDb);
+  const cached = state.entries.get(guildId);
+  if (cached) {
+    if (cached.expiresAt > now()) {
+      return cached.value;
+    }
+    state.entries.delete(guildId);
+  }
+
+  const pending = state.inFlight.get(guildId);
+  if (pending) {
+    return pending;
+  }
+
+  const startGeneration = state.generations.get(guildId) ?? 0;
+  const load = Promise.resolve().then(async () => {
+    const row = await ctx.automodDb
+      .selectFrom("automod_guild_settings")
+      .selectAll()
+      .where("guild_id", "=", guildId)
+      .executeTakeFirst();
+    const stored = row ? parseRowData(row.data) : {};
+    const defaults = getDefaultAutoModSettings(ctx);
+    const value = deepFreeze({
+      ...defaults,
+      ...stored,
+    }) as AutoModSettings;
+    // 読み取り中に書き込みで世代が進んだ場合は、古い結果をキャッシュへ戻さない。
+    if ((state.generations.get(guildId) ?? 0) === startGeneration) {
+      state.entries.set(guildId, {
+        value,
+        expiresAt: now() + AUTOMOD_SETTINGS_CACHE_TTL_MS,
+      });
+    }
+    return value;
+  });
+  const clearInFlight = (): void => {
+    if (state.inFlight.get(guildId) === load) {
+      state.inFlight.delete(guildId);
+    }
   };
+  state.inFlight.set(guildId, load);
+  // 成功時も失敗時も、この読み取り自身が登録した in-flight だけを片付ける。
+  load.then(clearInFlight, clearInFlight);
+  return load;
 }
 
 export async function updateAutoModSettings(
@@ -78,6 +177,8 @@ export async function updateAutoModSettings(
       }),
     )
     .execute();
+
+  invalidateAutoModSettingsCache(ctx.automodDb, guildId);
 
   return next;
 }

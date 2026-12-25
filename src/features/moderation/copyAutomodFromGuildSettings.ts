@@ -1,6 +1,7 @@
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { nowIso } from "../../core/db/nowIso.js";
+import { invalidateAutoModSettingsCache } from "./autoModerationSettings.js";
 
 // 旧 guild_settings.data.automod_settings から専用 DB へ 1 回だけ移行（行が無い場合のみ）。
 
@@ -25,4 +26,6 @@ export async function copyAutomodFromGuildSettingsIfMissing(ctx: Pick<CoreDeps, 
       updated_at: nowIso() as unknown as Date,
     })
     .execute();
+
+  invalidateAutoModSettingsCache(ctx.automodDb, guildId);
 }
