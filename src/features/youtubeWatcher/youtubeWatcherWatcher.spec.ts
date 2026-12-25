@@ -25,6 +25,7 @@ const entry = {
 {
   const posts = new Map<string, { entry: typeof entry; status: string; createdAt: Date }>();
   const saves: Array<{ videoId: string; status: string }> = [];
+  const postStateSelects: string[] = [];
   const sent: string[] = [];
   const errorUpdates: Array<string | null> = [];
   let nowMs = Date.parse("2026-08-07T00:00:00Z");
@@ -38,12 +39,22 @@ const entry = {
     if (sql.includes("pg_try_advisory_lock")) return { rows: [{ locked: true }] };
     if (sql.includes("pg_advisory_unlock")) return { rows: [{ unlocked: true }] };
     if (sql.includes("SELECT * FROM youtube_watch_subscriptions")) return { rows: [subscription] };
-    if (sql.includes("SELECT video_id, status")) return { rows: [...posts].map(([video_id, post]) => ({ video_id, status: post.status })) };
-    if (sql.includes("status IN ('deferred', 'failed')")) return { rows: [...posts.entries()].filter(([, post]) => post.status === "deferred" || post.status === "failed").map(([video_id, { entry: video, createdAt }]) => ({
-      video_id, title: video.title, channel_title: video.channelTitle,
-      published_at: video.publishedAt, video_url: video.videoUrl, thumbnail_url: video.thumbnailUrl,
-      created_at: createdAt,
-    })) };
+    if (sql.includes("FROM youtube_watch_posts WHERE subscription_id = $1")) {
+      postStateSelects.push(sql.replace(/\s+/g, " ").trim());
+      return { rows: [...posts.entries()]
+        .sort(([, a], [, b]) =>
+          new Date(a.entry.publishedAt).getTime() - new Date(b.entry.publishedAt).getTime())
+        .map(([video_id, { entry: video, status, createdAt }]) => ({
+          video_id,
+          title: video.title,
+          channel_title: video.channelTitle,
+          published_at: video.publishedAt,
+          video_url: video.videoUrl,
+          thumbnail_url: video.thumbnailUrl,
+          status,
+          created_at: createdAt,
+        })) };
+    }
     if (sql.startsWith("INSERT INTO youtube_watch_posts")) {
       saves.push({ videoId: params[1] as string, status: params[8] as string });
       posts.set(params[1] as string, {
@@ -92,6 +103,9 @@ const entry = {
   };
   await scanYouTubeWatcher(ctx as never, deps);
   assert.deepEqual(sent, ["public"]);
+  // 1回のスキャンで、1購読の投稿状態を1回の SELECT でまとめて読み込む
+  assert.equal(postStateSelects.length, 1);
+  assert.match(postStateSelects[0]!, /FROM youtube_watch_posts WHERE subscription_id = \$1 ORDER BY published_at ASC/);
   for (const id of ["members", "premiere", "check-error"]) assert.equal(posts.get(id)?.status, "deferred");
   entries = [];
   checkFails = false;

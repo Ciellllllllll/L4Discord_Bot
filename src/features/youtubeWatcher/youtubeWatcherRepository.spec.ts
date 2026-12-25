@@ -32,51 +32,71 @@ test("YouTube watcher schema and migration add durable media repair columns", as
   assert.match(sql, /ALTER TABLE youtube_watch_posts ADD COLUMN IF NOT EXISTS media_finalized_at timestamptz/);
 });
 
-test("notification history separates notified videos from ones that failed to post", async () => {
+test("loadSubscriptionPostState separates posts into history and retryable lists with one query", async () => {
   const calls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+  const postRow = (
+    videoId: string,
+    status: string,
+    hour: number,
+    thumbnailUrl: string | null = null,
+  ) => ({
+    video_id: videoId,
+    title: `title-${videoId}`,
+    channel_title: "チャンネル",
+    published_at: new Date(`2026-10-18T0${hour}:00:00Z`),
+    video_url: `https://www.youtube.com/watch?v=${videoId}`,
+    thumbnail_url: thumbnailUrl,
+    status,
+    created_at: new Date(`2026-10-18T0${hour}:05:00Z`),
+  });
   const pool = {
     query: async (sql: string, params?: unknown[]) => {
       calls.push({ sql: sql.replace(/\s+/g, " ").trim(), params });
-      return { rows: [
-        { video_id: "sent-1", status: "sent" },
-        { video_id: "pending-1", status: "pending" },
-        { video_id: "failed-1", status: "failed" },
-        { video_id: "deferred-1", status: "deferred" },
-      ], rowCount: 3 };
+      return {
+        rows: [
+          postRow("sent-1", "sent", 0),
+          postRow("failed-old", "failed", 1),
+          postRow("pending-1", "pending", 2),
+          postRow(
+            "deferred-1",
+            "deferred",
+            3,
+            "https://i.ytimg.com/vi/deferred-1/hqdefault.jpg",
+          ),
+          postRow("failed-new", "failed", 4),
+        ],
+        rowCount: 5,
+      };
     },
   };
   const repo = new PostgresYouTubeWatcherRepository(pool as never);
-  const history = await repo.notificationHistory("subscription-1");
-  // 送信中（pending）は二重送信を避けるため通知済みとして扱う
-  assert.deepEqual([...history.sent].sort(), ["pending-1", "sent-1"]);
-  assert.deepEqual([...history.failed], ["failed-1"]);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]!.params, ["subscription-1"]);
-});
+  const state = await repo.loadSubscriptionPostState("subscription-1");
 
-await test("deferred and failed posts retain feed metadata for retrying after they leave RSS", async () => {
-  const calls: Array<{ sql: string; params?: unknown[] }> = [];
-  const repo = new PostgresYouTubeWatcherRepository({
-    query: async (sql: string, params?: unknown[]) => {
-      calls.push({ sql, params });
-      return { rows: [{
-        video_id: "early-access", title: "先行公開", channel_title: "チャンネル",
-        published_at: new Date("2026-10-18T00:00:00Z"),
-        video_url: "https://www.youtube.com/watch?v=early-access", thumbnail_url: null,
-        created_at: new Date("2026-10-18T00:05:00Z"),
-      }] };
-    },
-  } as never);
-  const entries = await repo.listRetryablePosts("subscription-1");
-  assert.deepEqual(entries, [{
-    videoId: "early-access", title: "先行公開", channelTitle: "チャンネル",
-    publishedAt: "2026-10-18T00:00:00.000Z",
-    videoUrl: "https://www.youtube.com/watch?v=early-access", thumbnailUrl: null,
-    createdAt: "2026-10-18T00:05:00.000Z",
-  }]);
-  assert.match(calls[0]!.sql, /status IN \('deferred', 'failed'\)/);
+  // 送信中（pending）は二重送信を避けるため通知済みとして扱う
+  assert.deepEqual([...state.history.sent].sort(), ["pending-1", "sent-1"]);
+  assert.deepEqual([...state.history.failed].sort(), ["failed-new", "failed-old"]);
+  assert.deepEqual(
+    state.retryablePosts.map((post) => post.videoId),
+    ["failed-old", "deferred-1", "failed-new"],
+  );
+  assert.deepEqual(state.retryablePosts[1], {
+    videoId: "deferred-1",
+    title: "title-deferred-1",
+    channelTitle: "チャンネル",
+    publishedAt: "2026-10-18T03:00:00.000Z",
+    videoUrl: "https://www.youtube.com/watch?v=deferred-1",
+    thumbnailUrl: "https://i.ytimg.com/vi/deferred-1/hqdefault.jpg",
+    createdAt: "2026-10-18T03:05:00.000Z",
+  });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.sql, /^SELECT video_id, title, channel_title/);
+  assert.match(calls[0]!.sql, /status, created_at FROM youtube_watch_posts/);
+  assert.match(calls[0]!.sql, /WHERE subscription_id = \$1 ORDER BY published_at ASC$/);
+  assert.doesNotMatch(calls[0]!.sql, /status IN/);
   assert.deepEqual(calls[0]!.params, ["subscription-1"]);
-  await repo.savePost("subscription-1", entries[0]!, { status: "deferred" });
+
+  // 再試行対象の投稿は、RSS から消えた後もフィードの内容を保って保存できる
+  await repo.savePost("subscription-1", state.retryablePosts[1]!, { status: "deferred" });
   assert.equal(calls[1]!.params?.[8], "deferred");
 });
 
