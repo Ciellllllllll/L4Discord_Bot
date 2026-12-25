@@ -76,8 +76,15 @@ async function requireSession(
 export type MessageLogsViewDeps = Pick<CoreDeps, "config" | "client" | "messageLogPgPool" | "messageAttachmentPgPool">;
 
 export async function routeMessageLogButton(interaction: ButtonInteraction, ctx: MessageLogsViewDeps): Promise<boolean> {
-  searchSessions.sweep();
   const id = interaction.customId;
+  const isMessageLogButton =
+    id === PANEL_BUTTON_ID
+    || id.startsWith(MESSAGE_LOG_LIST_PREFIX)
+    || id.startsWith(MESSAGE_LOG_DETAIL_PREFIX);
+  if (!isMessageLogButton) {
+    return false;
+  }
+  searchSessions.sweep();
 
   if (id === PANEL_BUTTON_ID) {
     if (!interaction.guildId || interaction.guildId !== ctx.config.GUILD_ID) {
