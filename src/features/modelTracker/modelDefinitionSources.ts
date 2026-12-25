@@ -1,4 +1,4 @@
-import { fetchSourceText } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { extractQuotedModelIds } from "./modelIdText.js";
 import type { ModelTrackerSource } from "./modelTrackerTypes.js";
 import { guessVendorId } from "./modelTrackerVendors.js";
@@ -137,7 +137,10 @@ function createDefinitionSource(definition: DefinitionRepository): ModelTrackerS
         const rawUrl = `https://raw.githubusercontent.com/${repository}/${branch}/${path}`;
         const pageUrl = `https://github.com/${repository}/blob/${branch}/${path}`;
         const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-        for (const modelId of extractModelIds(await fetchSourceText(rawUrl, options, signal))) {
+        const modelIds = await fetchSourceParsed(rawUrl, options, signal, async (response) =>
+          extractModelIds(await response.text()),
+        );
+        for (const modelId of modelIds) {
           // 会社を見分けられない名前は、会社名のある情報源と二重に通知されるため読まない
           const vendor = guessVendorId(modelId);
           if (vendor) {
