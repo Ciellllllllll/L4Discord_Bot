@@ -321,6 +321,7 @@ async function updateMissingAndStale(repo: LolWatcherRepositoryLike, accountKeyN
 
 export async function scanLolWatcher(
   ctx: LolWatcherDeps,
+  client: LolWatcherRiotClient = new LolWatcherRiotClient(ctx.config),
 ): Promise<LolWatcherScanResult> {
   const result = emptyScanResult();
   const repo = createLolWatcherRepository(ctx);
@@ -346,7 +347,7 @@ export async function scanLolWatcher(
     return result;
   }
 
-  const client = new LolWatcherRiotClient(ctx.config);
+  const activePuuids = new Set<string>();
   for (const watchAccount of await repo.listAccounts()) {
     result.scannedAccounts += 1;
     const fetched = await client.fetchState(watchAccount.accountKey);
@@ -361,6 +362,7 @@ export async function scanLolWatcher(
       );
       continue;
     }
+    activePuuids.add(fetched.state.account.puuid);
 
     const completedIds = new Set(fetched.state.completedGames.map((game) => game.gameId));
     for (const completed of fetched.state.completedGames) {
@@ -401,12 +403,15 @@ export async function scanLolWatcher(
     );
     await repo.setStatus(`account_success:${watchAccount.accountKeyNorm}`, nowIso());
   }
+  client.retainAccounts(activePuuids);
   await repo.setStatus("last_scan_result", JSON.stringify(result));
   return result;
 }
 
 export async function startLolWatcher(ctx: LolWatcherDeps): Promise<LolWatcherController | null> {
   if (!(await validateAndPrepareLolWatcher(ctx))) return null;
+  // 定期巡回で終了済みの試合を覚え続けるため、クライアントを巡回をまたいで使い回す
+  const client = new LolWatcherRiotClient(ctx.config);
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
   let running = false;
@@ -415,7 +420,7 @@ export async function startLolWatcher(ctx: LolWatcherDeps): Promise<LolWatcherCo
     if (running) return null;
     running = true;
     try {
-      return await scanLolWatcher(ctx);
+      return await scanLolWatcher(ctx, client);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       ctx.log.warn({ err }, "lol watcher scan failed");
