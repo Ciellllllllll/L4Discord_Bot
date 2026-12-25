@@ -164,7 +164,7 @@ export async function handleAutoModRaidButton(interaction: ButtonInteraction, ct
     const nextEnabled = rawNext === "1";
     await interaction.deferUpdate();
 
-    let resultDescription = "";
+    let resultDescription: string;
     if (nextEnabled) {
       const result = await activateRaidMode(ctx, interaction.guild, interaction.user.id);
       if (result.status === "missing_permissions") {
