@@ -6,6 +6,7 @@ import { pickSenryuCandidate } from "./senryuDetector.js";
 import {
   expandUnknownKatakanaTokens,
   fetchKuromojiTokens,
+  initKuromojiTokenizer,
   isKuromojiTokenizerReady,
 } from "./senryuKuromoji.js";
 import { buildSenryuAiReviewUserBlock, reviewSenryuCandidateWithAi } from "./senryuAiReview.js";
@@ -28,6 +29,8 @@ export type SenryuRun = {
 async function detectWithKuromoji(run: SenryuRun, normalized: string): Promise<SenryuCandidate | null> {
   const { ctx, message, base, logSkip } = run;
   const { log, config } = ctx;
+  // 起動時に読み込んでいない場合は、初回の fallback でここで辞書を読み込む。
+  await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
   if (!isKuromojiTokenizerReady()) {
     log.warn(base, "senryu: kuromoji not ready");
     return null;

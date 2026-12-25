@@ -14,7 +14,10 @@ import { handleAutoModerationMessage } from "../features/moderation/autoModerati
 import { handleEmojiGuardMessage, handleEmojiGuardReaction } from "../features/moderation/emojiGuard.js";
 import { handlePacchiMessage } from "../features/pacchi/pacchiMessageHandler.js";
 import { handleSenryuMessage } from "../features/senryu/senryuMessageHandler.js";
-import { initKuromojiTokenizer } from "../features/senryu/senryuKuromoji.js";
+import {
+  initKuromojiTokenizer,
+  shouldLoadKuromojiAtStartup,
+} from "../features/senryu/senryuKuromoji.js";
 import { trackStampMessage, trackStampReaction } from "../features/stamps/trackReaction.js";
 import { runUtilitiesMessageChain, runUtilitiesMessageUpdate } from "../features/utilities/utilitiesMessage.js";
 import { sendMemberLeaveEmbed } from "../features/utilities/leaveNotifier.js";
@@ -231,7 +234,9 @@ export async function registerClientEventHandlers(
     await initializeJapaneseRuntime({
       lifecycle,
       initTokenizer: async () => {
-        if (config.SENRYU_ENABLED) await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
+        if (config.SENRYU_ENABLED && shouldLoadKuromojiAtStartup(config)) {
+          await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
+        }
       },
       startWorker: () => startJapaneseWorkerIfEnabled(config, log),
       logError: (error, message) => log.error({ err: error }, message),
