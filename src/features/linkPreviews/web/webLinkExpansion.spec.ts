@@ -35,6 +35,18 @@ function buttons(components: unknown): Array<Record<string, unknown>> {
   return found;
 }
 
+void test("treats a too deeply nested page as a request failure", async () => {
+  const html = `<html><head><title>Deep</title></head><body>${"<div>".repeat(600)}</body></html>`;
+  const target = { url: "https://news.example/deep" };
+  await assert.rejects(loadWebPage(target, fetcher(html)), RangeError);
+  const [result] = await buildWebReplyPayloads([target], { fetcher: fetcher(html) });
+  assert.equal(result?.status, "error");
+  if (result?.status !== "error") {
+    return;
+  }
+  assert.equal(result.reason, "request_failed");
+});
+
 void test("loads pages and reports non-HTML or untitled pages as errors", async () => {
   const target = { url: "https://news.example/post" };
   const ok = await loadWebPage(target, fetcher());
