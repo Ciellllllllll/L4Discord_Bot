@@ -68,6 +68,7 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
       await ch
         .send({
           content: `[AutoMod] ${message.author.tag} (${message.author.id}) - ${reason}\nmessage: ${String(message.content || "").slice(0, 1000)}`,
+          allowedMentions: { parse: [] },
         })
         .catch(() => undefined);
     }
