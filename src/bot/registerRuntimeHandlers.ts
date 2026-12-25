@@ -6,6 +6,7 @@ import {
   stopFeatureTimers,
   type RuntimeHandlerHandle,
 } from "./runtimeLifecycle.js";
+import { stopAiHistoryAdminPanelUpdates } from "../features/ai/aiHistoryAdminPanelCoalescer.js";
 import { createLinkPreviewRuntime } from "./linkPreviewRuntime.js";
 import { registerClientReadyHandler } from "./clientReadyHandler.js";
 import { registerClientEventHandlers } from "./clientEventHandlers.js";
@@ -32,6 +33,7 @@ export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeH
   // 生成の順番と、メッセージ処理の順番・条件は utilitiesMessage にあったときと同じ。
   const utilitiesBundle = createLinkPreviewRuntime(ctx);
   const lifecycle = createRuntimeResourceLifecycle({ vcTemp: ctx.vcTemp, client, shutdownModerationFlows: async () => {
+    stopAiHistoryAdminPanelUpdates(ctx);
     stopFeatureTimers();
     await utilitiesBundle.expansions.stop();
     await shutdownModerationFlowRuntimes();
