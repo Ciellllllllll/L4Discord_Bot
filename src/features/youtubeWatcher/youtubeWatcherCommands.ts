@@ -26,7 +26,7 @@ export async function handleAdhdCommand(interaction: ChatInputCommandInteraction
   }
   if (subcommand === "scan_now") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await scanYouTubeWatcher(ctx);
+    await scanYouTubeWatcher(ctx, { recheckAllDeferred: true });
     await interaction.editReply("YouTube監視を実行しました。");
     return;
   }
