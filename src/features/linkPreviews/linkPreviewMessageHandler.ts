@@ -159,35 +159,23 @@ export class LinkPreviewMessageHandler {
     if (this.tracked) await Promise.all(run.backgroundTasks);
   }
 
-  // いずれかのサイトがカードを出すと決まるまで待つ
-  // build が済んだサイトから順に判定する
-  private waitForShowCards(
+  // カードを送る順に、先頭のサイトから、カードを出すと決まるかを調べる。
+  // 後ろのサイトだけが先に成功しても、前のサイトを待つ間は公式 Embed を残す
+  // （先に消すと、カードを送れるまで何も表示されない）
+  private async waitForShowCards(
     sessions: readonly LinkPreviewSession[],
     builds: readonly Promise<PromiseSettledResult<void>>[],
   ): Promise<boolean> {
-    if (sessions.some((session) => session.shouldSuppress())) {
-      return Promise.resolve(true);
-    }
-    let remaining = builds.length;
-    return new Promise((resolve, reject) => {
-      for (const build of builds) {
-        // 返り値は使わず、outcome で結果を受け取り未処理の拒否にしない
-        void build.then((outcome) => {
-          if (outcome.status === "rejected") {
-            reject(outcome.reason);
-            return;
-          }
-          if (sessions.some((session) => session.shouldSuppress())) {
-            resolve(true);
-            return;
-          }
-          remaining -= 1;
-          if (remaining === 0) {
-            resolve(false);
-          }
-        });
+    for (const [index, session] of sessions.entries()) {
+      const outcome = await builds[index];
+      if (outcome.status === "rejected") {
+        throw outcome.reason;
       }
-    });
+      if (session.shouldSuppress()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // 公式 Embed を抑制し、成功したかを返す。失敗した投稿（権限不足など）では、
