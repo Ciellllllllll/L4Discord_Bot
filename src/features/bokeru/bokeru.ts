@@ -150,7 +150,11 @@ export async function finalizeBokeruRound(ctx: BokeruDeps, roundId: string): Pro
     ctx.log.warn({ roundId, channelId: round.channel_id }, "bokeru: result channel unavailable");
     return;
   }
-  if (round.message_id && "messages" in channel) {
+  // お題メッセージの締切表示は結果発表と並行に進め、失敗しても結果発表を止めない
+  const closePrompt = async () => {
+    if (!round.message_id || !("messages" in channel)) {
+      return;
+    }
     // ローカル画像お題は編集時に再添付し、読み込み失敗時は結果発表を止めない
     let attachment: BokeruLocalImageFile | undefined;
     if (isLocalImageOdai(round.odai)) {
@@ -160,10 +164,15 @@ export async function finalizeBokeruRound(ctx: BokeruDeps, roundId: string): Pro
         return undefined;
       });
     }
-    await channel.messages.edit(round.message_id, renderOdai(round.id, round.odai, round.closes_at, false, attachment))
-      .catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to close odai message"));
+    await channel.messages.edit(round.message_id, renderOdai(round.id, round.odai, round.closes_at, false, attachment));
+  };
+  const closing = closePrompt()
+    .catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to close odai message"));
+  try {
+    await channel.send(renderResults(round.odai, results));
+  } finally {
+    await closing;
   }
-  await channel.send(renderResults(round.odai, results));
 }
 
 // 再起動などでタイマーが失われたお題を締め切る（reminder scheduler の tick から呼ぶ）。
