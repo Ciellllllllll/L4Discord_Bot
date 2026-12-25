@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import {
   Collection,
   GuildFeature,
+  MessageFlags,
   OverwriteType,
   PermissionFlagsBits,
   PermissionsBitField,
@@ -12,9 +13,10 @@ import {
 } from "discord.js";
 import type { Kysely } from "kysely";
 import pino from "pino";
+import type { ComponentCardsPayload } from "../../core/componentCard.js";
 import type { AutomoderationDatabase } from "../../core/db/types.js";
 import { buildAutoModPanelPayload } from "./autoModerationPanel.js";
-import { splitModlogLines } from "./raidModlog.js";
+import { buildRaidModlogPayloads } from "./raidModlog.js";
 import {
   activateRaidMode,
   consumeRaidKickedMember,
@@ -198,6 +200,14 @@ function createFakeChannel(spec: FakeChannelSpec) {
   };
 }
 
+type CapturedModlogMessage = ComponentCardsPayload & { allowedMentions?: unknown };
+
+// Components v2 のコンテナ内テキストを結合して取り出す。
+function extractModlogText(payload: ComponentCardsPayload): string {
+  const container = payload.components[0] as { components?: Array<{ content?: string }> } | undefined;
+  return (container?.components ?? []).map((component) => component.content ?? "").join("\n");
+}
+
 function createFakeEnvironment(options?: {
   botPermissions?: bigint[];
   invitesWerePaused?: boolean;
@@ -213,12 +223,12 @@ function createFakeEnvironment(options?: {
     onWriteSession: options?.onWriteSession,
   });
 
-  const modlogMessages: Array<{ content: string; allowedMentions?: unknown }> = [];
+  const modlogMessages: CapturedModlogMessage[] = [];
   const modlogChannel = {
     id: "999999999999999999",
     isTextBased: () => true,
     isDMBased: () => false,
-    async send(payload: { content: string; allowedMentions?: unknown }) {
+    async send(payload: CapturedModlogMessage) {
       modlogMessages.push(payload);
     },
   };
@@ -339,7 +349,9 @@ test("activateRaidMode aborts without changes when bot lacks required permission
   assert.deepEqual(env.disableInvitesCalls, []);
   assert.equal(env.fakeChannels[0]!.getSetCallCount(), 0);
   assert.equal(env.modlogMessages.length, 1);
-  assert.match(env.modlogMessages[0]!.content, /権限不足/);
+  assert.equal(env.modlogMessages[0]!.flags, MessageFlags.IsComponentsV2);
+  assert.deepEqual(env.modlogMessages[0]!.embeds, []);
+  assert.match(extractModlogText(env.modlogMessages[0]!), /権限不足/);
   assert.deepEqual(env.modlogMessages[0]!.allowedMentions, { parse: [] });
 });
 
@@ -392,7 +404,12 @@ test("handleRaidMemberAdd kicks humans and bots while active, marks them for gui
 
   // 終了すると Kick ログがフラッシュされ、以降の参加者は Kick されない。
   await deactivateRaidMode(env.ctx, env.guild, "admin-1");
-  assert.ok(env.modlogMessages.some((m) => m.content.includes("raider#0001 (u-1)") && m.content.includes("raidbot#0001 (b-1)")));
+  assert.ok(
+    env.modlogMessages.some((m) => {
+      const text = extractModlogText(m);
+      return m.flags === MessageFlags.IsComponentsV2 && text.includes("raider#0001 (u-1)") && text.includes("raidbot#0001 (b-1)");
+    }),
+  );
   assert.equal(await handleRaidMemberAdd(makeMember("u-2", "after#0001", false), env.ctx), false);
 });
 
@@ -515,14 +532,20 @@ test("legacy raidMode: true and anti_raid_mode: true in automod_guild_settings d
   assert.match(text, /Raidモード: \*\*OFF\*\*/);
 });
 
-test("splitModlogLines splits long kick batches without dropping entries", () => {
+test("buildRaidModlogPayloads splits long kick batches into Components v2 cards without dropping entries", () => {
   const lines = Array.from({ length: 120 }, (_, i) => `user-${i}#0001 (1000000000000000${String(i).padStart(3, "0")})`);
-  const chunks = splitModlogLines("[Raidモード] 参加者をKickしました (120件)", lines, 500);
-  assert.ok(chunks.length > 1);
-  for (const chunk of chunks) {
-    assert.ok(chunk.length <= 500);
+  const payloads = buildRaidModlogPayloads("[Raidモード] 参加者をKickしました (120件)", lines, 500);
+  assert.ok(payloads.length > 1);
+  const texts: string[] = [];
+  for (const payload of payloads) {
+    assert.equal(payload.flags, MessageFlags.IsComponentsV2);
+    assert.deepEqual(payload.embeds, []);
+    const container = payload.components[0] as { components?: Array<{ content?: string }> } | undefined;
+    const body = container?.components?.[0]?.content ?? "";
+    assert.ok(body.length <= 500);
+    texts.push(body);
   }
-  const joined = chunks.join("\n");
+  const joined = texts.join("\n");
   for (const line of lines) {
     assert.ok(joined.includes(line), `missing line: ${line}`);
   }
@@ -568,7 +591,11 @@ test("reconcileRaidModeOnReady relocks channels and reports when the member list
   await reconcileRaidModeOnReady(env.ctx, env.guild);
 
   assert.deepEqual(channel.getOverwrites(), locked);
-  assert.ok(env.modlogMessages.some((message) => message.content.includes("members timeout")));
+  assert.ok(
+    env.modlogMessages.some(
+      (message) => message.flags === MessageFlags.IsComponentsV2 && extractModlogText(message).includes("members timeout"),
+    ),
+  );
 });
 
 test("activateRaidMode changes nothing when the session cannot be saved, and can be retried", async () => {

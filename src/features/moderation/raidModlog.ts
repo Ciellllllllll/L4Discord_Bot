@@ -1,7 +1,14 @@
+import {
+  ComponentCardBuilder,
+  componentCardsPayload,
+  type ComponentCardsPayload,
+} from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 
-const DISCORD_MESSAGE_MAX_LENGTH = 2_000;
+// ComponentCardBuilder の TextDisplay 上限（4,000文字）に余裕を持たせた上限。
+const MODLOG_CARD_MAX_LENGTH = 3_800;
+const CARD_TITLE_OVERHEAD = 5;
 const KICK_BATCH_FLUSH_INTERVAL_MS = 5_000;
 
 export type RaidModlogDeps = Pick<CoreDeps, "config" | "automodDb" | "client" | "log">;
@@ -14,47 +21,59 @@ type KickBatchState = {
 
 const kickBatches = new Map<string, KickBatchState>();
 
-// ヘッダーと行一覧を、Discord の文字数上限以内に収まる複数のメッセージへ分割する。
-export function splitModlogLines(
-  header: string,
-  lines: readonly string[],
-  maxLength = DISCORD_MESSAGE_MAX_LENGTH,
-): string[] {
-  const safeHeader = header.slice(0, maxLength);
+// 行一覧を、1枚のカードに収まる本文チャンクへ分割する。
+function splitModlogBodyChunks(lines: readonly string[], maxBodyLength: number): string[] {
   if (lines.length === 0) {
-    return [safeHeader];
+    return [""];
   }
 
-  const messages: string[] = [];
-  let current = safeHeader;
+  const chunks: string[] = [];
+  let current = "";
 
   for (const rawLine of lines) {
-    const maxLineLength = Math.max(1, maxLength - safeHeader.length - 1);
-    const line = rawLine.length > maxLineLength ? `${rawLine.slice(0, maxLineLength - 1)}…` : rawLine;
-    const candidate = `${current}\n${line}`;
+    const line = rawLine.length > maxBodyLength ? `${rawLine.slice(0, maxBodyLength - 1)}…` : rawLine;
+    const candidate = current.length > 0 ? `${current}\n${line}` : line;
 
-    if (candidate.length <= maxLength) {
+    if (candidate.length <= maxBodyLength) {
       current = candidate;
       continue;
     }
 
-    if (current !== safeHeader) {
-      messages.push(current);
-      current = `${safeHeader}\n${line}`;
-    } else {
-      messages.push(candidate.slice(0, maxLength));
-      current = safeHeader;
+    if (current.length > 0) {
+      chunks.push(current);
     }
+    current = line;
   }
 
-  if (current !== safeHeader || messages.length === 0) {
-    messages.push(current);
+  if (current.length > 0 || chunks.length === 0) {
+    chunks.push(current);
   }
 
-  return messages;
+  return chunks;
 }
 
-// Modlog チャンネルへメッセージを送信する。見つからない・送れない場合は warn を残して続行する。
+// ヘッダーと行一覧を、文字数上限以内に収まる Components v2 カードの配列へ組み立てる。
+export function buildRaidModlogPayloads(
+  header: string,
+  lines: readonly string[] = [],
+  maxLength = MODLOG_CARD_MAX_LENGTH,
+): ComponentCardsPayload[] {
+  const safeHeader = header.slice(0, Math.max(1, maxLength - CARD_TITLE_OVERHEAD));
+  const maxBodyLength = Math.max(1, maxLength - safeHeader.length - CARD_TITLE_OVERHEAD);
+  const bodyChunks = splitModlogBodyChunks(lines, maxBodyLength);
+
+  return bodyChunks.map((body) => {
+    const card = new ComponentCardBuilder()
+      .setTitle(safeHeader)
+      .setTimestamp();
+    if (body.length > 0) {
+      card.setDescription(body);
+    }
+    return componentCardsPayload([card]);
+  });
+}
+
+// Modlog チャンネルへ Components v2 メッセージを送信する。見つからない・送れない場合は warn を残して続行する。
 export async function sendRaidModlog(
   ctx: RaidModlogDeps,
   guildId: string,
@@ -84,11 +103,11 @@ export async function sendRaidModlog(
     return;
   }
 
-  const chunks = splitModlogLines(header, lines);
-  for (const content of chunks) {
+  const payloads = buildRaidModlogPayloads(header, lines);
+  for (const payload of payloads) {
     try {
       await channel.send({
-        content,
+        ...payload,
         allowedMentions: { parse: [] },
       });
     } catch (err) {
