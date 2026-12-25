@@ -13,8 +13,7 @@ import {
   type ChannelSelectMenuInteraction,
   type Guild,
   type ModalSubmitInteraction,
-  
-  
+  type PermissionsBitField,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import type pino from "pino";
@@ -57,12 +56,34 @@ export type ChannelSendabilityResult =
   | { ok: true }
   | { ok: false; reason: "not_sendable" }
   | { ok: false; reason: "missing_permissions"; missing: string[] }
+  | { ok: false; reason: "member_missing_permissions"; missing: string[] }
   | { ok: false; reason: "temporary_error" };
 
+// 閲覧と投稿に必要な権限のうち、足りないものの名前を返す。
+function collectMissingChannelPermissions(
+  perms: Readonly<Pick<PermissionsBitField, "has">>,
+  isThread: boolean,
+): string[] {
+  const missing: string[] = [];
+  if (!perms.has(PermissionFlagsBits.ViewChannel)) {
+    missing.push("ViewChannel");
+  }
+  if (isThread) {
+    if (!perms.has(PermissionFlagsBits.SendMessagesInThreads)) {
+      missing.push("SendMessagesInThreads");
+    }
+  } else if (!perms.has(PermissionFlagsBits.SendMessages)) {
+    missing.push("SendMessages");
+  }
+  return missing;
+}
+
+// 投稿先に Bot が送れるかを確認する。actorUserId を渡すと、操作した本人が投稿できるかも確認する。
 export async function checkSendableGuildChannel(
   guild: Guild,
   channelId: string,
   log: Pick<pino.Logger, "warn">,
+  actorUserId?: string,
 ): Promise<ChannelSendabilityResult> {
   let ch = guild.channels?.cache?.get(channelId) ?? null;
   if (!ch && typeof guild.channels?.fetch === "function") {
@@ -132,27 +153,38 @@ export async function checkSendableGuildChannel(
   }
 
   const isThread = typeof ch.isThread === "function" && ch.isThread();
-  const missing: string[] = [];
-  if (!perms.has(PermissionFlagsBits.ViewChannel)) {
-    missing.push("ViewChannel");
-  }
-  if (isThread) {
-    if (!perms.has(PermissionFlagsBits.SendMessagesInThreads)) {
-      missing.push("SendMessagesInThreads");
-    }
-  } else if (!perms.has(PermissionFlagsBits.SendMessages)) {
-    missing.push("SendMessages");
-  }
-
+  const missing = collectMissingChannelPermissions(perms, isThread);
   if (missing.length > 0) {
     return { ok: false, reason: "missing_permissions", missing };
   }
+
+  // 操作した本人は、操作を受け取った時点で discord.js のキャッシュに入っている。
+  if (actorUserId) {
+    const actorPerms = ch.permissionsFor(actorUserId);
+    const actorMissing = actorPerms
+      ? collectMissingChannelPermissions(actorPerms, isThread)
+      : ["ViewChannel"];
+    if (actorMissing.length > 0) {
+      return { ok: false, reason: "member_missing_permissions", missing: actorMissing };
+    }
+  }
+
   return { ok: true };
+}
+
+// 投稿できない理由が、操作した本人ではなく Bot やチャンネルの側にあるか。
+export function isBotSideSendabilityError(
+  result: Exclude<ChannelSendabilityResult, { ok: true }>,
+): boolean {
+  return result.reason === "not_sendable" || result.reason === "missing_permissions";
 }
 
 export function formatChannelSendabilityError(result: Exclude<ChannelSendabilityResult, { ok: true }>): string {
   if (result.reason === "missing_permissions") {
     return `Bot がこのチャンネルに投稿できません（権限: ${result.missing.join(", ")}）`;
+  }
+  if (result.reason === "member_missing_permissions") {
+    return `あなたはこのチャンネルに投稿できません（権限: ${result.missing.join(", ")}）`;
   }
   if (result.reason === "temporary_error") {
     return "Discord との通信に失敗しました。少し待ってから再度お試しください。";

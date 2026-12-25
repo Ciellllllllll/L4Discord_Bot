@@ -207,10 +207,8 @@ export async function submitEditModal(
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
-    if (
-      channelId !== current.channel_id
-      && !await ensureSendableOrEditReply(interaction, guild, channelId, ctx)
-    ) {
+    const isChannelUnchanged = channelId === current.channel_id;
+    if (!await ensureSendableOrEditReply(interaction, guild, channelId, ctx, isChannelUnchanged)) {
       return;
     }
 
