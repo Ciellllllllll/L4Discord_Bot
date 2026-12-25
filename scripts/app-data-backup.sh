@@ -16,7 +16,8 @@ mode=${1:-auto}
 full_weekday=7
 text_retention_count=7
 full_retention_count=2
-partial_file=
+tar_partial_file=
+gzip_partial_file=
 restart_container=false
 
 fail() {
@@ -65,8 +66,11 @@ if [[ $mode == text ]]; then
 fi
 
 finish() {
-  if [[ -n $partial_file && -f $partial_file ]]; then
-    rm -f -- "$partial_file"
+  if [[ -n $tar_partial_file && -f $tar_partial_file ]]; then
+    rm -f -- "$tar_partial_file"
+  fi
+  if [[ -n $gzip_partial_file && -f $gzip_partial_file ]]; then
+    rm -f -- "$gzip_partial_file"
   fi
   if [[ $restart_container == true ]]; then
     docker start "$container" >/dev/null ||
@@ -79,24 +83,30 @@ trap 'exit 143' TERM
 
 final_file="$backup_root/backup-$mode-$timestamp.tar.gz"
 [[ ! -e $final_file ]] || fail "backup already exists: $final_file"
-partial_file=$(mktemp "$backup_root/.partial-$mode-$timestamp-XXXXXX")
+tar_partial_file=$(mktemp "$backup_root/.partial-$mode-$timestamp-tar-XXXXXX")
+gzip_partial_file=$(mktemp "$backup_root/.partial-$mode-$timestamp-gz-XXXXXX")
 
-# 書き込み途中のファイルを保存しないよう、起動中のBotだけを止めて保存後に起動し直す。
+# 書き込み途中のファイルを保存しないよう、起動中のBotだけを止めて非圧縮のtarを書き、すぐ起動し直す。
 if [[ $(docker inspect --format '{{.State.Running}}' "$container") == true ]]; then
   restart_container=true
   docker stop "$container" >/dev/null
 fi
 
-tar -czf "$partial_file" "${tar_args[@]}" -C "$app_dir" .env data
-gzip -t -- "$partial_file"
+tar -cf "$tar_partial_file" "${tar_args[@]}" -C "$app_dir" .env data
 
 if [[ $restart_container == true ]]; then
   docker start "$container" >/dev/null
   restart_container=false
 fi
 
-mv -- "$partial_file" "$final_file"
-partial_file=
+# 圧縮と検証はBotの稼働中に行い、停止時間を短くする。
+nice gzip -c -- "$tar_partial_file" >"$gzip_partial_file"
+rm -f -- "$tar_partial_file"
+tar_partial_file=
+gzip -t -- "$gzip_partial_file"
+
+mv -- "$gzip_partial_file" "$final_file"
+gzip_partial_file=
 
 remove_old_backups() {
   local kind=$1
