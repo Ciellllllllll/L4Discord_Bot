@@ -302,7 +302,21 @@ export class PostgresPacchiRepository {
   }
 
   async forgetWord(guildId: string, word: string): Promise<number> {
-    return (await this.pool.query("DELETE FROM pacchi_words WHERE guild_id = $1 AND word = $2", [guildId, word])).rowCount ?? 0;
+    return await withTransaction(this.pool, async (client) => {
+      // 簡易学習の単語と、形態素学習で作られた語彙・共起をまとめて削除する。
+      const wordsDeleted =
+        (await client.query("DELETE FROM pacchi_words WHERE guild_id = $1 AND word = $2", [guildId, word])).rowCount ?? 0;
+      const lexiconDeleted =
+        (await client.query("DELETE FROM pacchi_lexicon WHERE guild_id = $1 AND base = $2", [guildId, word])).rowCount ?? 0;
+      const cooccurrencesDeleted =
+        (
+          await client.query(
+            "DELETE FROM pacchi_cooccurrences WHERE guild_id = $1 AND (word_a = $2 OR word_b = $2)",
+            [guildId, word],
+          )
+        ).rowCount ?? 0;
+      return wordsDeleted + lexiconDeleted + cooccurrencesDeleted;
+    });
   }
 
   async forgetPhrase(guildId: string, phrase: string): Promise<number> {
@@ -310,16 +324,25 @@ export class PostgresPacchiRepository {
   }
 
   async forgetAll(guildId: string): Promise<number> {
-    const stats = await this.stats(guildId);
-    const replyLogs = (await this.pool.query<{ count: string }>("SELECT count(*) FROM pacchi_reply_logs WHERE guild_id = $1", [guildId])).rows[0];
-    const before = stats.wordCount + stats.phraseCount + stats.emojiCount + Number(replyLogs?.count ?? 0);
-    await withTransaction(this.pool, async (client) => {
-      await client.query("DELETE FROM pacchi_words WHERE guild_id = $1", [guildId]);
-      await client.query("DELETE FROM pacchi_phrases WHERE guild_id = $1", [guildId]);
-      await client.query("DELETE FROM pacchi_emojis WHERE guild_id = $1", [guildId]);
-      await client.query("DELETE FROM pacchi_reply_logs WHERE guild_id = $1", [guildId]);
+    return await withTransaction(this.pool, async (client) => {
+      // そのサーバーに属する学習データと返信履歴をすべて削除し、削除行数の合計を返す。
+      const tables = [
+        "pacchi_words",
+        "pacchi_phrases",
+        "pacchi_emojis",
+        "pacchi_reply_logs",
+        "pacchi_lexicon",
+        "pacchi_cooccurrences",
+        "pacchi_user_dictionary_entries",
+        "pacchi_sentence_patterns",
+      ] as const;
+      let totalDeleted = 0;
+      for (const table of tables) {
+        const result = await client.query(`DELETE FROM ${table} WHERE guild_id = $1`, [guildId]);
+        totalDeleted += result.rowCount ?? 0;
+      }
+      return totalDeleted;
     });
-    return before;
   }
 
   async logReply(guildId: string, channelId: string, userId: string, triggerType: string, replyText: string): Promise<void> {
