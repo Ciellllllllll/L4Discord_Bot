@@ -110,6 +110,95 @@ void test("uses fallbacks, small thumbnails for summary cards, and rejects pages
   assert.equal(parseWebPageHtml("<html><body>no title</body></html>", "https://none.example/"), null);
 });
 
+void test("prefers property meta over name meta and keeps the key order", () => {
+  const page = parseWebPageHtml(`<html><head>
+    <title>Fallback Title</title>
+    <meta name="og:title" content="Name Title">
+    <meta property="og:title" content="Property Title">
+    <meta property="og:description" content="">
+    <meta name="og:description" content="Ignored Empty Property">
+    <meta name="twitter:description" content="Twitter Description">
+    <meta name="og:site_name" content="Name Site">
+    <meta property="og:site_name" content="Property Site">
+    <meta property="og:image:secure_url" content="   ">
+    <meta property="og:image" content="https://images.example/cover.png">
+    <meta property="og:image:alt">
+    <meta name="og:image:alt" content="Cover Alt">
+    <meta name="twitter:card" content="summary">
+    </head><body><p>Body</p></body></html>`, "https://news.example/post");
+  assert.ok(page);
+  assert.equal(page.title, "Property Title");
+  assert.equal(page.description, "Twitter Description");
+  assert.equal(page.siteName, "Property Site");
+  assert.equal(page.imageUrl, "https://images.example/cover.png");
+  assert.equal(page.imageAlt, "Cover Alt");
+  assert.equal(page.largeImage, false);
+});
+
+void test("ignores a second meta when the first content is empty and falls back to title", () => {
+  const page = parseWebPageHtml(`<html><head>
+    <title>Fallback Title</title>
+    <meta property="og:title" content="  ">
+    <meta property="og:title" content="Second Title">
+    <meta name="og:title" content="Name Title">
+    </head><body><p>Body</p></body></html>`, "https://news.example/post");
+  assert.ok(page);
+  assert.equal(page.title, "Fallback Title");
+});
+
+void test("caps the extracted text and keeps nested blocks as separate lines", () => {
+  const nested = parseWebPageHtml(`<html><head><title>T</title></head><body><article>
+    <blockquote>Outer<p>Inner</p></blockquote>
+    <ul><li>Parent<ul><li>Child</li></ul></li></ul>
+    </article></body></html>`, "https://news.example/post");
+  assert.ok(nested);
+  assert.equal(nested.text, "OuterInner\nInner\nParentChild\nChild");
+
+  const longParagraph = "あ".repeat(100);
+  const long = parseWebPageHtml(`<html><head><title>T</title></head><body><article>${
+    Array.from({ length: 300 }, () => `<p>${longParagraph}</p>`).join("")
+  }</article></body></html>`, "https://news.example/post");
+  assert.ok(long);
+  const expected = Array.from({ length: 300 }, () => longParagraph).join("\n").slice(0, 12_000);
+  assert.equal(long.text.length, 12_000);
+  assert.equal(long.text, expected);
+});
+
+void test("selects article, then main, role main, and body", () => {
+  const longText = "本文".repeat(120);
+  const short = "short";
+  const articleWins = parseWebPageHtml(`<html><head><title>T</title></head><body>
+    <main><p>${"main".repeat(100)}</p></main>
+    <article><p>${longText}</p></article>
+    </body></html>`, "https://news.example/post");
+  assert.ok(articleWins);
+  assert.equal(articleWins.text, longText);
+
+  const shortArticleFallsToMain = parseWebPageHtml(`<html><head><title>T</title></head><body>
+    <article><p>${short}</p></article>
+    <main><p>${longText}</p></main>
+    <p>${"body".repeat(100)}</p>
+    </body></html>`, "https://news.example/post");
+  assert.ok(shortArticleFallsToMain);
+  assert.equal(shortArticleFallsToMain.text, longText);
+
+  const roleMainUsed = parseWebPageHtml(`<html><head><title>T</title></head><body>
+    <div role="main"><p>${longText}</p></div>
+    <p>${"body".repeat(100)}</p>
+    </body></html>`, "https://news.example/post");
+  assert.ok(roleMainUsed);
+  assert.equal(roleMainUsed.text, longText);
+
+  const bodyUsed = parseWebPageHtml(`<html><head><title>T</title></head><body>
+    <nav><article><p>${"nav".repeat(100)}</p></article></nav>
+    <header><p>head</p></header>
+    <p>${longText}</p>
+    <footer><p>foot</p></footer>
+    </body></html>`, "https://news.example/post");
+  assert.ok(bodyUsed);
+  assert.equal(bodyUsed.text, longText);
+});
+
 void test("builds an article card document with the large image above the text", () => {
   const document = webPreviewToDocument({
     url: "https://news.example/post",
