@@ -10,6 +10,26 @@ import {
   webPreviewToDocument,
 } from "./webPreviewSource.js";
 
+const TEST_MAX_HTML_DEPTH = 512;
+const TEST_MAX_SCAN_CHARS = 600_000;
+
+function nodeBoundaryHtml(outerBrs: number): string {
+  const head = `<html><head><title>T</title><meta property="og:title" content="OG">`
+    + `<meta property="og:description" content="D">`
+    + `<meta property="og:image" content="https://e.example/i.png"></head><body>`;
+  const nested = "<blockquote>".repeat(509) + "<br>".repeat(724) + "x"
+    + "</blockquote>".repeat(509);
+  return `${head}<article>${nested}${"<br>".repeat(outerBrs)}`
+    + `<p>${"a".repeat(12_000)}</p></article></body></html>`;
+}
+
+function charBoundaryHtml(spaceCount: number): string {
+  const head = `<html><head><title>T</title><meta property="og:title" content="OG">`
+    + `<meta property="og:description" content="D">`
+    + `<meta property="og:image" content="https://e.example/i.png"></head><body>`;
+  return `${head}${" ".repeat(spaceCount)}x</body></html>`;
+}
+
 void test("extracts https links but skips links wrapped in angle brackets", () => {
   assert.deepEqual(extractWebLinks([
     "見て https://example.com/a。",
@@ -224,4 +244,88 @@ void test("builds an article card document with the large image above the text",
   });
   assert.deepEqual(small.blocks.map((block) => block.type), ["text"]);
   assert.equal(small.blocks[0]?.type === "text" ? small.blocks[0].thumbnailUrl : undefined, "https://news.example/icon.png");
+});
+
+void test("accepts nesting at the depth limit and rejects one level deeper", () => {
+  const atLimit = `<html><head><title>Depth</title></head><body>${
+    "<div>".repeat(TEST_MAX_HTML_DEPTH - 2)
+  }x${"</div>".repeat(TEST_MAX_HTML_DEPTH - 2)}</body></html>`;
+  const overLimit = `<html><head><title>Depth</title></head><body>${
+    "<div>".repeat(TEST_MAX_HTML_DEPTH - 1)
+  }x${"</div>".repeat(TEST_MAX_HTML_DEPTH - 1)}</body></html>`;
+
+  // 上限ちょうどは読み込めて、1段深いと失敗する。繰り返しても深さの数え上げが残らない
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const page = parseWebPageHtml(atLimit, "https://depth.example/");
+    assert.ok(page);
+    assert.equal(page.title, "Depth");
+    assert.equal(page.text, "x");
+    assert.throws(() => parseWebPageHtml(overLimit, "https://depth.example/"), RangeError);
+  }
+});
+
+void test("stops scanning at the node limit and keeps the card metadata", () => {
+  // 深さ509段と内側の<br>724個で499,556ノード。外側の<br>444個でちょうど500,000ノードになる
+  const exact = parseWebPageHtml(nodeBoundaryHtml(444), "https://node.example/");
+  assert.ok(exact);
+  assert.equal(
+    exact.text,
+    `${"x" + "\nx".repeat(508)}\n${"a".repeat(12_000 - 1017 - 1)}`,
+  );
+  assert.equal(exact.title, "OG");
+  assert.equal(exact.description, "D");
+  assert.equal(exact.imageUrl, "https://e.example/i.png");
+
+  // 上限を1ノード超えると、最後の本文ブロックを読む時間がなくなる
+  const over = parseWebPageHtml(nodeBoundaryHtml(445), "https://node.example/");
+  assert.ok(over);
+  assert.equal(over.text, "x" + "\nx".repeat(508));
+  assert.equal(over.title, "OG");
+  assert.equal(over.description, "D");
+  assert.equal(over.imageUrl, "https://e.example/i.png");
+});
+
+void test("stops scanning at the character limit and keeps the card metadata", () => {
+  const exact = parseWebPageHtml(
+    charBoundaryHtml(TEST_MAX_SCAN_CHARS - 1),
+    "https://char.example/",
+  );
+  assert.ok(exact);
+  assert.equal(exact.text, "x");
+  assert.equal(exact.title, "OG");
+  assert.equal(exact.description, "D");
+  assert.equal(exact.imageUrl, "https://e.example/i.png");
+
+  // 空白が1文字増えると、末尾の x を読む前に文字数の上限へ達する
+  const over = parseWebPageHtml(
+    charBoundaryHtml(TEST_MAX_SCAN_CHARS),
+    "https://char.example/",
+  );
+  assert.ok(over);
+  assert.equal(over.text, "");
+  assert.equal(over.title, "OG");
+  assert.equal(over.description, "D");
+  assert.equal(over.imageUrl, "https://e.example/i.png");
+});
+
+void test("shares the scan limits across content root candidates", () => {
+  const shortArticle = " ".repeat(400_000) + "a".repeat(150);
+  const main = " ".repeat(300_000) + "b".repeat(150);
+  const page = parseWebPageHtml(
+    `<html><head><title>T</title></head><body><article>${shortArticle}</article>`
+      + `<main>${main}</main></body></html>`,
+    "https://candidates.example/",
+  );
+  assert.ok(page);
+  assert.equal(page.text, "a".repeat(150));
+
+  // 後の候補で途中までの本文を集めたときは、その時点の本文を返す
+  const partialMain = `${"b".repeat(100)}${" ".repeat(TEST_MAX_SCAN_CHARS)}c`;
+  const partial = parseWebPageHtml(
+    `<html><head><title>T</title></head><body><article>${"a".repeat(150)}</article>`
+      + `<main>${partialMain}</main></body></html>`,
+    "https://candidates.example/",
+  );
+  assert.ok(partial);
+  assert.equal(partial.text, "b".repeat(100));
 });
