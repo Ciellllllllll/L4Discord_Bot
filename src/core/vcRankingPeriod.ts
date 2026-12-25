@@ -1,5 +1,57 @@
 export type VcRankingPeriodKey = "day" | "week" | "month" | "all";
 
+// タイムゾーンごとに Intl.DateTimeFormat を再利用して、期間計算ごとの生成コストを避ける。
+// 任意の文字列が渡されてもキャッシュが増え続けないよう、保持する件数に上限を設ける。
+const FORMATTER_CACHE_MAX_ENTRIES = 64;
+
+const YMD_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+};
+
+const WEEKDAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+};
+
+const WALL_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+};
+
+const ymdFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const weekdayFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const wallTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedFormatter(
+  cache: Map<string, Intl.DateTimeFormat>,
+  timeZone: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  // キャッシュ済みのフォーマッタを返す。
+  const cached = cache.get(timeZone);
+  if (cached) {
+    return cached;
+  }
+
+  // 生成に失敗した不正なタイムゾーンはキャッシュへ登録しない。
+  const formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+  if (cache.size >= FORMATTER_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) {
+      cache.delete(oldest.value);
+    }
+  }
+  cache.set(timeZone, formatter);
+  return formatter;
+}
+
 function gregorianToJdn(y: number, m: number, d: number): number {
   const a = Math.floor((14 - m) / 12);
   const y2 = y + 4800 - a;
@@ -29,18 +81,25 @@ function jdnToGregorian(j: number): { y: number; m: number; d: number } {
 }
 
 export function zonedYmdFromUtcMs(timeZone: string, ms: number): { y: number; m: number; d: number } {
-  const s = new Intl.DateTimeFormat("en-CA", {
+  const formatter = getCachedFormatter(
+    ymdFormatterCache,
     timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(ms));
+    "en-CA",
+    YMD_FORMAT_OPTIONS,
+  );
+  const s = formatter.format(new Date(ms));
   const [y, m, d] = s.split("-").map((x) => +x);
   return { y, m, d };
 }
 
 function zonedWeekdaySun0(timeZone: string, ms: number): number {
-  const w = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(new Date(ms));
+  const formatter = getCachedFormatter(
+    weekdayFormatterCache,
+    timeZone,
+    "en-US",
+    WEEKDAY_FORMAT_OPTIONS,
+  );
+  const w = formatter.format(new Date(ms));
   const key = w.slice(0, 3);
   const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   return map[key] ?? 0;
@@ -55,16 +114,12 @@ export function zonedWallTimeToUtcMs(
   minute: number,
   second: number,
 ): number | null {
-  const fmt = new Intl.DateTimeFormat("en-US", {
+  const fmt = getCachedFormatter(
+    wallTimeFormatterCache,
     timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
+    "en-US",
+    WALL_TIME_FORMAT_OPTIONS,
+  );
   const read = (ms: number) => {
     const o = { y: 0, m: 0, d: 0, H: 0, M: 0, S: 0 };
     for (const { type, value } of fmt.formatToParts(new Date(ms))) {
