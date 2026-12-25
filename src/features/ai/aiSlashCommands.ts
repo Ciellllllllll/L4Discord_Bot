@@ -292,6 +292,8 @@ export async function handleSwitch(
     });
     return;
   }
+  // Discord の応答期限（3秒）を超えないよう、遅くなりうる状態取得の前に受付を返す。
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const current = await ctx.aiRouter.getPreference(interaction.guildId!);
   const preference = selection === "openai_gpt56"
     ? { provider: "openai" as const, openAiModel: "gpt56" as const }
@@ -312,13 +314,12 @@ export async function handleSwitch(
     : status.preferredProvider === "openrouter"
       ? "OpenRouterは /q のみに使用し、その他のAI機能はDeepSeekを使用"
       : null;
-  await interaction.reply({
+  await interaction.editReply({
     content: [
       `希望: **${preferred}** / 次回実効: **${effectiveRouteLabel(status)}**`,
       fallbackNote,
       `退避理由: ${fallbackReasonLabel(status.fallbackReason)}`,
       `予算退避のUTC復帰時刻: ${status.resetAtUtc}`,
     ].filter(Boolean).join("\n"),
-    flags: MessageFlags.Ephemeral,
   });
 }
