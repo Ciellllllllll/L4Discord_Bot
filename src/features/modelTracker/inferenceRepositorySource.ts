@@ -11,7 +11,7 @@ import {
   type InferenceCodeSourceConfig,
   type PullRequest,
 } from "./inferenceCodeSource.js";
-import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import type { ModelTrackerSource, SharedSourceModels, TrackedModel } from "./modelTrackerTypes.js";
 import { guessVendorId, modelKey, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
 import { mergeDecisionContext } from "./trackedModelList.js";
 
@@ -54,6 +54,8 @@ const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const RECENT_PULL_LIMIT = 30;
 // 中身（diff）を調べる対応コードの条件。1回に数件ずつ、作られてから1日以内のものだけを見る。
 const PULL_CHECK_LIMIT = 3;
+// GitHub の secondary rate limit を避けるため、同時に送るリクエストの数に上限を設ける。
+const MAX_CONCURRENT_REQUESTS = 5;
 const PULL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MODEL_PULL_PATTERN = /\b(add|adds|support|supports|model|models|new)\b/i;
 // 1回の確認で API を10回使う。トークンが無いと1時間に60回までなので、間隔を30分に延ばし、
@@ -197,6 +199,46 @@ async function fetchModelFiles(
   });
 }
 
+/**
+ * tasks を先頭から順に、同時に動かす数を limit 以下に抑えて実行し、結果を tasks と同じ順で返す。
+ * 1つが失敗したら、新しい処理を始めるのをやめ、最初の失敗を呼び出し元へ伝える。
+ */
+async function runWithConcurrencyLimit<T>(
+  tasks: readonly (() => Promise<T>)[],
+  limit: number,
+): Promise<T[]> {
+  const results: T[] = new Array<T>(tasks.length);
+  let nextIndex = 0;
+  let isStopped = false;
+  let firstError: unknown = null;
+
+  const runWorker = async (): Promise<void> => {
+    while (!isStopped) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= tasks.length) {
+        return;
+      }
+      try {
+        results[index] = await tasks[index]!();
+      } catch (error) {
+        if (!isStopped) {
+          isStopped = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  const workerCount = Math.min(Math.max(limit, 1), tasks.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  if (isStopped) {
+    throw firstError;
+  }
+  return results;
+}
+
 async function fetchRecentPulls(
   engine: EngineRepository,
   headers: Record<string, string>,
@@ -246,7 +288,7 @@ export function createInferenceRepositorySource(
     badge: "LEAK候補",
     stage: "leak",
     isInfrequent: true,
-    async fetchModels(signal) {
+    async fetchModels(signal, _isBaselineDone, sharedModels?: SharedSourceModels) {
       const now = new Date();
       if (
         !config.GITHUB_API_TOKEN
@@ -261,16 +303,33 @@ export function createInferenceRepositorySource(
       }
       lastAttemptedAt = now.getTime();
 
-      // モデル別のファイルと、最近の対応コードのブランチ名を集める
+      // モデル別のファイルと、最近の対応コードの一覧を、同時実行数を抑えて並列に取得する
+      const fileMentionsByDirectory = new Map<string, NameMention[]>();
+      const pullsByRepository = new Map<string, EnginePullRequest[]>();
+      const metadataTasks: (() => Promise<void>)[] = [];
+      for (const engine of ENGINE_REPOSITORIES) {
+        for (const directory of engine.modelDirectories) {
+          metadataTasks.push(async () => {
+            const mentions = await fetchModelFiles(engine, directory, headers, signal);
+            fileMentionsByDirectory.set(`${engine.repository}:${directory}`, mentions);
+          });
+        }
+        metadataTasks.push(async () => {
+          pullsByRepository.set(engine.repository, await fetchRecentPulls(engine, headers, signal));
+        });
+      }
+      await runWithConcurrencyLimit(metadataTasks, MAX_CONCURRENT_REQUESTS);
+
+      // 取得結果を、エンジンとディレクトリの並び順にまとめる
       const fileMentions: NameMention[] = [];
       const branchMentions: NameMention[] = [];
       const pullsToCheck: { pull: EnginePullRequest; engine: EngineRepository }[] = [];
       const openPullUrls = new Set<string>();
       for (const engine of ENGINE_REPOSITORIES) {
         for (const directory of engine.modelDirectories) {
-          fileMentions.push(...(await fetchModelFiles(engine, directory, headers, signal)));
+          fileMentions.push(...fileMentionsByDirectory.get(`${engine.repository}:${directory}`)!);
         }
-        const pulls = await fetchRecentPulls(engine, headers, signal);
+        const pulls = pullsByRepository.get(engine.repository)!;
         pulls.forEach((pull) => openPullUrls.add(pull.html_url));
         branchMentions.push(...pulls
           .filter(({ head }) => hasVersionedModelName(head.ref))
@@ -292,18 +351,28 @@ export function createInferenceRepositorySource(
         }
       }
 
-      // 対応コードの中身を数件だけ調べる。diff のページは、API の回数制限に数えられない
-      for (const { pull, engine } of pullsToCheck.slice(0, PULL_CHECK_LIMIT)) {
-        const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-        const diffUrl = `${pull.html_url}.diff`;
-        let diff: string;
-        try {
-          diff = await fetchSourceText(diffUrl, options, signal);
-        } catch (error) {
-          // 確認全体の中断（時間切れなど）は、対応コード側の失敗として数えない
-          if (signal.aborted) {
-            throw error;
+      // 対応コードの中身を数件だけ並列に調べる。diff のページは、API の回数制限に数えられない
+      const selectedPulls = pullsToCheck.slice(0, PULL_CHECK_LIMIT);
+      const diffResults = await runWithConcurrencyLimit(
+        selectedPulls.map(({ pull }) => async () => {
+          const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+          try {
+            const diff = await fetchSourceText(`${pull.html_url}.diff`, options, signal);
+            return { pull, diff };
+          } catch (error) {
+            // 確認全体の中断（時間切れなど）は、対応コード側の失敗として数えない
+            if (signal.aborted) {
+              throw error;
+            }
+            return { pull, diff: null };
           }
+        }),
+        MAX_CONCURRENT_REQUESTS,
+      );
+      for (let i = 0; i < selectedPulls.length; i += 1) {
+        const { pull, engine } = selectedPulls[i]!;
+        const { diff } = diffResults[i]!;
+        if (diff === null) {
           // 1件の失敗（一時的な 503 や、大きすぎる diff）で、ほかの結果を捨てない。
           // 次の確認で1回だけ取り直し、それでも読めなければあきらめる
           if (failedPullUrls.has(pull.html_url)) {
@@ -327,7 +396,7 @@ export function createInferenceRepositorySource(
       }
 
       // 版番号を読める名前は公開済みのモデルを除き、読めない名前はコードネームの候補にする
-      const releasedNames = await fetchAllReleasedNames(signal);
+      const releasedNames = await fetchAllReleasedNames(signal, sharedModels);
       const modelMentions = [...fileMentions, ...[...checkedPulls.values()].flat()];
       lastModels = [
         ...findUnreleasedModels([...modelMentions, ...branchMentions], releasedNames),

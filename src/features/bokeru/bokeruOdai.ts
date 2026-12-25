@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { z } from "zod";
 
@@ -46,6 +47,28 @@ export type BokeruLocalImageFile = {
   attachmentName: string;
 };
 
+type BokeruOdaiFileCacheEntry = {
+  signature: string;
+  odaiList: readonly BokeruOdai[];
+  idSet: ReadonlySet<string>;
+};
+
+const bokeruOdaiFileCache = new Map<string, BokeruOdaiFileCacheEntry>();
+
+function buildFileSignature(fileStat: Stats): string {
+  return `${fileStat.mtimeMs}:${fileStat.ctimeMs}:${fileStat.size}`;
+}
+
+function assertUniqueOdaiIds(list: readonly BokeruOdai[]): void {
+  const ids = new Set<string>();
+  for (const odai of list) {
+    if (ids.has(odai.id)) {
+      throw new Error(`Bokete.json に重複した id があります: ${odai.id}`);
+    }
+    ids.add(odai.id);
+  }
+}
+
 export function isLocalImageOdai(odai: BokeruOdai): odai is BokeruLocalImageOdai {
   return odai.type === "image" && "imagePath" in odai;
 }
@@ -74,13 +97,7 @@ export async function readBokeruLocalImage(
 
 export function parseBokeruOdaiList(value: unknown): BokeruOdai[] {
   const list = z.array(odaiSchema).min(1).parse(value);
-  const ids = new Set<string>();
-  for (const odai of list) {
-    if (ids.has(odai.id)) {
-      throw new Error(`Bokete.json に重複した id があります: ${odai.id}`);
-    }
-    ids.add(odai.id);
-  }
+  assertUniqueOdaiIds(list);
   return list;
 }
 
@@ -118,20 +135,69 @@ export async function loadLocalBokeruImageOdaiList(
     }));
 }
 
-export async function loadBokeruOdaiList(
-  path = BOKERU_ODAI_PATH,
-  imageDir = BOKERU_IMAGE_DIR,
-): Promise<BokeruOdai[]> {
-  // 文章お題とローカル画像お題を読み込んで統合する
-  const [rawJson, localImages] = await Promise.all([
-    readFile(path, "utf8"),
-    loadLocalBokeruImageOdaiList(imageDir),
-  ]);
+function parseBokeruOdaiFileJson(rawJson: string): BokeruOdai[] {
   const parsedJson = JSON.parse(rawJson) as unknown;
   if (!Array.isArray(parsedJson)) {
     return parseBokeruOdaiList(parsedJson);
   }
-  return parseBokeruOdaiList([...parsedJson, ...localImages]);
+
+  // 配列はローカル画像と統合する前に、お題の形と id の重複だけを検証する
+  const odaiList = z.array(odaiSchema).parse(parsedJson);
+  assertUniqueOdaiIds(odaiList);
+  return odaiList;
+}
+
+async function loadCachedBokeruOdaiFile(path: string): Promise<BokeruOdaiFileCacheEntry> {
+  // ファイルのメタデータを確認し、消えていればキャッシュを破棄してエラーにする
+  let fileStat: Stats;
+  try {
+    fileStat = await stat(path);
+  } catch (error) {
+    bokeruOdaiFileCache.delete(path);
+    throw error;
+  }
+
+  // 前回と同じメタデータなら、パース・検証済みのお題を返す
+  const signature = buildFileSignature(fileStat);
+  const cached = bokeruOdaiFileCache.get(path);
+  if (cached && cached.signature === signature) {
+    return cached;
+  }
+
+  // メタデータが変わっていれば読み直し、パースと検証をやり直す
+  bokeruOdaiFileCache.delete(path);
+  const rawJson = await readFile(path, "utf8");
+  const odaiList = parseBokeruOdaiFileJson(rawJson);
+  const entry: BokeruOdaiFileCacheEntry = {
+    signature,
+    odaiList,
+    idSet: new Set(odaiList.map((odai) => odai.id)),
+  };
+  bokeruOdaiFileCache.set(path, entry);
+  return entry;
+}
+
+export async function loadBokeruOdaiList(
+  path = BOKERU_ODAI_PATH,
+  imageDir = BOKERU_IMAGE_DIR,
+): Promise<BokeruOdai[]> {
+  // 文章お題は stat 署名付きキャッシュから、ローカル画像お題は毎回読み込んで統合する
+  const [cachedFile, localImages] = await Promise.all([
+    loadCachedBokeruOdaiFile(path),
+    loadLocalBokeruImageOdaiList(imageDir),
+  ]);
+  const combined = [...cachedFile.odaiList, ...localImages];
+  if (combined.length === 0) {
+    return parseBokeruOdaiList(combined);
+  }
+
+  // ローカル画像の id が Bokete.json 側と重複していないか確認する
+  for (const localImage of localImages) {
+    if (cachedFile.idSet.has(localImage.id)) {
+      throw new Error(`Bokete.json に重複した id があります: ${localImage.id}`);
+    }
+  }
+  return combined;
 }
 
 // 文章と画像を50%ずつ抽選し、選ばれた種別の中で出題回数が最少のお題からランダムに選ぶ。

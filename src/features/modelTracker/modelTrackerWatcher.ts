@@ -22,6 +22,7 @@ import {
 } from "./modelTrackerReleases.js";
 import { createModelTrackerSources } from "./modelTrackerSources.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import { fetchModelsWithSharedCache } from "./sharedSourceModels.js";
 
 export type ModelTrackerWatcherDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool">;
 
@@ -215,11 +216,10 @@ export async function scanModelTracker(
   // 初回の記録が済んでいるかを先に調べ、情報源側（ChatGPT の欠け検知など）にも渡す
   const baselineStates = await Promise.all(sources.map((source) => repo.hasBaseline(source.id)));
 
-  // すべての情報源を同時に取得する。1つが失敗しても、他の情報源の結果は使う
+  // すべての情報源を同時に取得する。1つが失敗しても、他の情報源の結果は使う。
+  // 同じ確認の中で取得済みの公開モデル一覧などは、共有キャッシュを通じて再利用する
   const fetchSignal = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]);
-  const results = await Promise.allSettled(
-    sources.map((source, index) => source.fetchModels(fetchSignal, baselineStates[index])),
-  );
+  const results = await fetchModelsWithSharedCache(sources, fetchSignal, baselineStates);
   if (signal.aborted) {
     return;
   }
@@ -446,7 +446,7 @@ async function notifyRecordedModels(
 export function startModelTrackerWatcher(
   ctx: ModelTrackerWatcherDeps,
 ): ModelTrackerWatcherController {
-  const sources = createModelTrackerSources(ctx.config);
+  const sources = createModelTrackerSources(ctx.config, ctx.log);
   const rejectedCache = createRejectedCandidateCache();
   // ベースライン済みの情報源は増えるだけなので、確認のたびに作り直さず同じリポジトリで覚える
   const repo = new PostgresModelTrackerRepository(ctx.mainPgPool);

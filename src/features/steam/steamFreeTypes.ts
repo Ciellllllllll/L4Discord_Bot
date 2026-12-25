@@ -8,6 +8,23 @@ export type SteamSearchItem = {
   rawPriceText: string;
 };
 
+export type SteamFetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+export type SteamStoreFetchOptions = {
+  signal?: AbortSignal;
+  fetcher?: SteamFetchLike;
+};
+
+export type SteamPriceOverview = {
+  currency?: string;
+  initial?: number;
+  final?: number;
+  discountPercent?: number;
+  discountExpiration?: number;
+  initialFormatted?: string;
+  finalFormatted?: string;
+};
+
 export type SteamAppDetails = {
   appid: string;
   name: string;
@@ -16,15 +33,7 @@ export type SteamAppDetails = {
   headerImage?: string;
   capsuleImage?: string;
   shortDescription?: string;
-  priceOverview?: {
-    currency?: string;
-    initial?: number;
-    final?: number;
-    discountPercent?: number;
-    discountExpiration?: number;
-    initialFormatted?: string;
-    finalFormatted?: string;
-  };
+  priceOverview?: SteamPriceOverview;
   categories?: string[];
   genres?: string[];
 };

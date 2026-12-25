@@ -19,6 +19,8 @@ import (
 
 const defaultAddr = "127.0.0.1:8787"
 const maxRequestBytes = 64 * 1024
+const maxSenryuKatakanaRunRunes = 64
+const senryuLongKatakanaBoundary = "０"
 
 var excludedTextPattern = regexp.MustCompile("(?s)```.*?```|`[^`]*`|https?://\\S+|<a?:[A-Za-z0-9_~]+:\\d+>|<[@#][!&]?\\d+>|<@&\\d+>")
 
@@ -176,6 +178,7 @@ func (a *app) handleSenryu(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, senryuResponse{Matched: false, Text: nil, Phrases: []string{}, Error: nil})
 		return
 	}
+	cleaned = guardLongKatakanaRuns(cleaned)
 	matches, err := haiku.FindWithOpt(cleaned, rule, &haiku.Opt{Dict: uni.Dict(), UserDict: a.userDict})
 	if err != nil {
 		msg := "senryu_analysis_failed"
@@ -254,6 +257,57 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func sanitizeAnalysisText(content string) string {
 	cleaned := excludedTextPattern.ReplaceAllString(content, " ")
 	return strings.Join(strings.Fields(cleaned), " ")
+}
+
+// guardLongKatakanaRuns は、川柳の1句に入り得ない長さの連続カタカナ列を
+// 境界文字へ置き換える。go-haiku は長い未知カタカナ列の分割に時間がかかり、
+// 空白や句読点は無視して前後の文を連結する。全角数字は go-haiku が必ず
+// 状態をリセットするため、区切りとして前後が誤って1つの川柳にならない。
+func guardLongKatakanaRuns(text string) string {
+	runes := []rune(text)
+	var builder strings.Builder
+	replaced := false
+	for i := 0; i < len(runes); {
+		if !isKatakanaRune(runes[i]) {
+			if replaced {
+				builder.WriteRune(runes[i])
+			}
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(runes) && isKatakanaRune(runes[end]) {
+			end++
+		}
+		if end-i > maxSenryuKatakanaRunRunes {
+			if !replaced {
+				builder.Grow(len(text))
+				builder.WriteString(string(runes[:i]))
+				replaced = true
+			}
+			builder.WriteString(senryuLongKatakanaBoundary)
+		} else if replaced {
+			builder.WriteString(string(runes[i:end]))
+		}
+		i = end
+	}
+	if !replaced {
+		return text
+	}
+	return builder.String()
+}
+
+func isKatakanaRune(r rune) bool {
+	if r >= 'ァ' && r <= 'ヺ' {
+		return true
+	}
+	if r == 'ー' || r == 'ヽ' || r == 'ヾ' {
+		return true
+	}
+	if r >= 'ｦ' && r <= 'ﾟ' {
+		return true
+	}
+	return r == '\u3099' || r == '\u309A'
 }
 
 func compactPos(features []string) []string {

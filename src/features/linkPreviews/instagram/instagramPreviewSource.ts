@@ -4,7 +4,10 @@ import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLi
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
 import { cancelBody, type FetchLike } from "../shared/previewMediaDownload.js";
 import { asRecord, ensureScheme, hostWithoutWww, safeHttpsUrl, stripUrlTail } from "../shared/urlUtils.js";
+import { extractInstagramOgMeta, type InstagramOgMeta } from "./instagramOgMeta.js";
 
+export type { InstagramOgMeta };
+export { extractInstagramOgMeta };
 export type { FetchLike };
 
 export const INSTAGRAM_DOMAINS: ReadonlySet<string> = new Set(["instagram.com", "m.instagram.com", "instagr.am"]);
@@ -128,8 +131,6 @@ function parseEnglishDate(text: string): string | undefined {
   return `${match[3]}/${String(month).padStart(2, "0")}/${match[2]!.padStart(2, "0")}`;
 }
 
-export type InstagramOgMeta = Partial<Record<"og:url" | "og:title" | "og:description" | "og:image", string>>;
-
 /**
  * クローラー向けの OG メタから投稿情報を組み立てる。
  * 例: og:title = `Name on Instagram: "caption"`、og:description = `60M likes, 4M comments - user on January 4, 2019: "caption".`
@@ -203,16 +204,6 @@ async function readHead(response: Response): Promise<string> {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-}
-
-export function extractInstagramOgMeta(html: string): InstagramOgMeta {
-  const $ = load(html);
-  const meta: InstagramOgMeta = {};
-  for (const key of ["og:url", "og:title", "og:description", "og:image"] as const) {
-    const value = $(`meta[property="${key}"]`).attr("content") ?? $(`meta[name="${key}"]`).attr("content");
-    if (value) meta[key] = value;
-  }
-  return meta;
 }
 
 export async function fetchInstagramPreview(

@@ -3,12 +3,31 @@ import type { PgQueryable } from "../../core/db/postgres.js";
 import { TtlStore } from "../../core/ttlStore.js";
 
 const RANK_CACHE_TTL_MS = 2 * 60 * 1000;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const legacyRankCache = new TtlStore<Map<string, number>>(RANK_CACHE_TTL_MS);
 const inFlightLegacyRankLoads = new Map<string, Promise<Map<string, number>>>();
 
 function toNum(value: unknown): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function toUtcDateText(iso: string, offsetDays: number): string {
+  const timeMs = Date.parse(iso) + offsetDays * ONE_DAY_MS;
+  return new Date(timeMs).toISOString().slice(0, 10);
+}
+
+// created_at が空の旧行は time、値がある行は created_at を使い、それぞれの列のインデックスが
+// 効くよう UNION ALL で分ける。オフセット付きの時刻表記でも取りこぼさないよう text の日付範囲は
+// 前後 1 日以上を広げ、timestamptz 比較で従来と同じ判定に絞る。
+function getLegacyTimeTextBounds(
+  startIso: string,
+  cutoffIso: string,
+): { lowerDate: string; upperDate: string } {
+  return {
+    lowerDate: toUtcDateText(startIso, -1),
+    upperDate: toUtcDateText(cutoffIso, 2),
+  };
 }
 
 export type LegacyMessageMergeResult = {
@@ -49,6 +68,7 @@ export async function loadLegacyMessageStats(params: {
   }
 
   try {
+    const { lowerDate, upperDate } = getLegacyTimeTextBounds(params.startIso, params.cutoffIso);
     const legacyRows = await params.messageLogPgPool.query<{
       channel_id: string;
       msg_count: string;
@@ -65,19 +85,37 @@ export async function loadLegacyMessageStats(params: {
           COUNT(*)::text AS msg_count,
           COALESCE(SUM(CHAR_LENGTH(COALESCE(content, ''))), 0)::text AS total_chars,
           COALESCE(MAX(CHAR_LENGTH(COALESCE(content, ''))), 0)::text AS max_chars,
-          EXTRACT(HOUR FROM (COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'))::int AS hour_jst,
-          EXTRACT(MONTH FROM (COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'))::int AS month_jst,
-          EXTRACT(DOW FROM (COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'))::int AS weekday_jst,
-          TO_CHAR((COALESCE(NULLIF(created_at, ''), time)::timestamptz AT TIME ZONE 'Asia/Tokyo'), 'YYYY-MM-DD') AS date_jst
-        FROM message_logs
-        WHERE guild_id = $1
-          AND user_id = $2
-          AND log_type = 'normal'
-          AND COALESCE(NULLIF(created_at, ''), time)::timestamptz >= $3::timestamptz
-          AND COALESCE(NULLIF(created_at, ''), time)::timestamptz < $4::timestamptz
+          EXTRACT(HOUR FROM (event_time AT TIME ZONE 'Asia/Tokyo'))::int AS hour_jst,
+          EXTRACT(MONTH FROM (event_time AT TIME ZONE 'Asia/Tokyo'))::int AS month_jst,
+          EXTRACT(DOW FROM (event_time AT TIME ZONE 'Asia/Tokyo'))::int AS weekday_jst,
+          TO_CHAR((event_time AT TIME ZONE 'Asia/Tokyo'), 'YYYY-MM-DD') AS date_jst
+        FROM (
+          SELECT channel_id, content, time::timestamptz AS event_time
+          FROM message_logs
+          WHERE guild_id = $1
+            AND user_id = $2
+            AND log_type = 'normal'
+            AND (created_at IS NULL OR created_at = '')
+            AND time >= $5
+            AND time < $6
+            AND time::timestamptz >= $3::timestamptz
+            AND time::timestamptz < $4::timestamptz
+          UNION ALL
+          SELECT channel_id, content, created_at::timestamptz AS event_time
+          FROM message_logs
+          WHERE guild_id = $1
+            AND user_id = $2
+            AND log_type = 'normal'
+            AND created_at IS NOT NULL
+            AND created_at <> ''
+            AND created_at >= $5
+            AND created_at < $6
+            AND created_at::timestamptz >= $3::timestamptz
+            AND created_at::timestamptz < $4::timestamptz
+        ) AS legacy
         GROUP BY 1, 5, 6, 7, 8
       `,
-      [params.guildId, params.userId, params.startIso, params.cutoffIso],
+      [params.guildId, params.userId, params.startIso, params.cutoffIso, lowerDate, upperDate],
     );
 
     for (const row of legacyRows.rows) {
@@ -135,18 +173,39 @@ export async function loadLegacyMessageRankCounts(params: {
   const loadPromise = (async () => {
     const counts = new Map<string, number>();
     try {
+      const { lowerDate, upperDate } = getLegacyTimeTextBounds(params.startIso, params.cutoffIso);
       const rows = await params.messageLogPgPool.query<{ user_id: string; cnt: string }>(
         `
-          SELECT user_id::text AS user_id, COUNT(*)::text AS cnt
-          FROM message_logs
-          WHERE guild_id = $1
-            AND user_id IS NOT NULL
-            AND log_type = 'normal'
-            AND COALESCE(NULLIF(created_at, ''), time)::timestamptz >= $2::timestamptz
-            AND COALESCE(NULLIF(created_at, ''), time)::timestamptz < $3::timestamptz
+          SELECT user_id::text AS user_id, SUM(cnt)::text AS cnt
+          FROM (
+            SELECT user_id, COUNT(*) AS cnt
+            FROM message_logs
+            WHERE guild_id = $1
+              AND user_id IS NOT NULL
+              AND log_type = 'normal'
+              AND (created_at IS NULL OR created_at = '')
+              AND time >= $4
+              AND time < $5
+              AND time::timestamptz >= $2::timestamptz
+              AND time::timestamptz < $3::timestamptz
+            GROUP BY user_id
+            UNION ALL
+            SELECT user_id, COUNT(*) AS cnt
+            FROM message_logs
+            WHERE guild_id = $1
+              AND user_id IS NOT NULL
+              AND log_type = 'normal'
+              AND created_at IS NOT NULL
+              AND created_at <> ''
+              AND created_at >= $4
+              AND created_at < $5
+              AND created_at::timestamptz >= $2::timestamptz
+              AND created_at::timestamptz < $3::timestamptz
+            GROUP BY user_id
+          ) AS legacy
           GROUP BY user_id
         `,
-        [params.guildId, params.startIso, params.cutoffIso],
+        [params.guildId, params.startIso, params.cutoffIso, lowerDate, upperDate],
       );
       for (const row of rows.rows) {
         if (row.user_id) {

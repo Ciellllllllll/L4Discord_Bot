@@ -1,7 +1,7 @@
 import type { AppConfig } from "../../core/config.js";
 import { fetchSourceJson } from "./fetchSourceJson.js";
 import { createHuggingFaceSources } from "./huggingFaceSource.js";
-import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
+import type { ModelTrackerSource, SharedSourceModels, TrackedModel } from "./modelTrackerTypes.js";
 import { guessVendorId, modelKey, OTHER_VENDOR_ID } from "./modelTrackerVendors.js";
 import { officialDocsSources } from "./officialDocsSources.js";
 import { openRouterSource } from "./openRouterSource.js";
@@ -275,16 +275,45 @@ export function createCandidateReleaseMatcher(
 const OFFICIAL_DOCS_TIMEOUT_MS = 5_000;
 
 /**
+ * signal が中断されたら待つのをやめる Promise を返す。
+ * 中断しても元の通信は止めない（同じ取得を共有しているほかの情報源の結果を壊さないため）。
+ */
+function stopWaitingOnAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason);
+    };
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
  * OpenRouter に載らない公開済みのモデル名を、公式リポジトリと公式資料から集める。
  * 欠けた一覧で照合すると、公開済みのモデルを LEAK として知らせてしまうため、
  * 時間切れと公式リポジトリの失敗はエラーにして、次の確認に回す。
  * 公式資料は補助なので、ページの構成が変わったり応答が遅かったりしても、読めた分だけで照合する。
  * repositorySources には、照合に使う公式リポジトリの情報源を渡す。
+ * sharedModels を渡すと、同じ確認で取得済みの一覧は通信し直さずに使う。
  */
 async function fetchOfficialReleasedNames(
   repositorySources: readonly ModelTrackerSource[],
   signal: AbortSignal,
   docsTimeoutMs = OFFICIAL_DOCS_TIMEOUT_MS,
+  sharedModels?: SharedSourceModels,
 ): Promise<string[]> {
   // 毎分呼ばれるため、応答が大きい資料（isInfrequent。約5MBの openapi.yaml など）は読まない
   const docsSources = officialDocsSources.filter((source) => !source.isInfrequent);
@@ -301,8 +330,17 @@ async function fetchOfficialReleasedNames(
   let docsResults: PromiseSettledResult<TrackedModel[]>[];
   try {
     [repositoryResults, docsResults] = await Promise.all([
-      Promise.allSettled(repositorySources.map((source) => source.fetchModels(signal))),
-      Promise.allSettled(docsSources.map((source) => source.fetchModels(docsController.signal))),
+      Promise.allSettled(repositorySources.map((source) => (
+        sharedModels
+          ? sharedModels.get(source.id, () => source.fetchModels(signal))
+          : source.fetchModels(signal)
+      ))),
+      Promise.allSettled(docsSources.map((source) => stopWaitingOnAbort(
+        sharedModels
+          ? sharedModels.get(source.id, () => source.fetchModels(docsController.signal))
+          : source.fetchModels(docsController.signal),
+        docsController.signal,
+      ))),
     ]);
   } finally {
     clearTimeout(docsTimer);
@@ -321,8 +359,13 @@ async function fetchOfficialReleasedNames(
 }
 
 /** OpenRouter に載っている、公開済みのモデルの ID と表示名を集める。 */
-async function fetchOpenRouterNames(signal: AbortSignal): Promise<string[]> {
-  const models = await openRouterSource.fetchModels(signal);
+async function fetchOpenRouterNames(
+  signal: AbortSignal,
+  sharedModels?: SharedSourceModels,
+): Promise<string[]> {
+  const models = sharedModels
+    ? await sharedModels.get(openRouterSource.id, () => openRouterSource.fetchModels(signal))
+    : await openRouterSource.fetchModels(signal);
   return models.flatMap(({ modelId, name }) => [modelId, name ?? ""]);
 }
 
@@ -330,11 +373,20 @@ async function fetchOpenRouterNames(signal: AbortSignal): Promise<string[]> {
  * OpenRouter・公式リポジトリの全グループ・公式資料から、公開済みのモデル名を集める。
  * 約50の組織を調べるため、間隔を長くする情報源（推論ソフトのファイル名の確認）だけで使う。
  * グループごとに並列で取得し、確認全体の時間の上限に収める。
+ * sharedModels を渡すと、同じ確認で取得済みの一覧は通信し直さずに使う。
  */
-export async function fetchAllReleasedNames(signal: AbortSignal): Promise<string[]> {
+export async function fetchAllReleasedNames(
+  signal: AbortSignal,
+  sharedModels?: SharedSourceModels,
+): Promise<string[]> {
   const nameLists = await Promise.all([
-    fetchOpenRouterNames(signal),
-    fetchOfficialReleasedNames(createHuggingFaceSources(), signal),
+    fetchOpenRouterNames(signal, sharedModels),
+    fetchOfficialReleasedNames(
+      createHuggingFaceSources(),
+      signal,
+      OFFICIAL_DOCS_TIMEOUT_MS,
+      sharedModels,
+    ),
   ]);
   return nameLists.flat();
 }

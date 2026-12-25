@@ -1,11 +1,23 @@
 import Bottleneck from "bottleneck";
 import { load, type CheerioAPI } from "cheerio";
-import type { SteamAppDetails, SteamSearchItem } from "./steamFreeTypes.js";
+import {
+  APPDETAILS_URL,
+  fetchPriceOverviewsBatch,
+  normalizePriceOverview,
+} from "./steamAppDetails.js";
+import { appdetailsSingleErrorLogFields, SteamHttpError } from "./steamErrors.js";
+import type {
+  SteamAppDetails,
+  SteamPriceOverview,
+  SteamSearchItem,
+  SteamStoreFetchOptions,
+} from "./steamFreeTypes.js";
+
+export type { SteamFetchLike, SteamStoreFetchOptions } from "./steamFreeTypes.js";
 
 // 検索画面が続きの結果を読み込むときのURL。`infinite=1` で、件数と検索結果のHTMLだけがJSONで返る。
 const SEARCH_URL = "https://store.steampowered.com/search/results/?query&start=0&count=50&infinite=1"
   + "&hwtype=0&maxprice=free&category1=998&specials=1&ndl=1&cc=jp&l=japanese";
-const APPDETAILS_URL = "https://store.steampowered.com/api/appdetails";
 const USER_AGENT = "L4DiscordBot/0.1 SteamFreeWatcher (+https://store.steampowered.com/)";
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_SEARCH_ITEMS = 90;
@@ -32,13 +44,6 @@ const steamAppDetailsLimiter = new Bottleneck({
   minTime: SINGLE_APPDETAILS_DELAY_MS,
 });
 
-export type SteamStoreFetchOptions = {
-  signal?: AbortSignal;
-  fetcher?: SteamFetchLike;
-};
-
-export type SteamFetchLike = (input: string, init?: RequestInit) => Promise<Response>;
-
 export type SteamPagePrice =
   | { kind: "paid"; usd: number }
   | { kind: "free" }
@@ -63,18 +68,6 @@ export type SteamPagePreview = {
 type LoggerLike = {
   warn: (obj: unknown, message?: string) => void;
 };
-
-class SteamHttpError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly url: string,
-    readonly bodyPreview: string,
-  ) {
-    super(message);
-    this.name = "SteamHttpError";
-  }
-}
 
 class SteamSearchUnavailableError extends Error {
   constructor(
@@ -371,7 +364,6 @@ function normalizeDetails(appid: string, raw: AppDetailsResponse[string]): Steam
   const d = raw.data;
   const name = typeof d.name === "string" ? d.name : "";
   if (!name) return null;
-  const po = d.price_overview;
   return {
     appid,
     name,
@@ -380,17 +372,7 @@ function normalizeDetails(appid: string, raw: AppDetailsResponse[string]): Steam
     headerImage: typeof d.header_image === "string" ? d.header_image : undefined,
     capsuleImage: typeof d.capsule_image === "string" ? d.capsule_image : undefined,
     shortDescription: typeof d.short_description === "string" ? d.short_description : undefined,
-    priceOverview: po
-      ? {
-          currency: typeof po.currency === "string" ? po.currency : undefined,
-          initial: typeof po.initial === "number" ? po.initial : undefined,
-          final: typeof po.final === "number" ? po.final : undefined,
-          discountPercent: typeof po.discount_percent === "number" ? po.discount_percent : undefined,
-          discountExpiration: typeof po.discount_expiration === "number" ? po.discount_expiration : undefined,
-          initialFormatted: typeof po.initial_formatted === "string" ? po.initial_formatted : undefined,
-          finalFormatted: typeof po.final_formatted === "string" ? po.final_formatted : undefined,
-        }
-      : undefined,
+    priceOverview: normalizePriceOverview(d) ?? undefined,
     categories: Array.isArray(d.categories)
       ? d.categories.map((c) => c.description).filter((v): v is string => typeof v === "string")
       : undefined,
@@ -398,17 +380,6 @@ function normalizeDetails(appid: string, raw: AppDetailsResponse[string]): Steam
       ? d.genres.map((g) => g.description).filter((v): v is string => typeof v === "string")
       : undefined,
   };
-}
-
-function appdetailsSingleErrorLogFields(err: unknown): Record<string, unknown> {
-  if (err instanceof SteamHttpError) {
-    return {
-      err: err.message,
-      status: err.status,
-      bodyPreview: err.bodyPreview,
-    };
-  }
-  return { err };
 }
 
 function normalizeAppidList(appids: string[]): string[] {
@@ -453,6 +424,23 @@ export class SteamStoreClient {
       throw err;
     }
     return [...byAppid.values()].slice(0, limit);
+  }
+
+  // 複数appidの価格情報を10件ずつバッチ取得する。値が null のappidは価格情報なし、キーがないappidは取得失敗。
+  async fetchPriceOverviews(
+    appids: string[],
+    options: SteamStoreFetchOptions = {},
+  ): Promise<Map<string, SteamPriceOverview | null>> {
+    const unique = normalizeAppidList(appids);
+    return fetchPriceOverviewsBatch(unique, options, {
+      log: this.log,
+      fetchJsonLimited: (url, fetchOptions) => steamAppDetailsLimiter.schedule(() =>
+        withTimeout(
+          (signal) => fetchJson<unknown>(url, { signal, fetcher: fetchOptions.fetcher }),
+          fetchOptions.signal,
+        ),
+      ),
+    });
   }
 
   async fetchAppDetails(appids: string[], options: SteamStoreFetchOptions = {}): Promise<Map<string, SteamAppDetails>> {

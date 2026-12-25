@@ -1,7 +1,10 @@
+import type { CoreDeps } from "../../core/deps.js";
 import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { removeNemotronVendorPrefix } from "./modelIdText.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
+
+export type HuggingFaceSourceLog = Pick<CoreDeps, "log">["log"];
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 // 組織ごとに、新しく作られた順に取得する件数。
@@ -199,7 +202,10 @@ export function toHuggingFaceEntries(
   return entries;
 }
 
-function createHuggingFaceSource(group: HuggingFaceGroup): ModelTrackerSource {
+function createHuggingFaceSource(
+  group: HuggingFaceGroup,
+  log?: HuggingFaceSourceLog,
+): ModelTrackerSource {
   // 組織ごとの、前回の一覧
   const listStates = new Map<string, RepositoryListState>();
 
@@ -209,31 +215,58 @@ function createHuggingFaceSource(group: HuggingFaceGroup): ModelTrackerSource {
     badge: "公開リポジトリ",
     stage: "release",
     isInfrequent: group.isInfrequent,
-    async fetchModels(signal): Promise<TrackedModel[]> {
-      // 組織ごとに順番に取得する（同時に大量のリクエストを送らないため）
-      const entries: SourceModelEntry[] = [];
-      for (const { organization, vendor } of group.organizations) {
-        const params = new URLSearchParams({
-          author: organization,
-          sort: "createdAt",
-          direction: "-1",
-          limit: String(RECENT_REPOSITORY_LIMIT),
-        });
-        const url = `https://huggingface.co/api/models?${params.toString()}`;
-        const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-        const repositories = await fetchSourceParsed(url, options, signal, async (response) => (
-          readRepositories(await response.json())
-        ));
-        const state = observeRepositories(repositories, listStates.get(organization), Date.now());
-        listStates.set(organization, state);
-        entries.push(...toHuggingFaceEntries(repositories, state.oldIds, vendor));
+    async fetchModels(signal, isBaselineDone = true): Promise<TrackedModel[]> {
+      // 組織ごとに並列で取得する。グループ内の組織は最大13件で、キーなしの回数制限（5分に500回）には収まる
+      const results = await Promise.all(
+        group.organizations.map(async ({ organization, vendor }) => {
+          try {
+            const params = new URLSearchParams({
+              author: organization,
+              sort: "createdAt",
+              direction: "-1",
+              limit: String(RECENT_REPOSITORY_LIMIT),
+            });
+            const url = `https://huggingface.co/api/models?${params.toString()}`;
+            const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
+            const repositories = await fetchSourceParsed(url, options, signal, async (response) => (
+              readRepositories(await response.json())
+            ));
+            const state = observeRepositories(
+              repositories,
+              listStates.get(organization),
+              Date.now(),
+            );
+            listStates.set(organization, state);
+            return {
+              entries: toHuggingFaceEntries(repositories, state.oldIds, vendor),
+              error: null,
+            };
+          } catch (error) {
+            // 確認全体の中断（停止や時間切れ）は、呼び出し元へ伝える
+            if (signal.aborted) {
+              throw error;
+            }
+            // 1組織の失敗で他の組織の結果を失わず、失敗した組織は次の確認で取り直す
+            log?.warn(
+              { err: error, sourceId: group.id, organization },
+              "model tracker Hugging Face organization fetch failed",
+            );
+            return { entries: [] as SourceModelEntry[], error };
+          }
+        }),
+      );
+      // 初回ベースライン中は、失敗した組織を含まないままベースラインを完了させない。
+      // 全組織が失敗したときも、順番に取得していたときと同じエラーを呼び出し元へ伝える
+      const firstFailure = results.find(({ error }) => error !== null);
+      if (firstFailure && (!isBaselineDone || results.every(({ error }) => error !== null))) {
+        throw firstFailure.error;
       }
-      return toTrackedModels("Hugging Face", entries);
+      return toTrackedModels("Hugging Face", results.flatMap(({ entries }) => entries));
     },
   };
 }
 
 /** 前回の一覧を覚える情報源なので、起動ごとに1組作る。 */
-export function createHuggingFaceSources(): ModelTrackerSource[] {
-  return HUGGING_FACE_GROUPS.map(createHuggingFaceSource);
+export function createHuggingFaceSources(log?: HuggingFaceSourceLog): ModelTrackerSource[] {
+  return HUGGING_FACE_GROUPS.map((group) => createHuggingFaceSource(group, log));
 }

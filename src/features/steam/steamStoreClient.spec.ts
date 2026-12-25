@@ -200,4 +200,151 @@ test("Steam page parsing falls back to OGP description metadata", () => {
   assert.equal(preview.body, "Community description");
 });
 
+test("SteamStoreClient fetches price overviews in batches of 10 with filters=price_overview", async () => {
+  const requests: string[] = [];
+  const appids = Array.from({ length: 20 }, (_, index) => String(1000 + index));
+  const fetcher = async (input: string) => {
+    requests.push(input);
+    const parsed = new URL(input);
+    const batchAppids = (parsed.searchParams.get("appids") ?? "").split(",");
+    const response: Record<string, unknown> = {};
+    for (const appid of batchAppids) {
+      if (appid === "1000") {
+        response[appid] = {
+          success: true,
+          data: { price_overview: { currency: "JPY", initial: 1000, final: 500, discount_percent: 50 } },
+        };
+      } else if (appid === "1001") {
+        response[appid] = { success: true, data: [] };
+      } else {
+        response[appid] = { success: false };
+      }
+    }
+    return Response.json(response);
+  };
+
+  const result = await new SteamStoreClient({ warn() {} }).fetchPriceOverviews(appids, { fetcher });
+
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    const parsed = new URL(request);
+    assert.equal(parsed.searchParams.get("filters"), "price_overview");
+    assert.equal(parsed.searchParams.get("cc"), "jp");
+    assert.equal(parsed.searchParams.get("l"), "japanese");
+    assert.equal(parsed.searchParams.get("appids")?.split(",").length, 10);
+  }
+  assert.equal(result.get("1000")?.currency, "JPY");
+  assert.equal(result.get("1000")?.initial, 1000);
+  assert.equal(result.get("1000")?.final, 500);
+  assert.equal(result.get("1000")?.discountPercent, 50);
+  assert.equal(result.has("1001"), true);
+  assert.equal(result.get("1001"), null);
+  assert.equal(result.has("1002"), true);
+  assert.equal(result.get("1002"), null);
+});
+
+test("SteamStoreClient falls back to individual price requests for missing appids and failed batches", async () => {
+  const requests: string[] = [];
+  const warnings: unknown[] = [];
+  const appids = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
+  const fetcher = async (input: string) => {
+    requests.push(input);
+    const parsed = new URL(input);
+    const batchAppids = (parsed.searchParams.get("appids") ?? "").split(",");
+    if (batchAppids.length > 1 && batchAppids[0] === "1") {
+      const response: Record<string, unknown> = {};
+      for (const appid of batchAppids) {
+        if (appid === "10") continue;
+        response[appid] = { success: true, data: { price_overview: { initial: 100, final: 50, discount_percent: 50 } } };
+      }
+      return Response.json(response);
+    }
+    if (batchAppids.length > 1 && batchAppids[0] === "11") {
+      return new Response("server error", { status: 500 });
+    }
+    const appid = batchAppids[0]!;
+    return Response.json({
+      [appid]: { success: true, data: { price_overview: { initial: 200, final: 100, discount_percent: 50 } } },
+    });
+  };
+
+  const result = await new SteamStoreClient({ warn: (fields) => warnings.push(fields) }).fetchPriceOverviews(
+    appids,
+    { fetcher },
+  );
+
+  assert.equal(requests.length, 5);
+  assert.equal(result.get("1")?.initial, 100);
+  assert.equal(result.get("10")?.initial, 200);
+  assert.equal(result.get("11")?.initial, 200);
+  assert.equal(result.get("12")?.initial, 200);
+  assert.equal(warnings.length, 1);
+});
+
+test("SteamStoreClient omits appids whose individual price fallback also fails", async () => {
+  const warnings: unknown[] = [];
+  const fetcher = async (input: string) => {
+    const parsed = new URL(input);
+    const batchAppids = (parsed.searchParams.get("appids") ?? "").split(",");
+    if (batchAppids.length > 1) {
+      return Response.json({
+        "1": { success: true, data: { price_overview: { initial: 100, final: 50, discount_percent: 50 } } },
+      });
+    }
+    return new Response("server error", { status: 500 });
+  };
+
+  const result = await new SteamStoreClient({ warn: (fields) => warnings.push(fields) }).fetchPriceOverviews(
+    ["1", "2"],
+    { fetcher },
+  );
+
+  assert.equal(result.get("1")?.initial, 100);
+  assert.equal(result.has("2"), false);
+  assert.equal(warnings.length, 1);
+});
+
+test("SteamStoreClient deduplicates appids before batching price requests", async () => {
+  const requests: string[] = [];
+  const fetcher = async (input: string) => {
+    requests.push(input);
+    const parsed = new URL(input);
+    const batchAppids = (parsed.searchParams.get("appids") ?? "").split(",");
+    const response: Record<string, unknown> = {};
+    for (const appid of batchAppids) {
+      response[appid] = { success: true, data: { price_overview: { initial: 100, final: 100, discount_percent: 0 } } };
+    }
+    return Response.json(response);
+  };
+
+  const result = await new SteamStoreClient({ warn() {} }).fetchPriceOverviews(["10", "10", "abc", "20", "10"], { fetcher });
+
+  assert.equal(requests.length, 1);
+  assert.equal(new URL(requests[0]!).searchParams.get("appids"), "10,20");
+  assert.deepEqual([...result.keys()].sort(), ["10", "20"]);
+});
+
+test("SteamStoreClient propagates price batch 403 and aborts", async () => {
+  const originalFetch = globalThis.fetch;
+  const client = new SteamStoreClient({ warn() {} });
+
+  try {
+    globalThis.fetch = async () => new Response("forbidden", { status: 403 });
+    await assert.rejects(client.fetchPriceOverviews(["123"]), /Steam API request failed: 403/);
+
+    const controller = new AbortController();
+    controller.abort(new DOMException("stopped", "AbortError"));
+    globalThis.fetch = async (_input, init) => {
+      if (init?.signal?.aborted) throw init.signal.reason ?? new DOMException("stopped", "AbortError");
+      throw new Error("expected an aborted signal");
+    };
+    await assert.rejects(
+      client.fetchPriceOverviews(["123"], { signal: controller.signal }),
+      (error: unknown) => error instanceof DOMException && error.name === "AbortError",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 console.log("steamStoreClient.spec.ts: all assertions passed");

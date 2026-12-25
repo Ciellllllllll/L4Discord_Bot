@@ -1,6 +1,10 @@
 import type { Message, MessageReaction, PartialMessageReaction, User } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { incrementStampUsage, type StampUsageItem } from "./stampUsageStore.js";
+import {
+  incrementStampUsage,
+  incrementStampUsages,
+  type StampUsageItem,
+} from "./stampUsageStore.js";
 
 // TrackReaction が使う依存。
 type TrackReactionDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
@@ -68,9 +72,8 @@ export async function trackStampMessage(message: Message, ctx: TrackReactionDeps
     ...extractStickerUsageFromMessage(message),
   ]);
 
-  for (const item of items) {
-    await incrementStampUsage(ctx, message.guildId, message.author.id, item, item.count);
-  }
+  // メッセージ内の絵文字とスタンプを、1回の一括更新で記録する
+  await incrementStampUsages(ctx, message.guildId, message.author.id, items);
 }
 
 export async function trackStampReaction(
