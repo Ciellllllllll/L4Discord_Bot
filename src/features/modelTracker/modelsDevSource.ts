@@ -1,4 +1,4 @@
-import { fetchSourceJson } from "./fetchSourceJson.js";
+import { fetchSourceParsed } from "./fetchSourceJson.js";
 import { findKnownVendorId, isOtherVendorModel } from "./modelTrackerVendors.js";
 import type { ModelTrackerSource, TrackedModel } from "./modelTrackerTypes.js";
 import { toTrackedModels, type SourceModelEntry } from "./trackedModelList.js";
@@ -64,7 +64,8 @@ export const modelsDevSource: ModelTrackerSource = {
   isInfrequent: true,
   async fetchModels(signal) {
     const options = { maxResponseBytes: MAX_RESPONSE_BYTES };
-    const body = await fetchSourceJson(MODELS_DEV_URL, options, signal);
-    return parseModelsDevModels(body);
+    return fetchSourceParsed(MODELS_DEV_URL, options, signal, async (response) => (
+      parseModelsDevModels(await response.json())
+    ));
   },
 };
