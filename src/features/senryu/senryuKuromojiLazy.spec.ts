@@ -120,6 +120,37 @@ test("startup load runs only when normal operation needs kuromoji", () => {
   );
 });
 
+test("pure ASCII messages skip before kuromoji initialization", async () => {
+  assert.equal(isKuromojiTokenizerReady(), false);
+
+  const mutableKuromoji = kuromoji as unknown as {
+    builder: typeof kuromoji.builder;
+  };
+  const originalBuilder = mutableKuromoji.builder;
+  let buildCount = 0;
+  mutableKuromoji.builder = (options) => {
+    buildCount += 1;
+    return originalBuilder(options);
+  };
+  try {
+    for (const content of [
+      "hello",
+      "the quick brown fox ".repeat(90).slice(0, 1900),
+      "const value = 1;\nconsole.log(value);",
+    ]) {
+      const ctx = makeCtx();
+      ctx.config.SENRYU_DETECTOR_MODE = "kuromoji";
+      const handled = await runSenryuPipeline(ctx, makeMessage(content), makeRepo());
+      assert.equal(handled, false);
+    }
+  } finally {
+    mutableKuromoji.builder = originalBuilder;
+  }
+
+  assert.equal(buildCount, 0);
+  assert.equal(isKuromojiTokenizerReady(), false);
+});
+
 test("fallback works without prior init and concurrent first use builds once", async () => {
   assert.equal(isKuromojiTokenizerReady(), false);
 
