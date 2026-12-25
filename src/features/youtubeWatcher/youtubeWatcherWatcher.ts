@@ -363,7 +363,9 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
   for (const subscription of subscriptions) {
     const { history, retryablePosts: retryable } = postStates.get(subscription.id)!;
     const prefetchedFeed = prefetchedFeeds.get(subscription.id)!;
-    if (!prefetchedFeed.ok) throw prefetchedFeed.error;
+    if (!prefetchedFeed.ok) {
+      throw prefetchedFeed.error;
+    }
     const feed = prefetchedFeed.feed;
     if (!feed.ok) {
       await repo.setError(subscription.id, feed.error);
@@ -374,7 +376,9 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
       ctx.log.warn({ subscriptionId: subscription.id, notice: feed.notice, entries: feed.entries.length }, "youtube watcher RSS failed; used fallback");
     }
     const prefetchedTarget = prefetchedTargets.get(subscription.id)!;
-    if (!prefetchedTarget.ok) throw prefetchedTarget.error;
+    if (!prefetchedTarget.ok) {
+      throw prefetchedTarget.error;
+    }
     const target = prefetchedTarget.target;
     if (!target) {
       const error = "通知先チャンネルまたはスレッドへ送信できません。";
