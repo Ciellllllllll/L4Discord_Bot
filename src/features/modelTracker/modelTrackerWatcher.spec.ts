@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import type { PgQueryable } from "../../core/db/postgres.js";
 import { createHuggingFaceSources } from "./huggingFaceSource.js";
 import { INFERENCE_CODE_SOURCE_ID } from "./inferenceCodeSource.js";
 import { createRejectedCandidateCache } from "./modelTrackerDecisionFilter.js";
@@ -1033,4 +1034,165 @@ test("同一スキャンで誤検知テキスト候補が本物の PR 候補や�
   assert.ok(allText.includes("foo-5"));
   assert.ok(allText.includes("gpt-7"));
   assert.ok(!allText.includes("gpt-7-eval"));
+});
+
+/**
+ * ベースラインの保存と、hasBaseline・recordSourceModels・markReleased の DB 問い合わせを数える偽の DB。
+ * setFailure を呼んだ次の1回だけ、指定した操作の問い合わせが失敗する。
+ */
+function createBaselineScanPool(initialBaselines: readonly string[] = []) {
+  const baselines = new Set(initialBaselines);
+  const queryKinds: string[] = [];
+  let failure: "hasBaseline" | "recordSourceModels" | null = null;
+  const pool = {
+    query: async (sql: string, params: readonly unknown[] = []) => {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (normalized.startsWith("SELECT 1 FROM model_tracker_sources")) {
+        queryKinds.push("hasBaseline");
+        if (failure === "hasBaseline") {
+          failure = null;
+          throw new Error("hasBaseline failed");
+        }
+        const isBaselineDone = baselines.has(String(params[0]));
+        return { rows: isBaselineDone ? [{}] : [], rowCount: isBaselineDone ? 1 : 0 };
+      }
+      if (normalized.startsWith("INSERT INTO model_tracker_models")) {
+        queryKinds.push("recordSourceModels");
+        if (failure === "recordSourceModels") {
+          failure = null;
+          throw new Error("recordSourceModels failed");
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith("INSERT INTO model_tracker_sources")) {
+        queryKinds.push("recordSourceModels");
+        baselines.add(String(params[0]));
+        return { rows: [], rowCount: 1 };
+      }
+      if (normalized.startsWith("SELECT channel_id FROM model_tracker_settings")) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith(
+        "SELECT model_key, vendor, model_id, source_id FROM model_tracker_models",
+      )) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (normalized.startsWith("UPDATE model_tracker_models SET released_at")) {
+        queryKinds.push("markReleased");
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error(`unexpected query: ${normalized}`);
+    },
+  };
+  return {
+    pool: pool as unknown as PgQueryable,
+    baselines,
+    setFailure: (value: "hasBaseline" | "recordSourceModels") => {
+      failure = value;
+    },
+    countQueries: (kind: string) => queryKinds.filter((value) => value === kind).length,
+  };
+}
+
+function createScanContext(mainPgPool: PgQueryable): ModelTrackerWatcherDeps {
+  return {
+    config: { GUILD_ID: "guild" },
+    mainPgPool,
+    client: { channels: { fetch: async () => null } },
+    log: { info() {}, debug() {}, warn() {} },
+  } as unknown as ModelTrackerWatcherDeps;
+}
+
+test("a baselined source checks model_tracker_sources only once across scans", async () => {
+  const { pool, countQueries } = createBaselineScanPool(["source-a"]);
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const source = createSource("source-a", []);
+  const scan = () => scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [source],
+    [source],
+    undefined,
+    repo,
+  );
+
+  await scan();
+  await scan();
+  await scan();
+
+  assert.equal(countQueries("hasBaseline"), 1);
+  assert.equal(countQueries("markReleased"), 0);
+});
+
+test("a source baselined by recordSourceModels skips hasBaseline on later scans", async () => {
+  const { pool, baselines, countQueries } = createBaselineScanPool();
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const source = createSource("source-a", [trackedModel("xai", "grok-5")]);
+  const scan = () => scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [source],
+    [source],
+    undefined,
+    repo,
+  );
+
+  await scan();
+  assert.ok(baselines.has("source-a"));
+  await scan();
+  await scan();
+
+  assert.equal(countQueries("hasBaseline"), 1);
+  assert.equal(countQueries("markReleased"), 0);
+});
+
+test("a failed hasBaseline check is asked again on the next scan", async () => {
+  const { pool, setFailure, countQueries } = createBaselineScanPool();
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const source = createSource("source-a", []);
+  const scan = () => scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [source],
+    [source],
+    undefined,
+    repo,
+  );
+
+  setFailure("hasBaseline");
+  await assert.rejects(scan(), /hasBaseline failed/);
+  await scan();
+  await scan();
+
+  // 失敗した回の結果は覚えず、次の回で問い合わせ直す。成功後は問い合わせない
+  assert.equal(countQueries("hasBaseline"), 2);
+});
+
+test("a failed baseline record is not cached and hasBaseline is checked next scan", async () => {
+  const { pool, baselines, setFailure, countQueries } = createBaselineScanPool();
+  const repo = new PostgresModelTrackerRepository(pool);
+  const ctx = createScanContext(pool);
+  const source = createSource("source-a", [trackedModel("xai", "grok-5")]);
+  const scan = () => scanModelTracker(
+    ctx,
+    new AbortController().signal,
+    [source],
+    [source],
+    undefined,
+    repo,
+  );
+
+  setFailure("recordSourceModels");
+  await scan();
+  assert.equal(baselines.has("source-a"), false);
+  await scan();
+  assert.ok(baselines.has("source-a"));
+  await scan();
+
+  // 記録に失敗した回はキャッシュせず、次の回で問い合わせ直す
+  assert.equal(countQueries("hasBaseline"), 2);
+  assert.equal(countQueries("markReleased"), 0);
 });
