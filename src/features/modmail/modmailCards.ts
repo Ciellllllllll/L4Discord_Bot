@@ -26,7 +26,7 @@ export function splitDiscordText(text: string, n = 1900): string[] {
 export function buildModmailThreadSummaryEmbed(row: ModmailThreadRow, data: Record<string, unknown>): ComponentCardBuilder {
   const code = ticketDisplayCode(row.id);
   const subject = trimMax(String(data.subject ?? "(未設定)"), 1024);
-  const body = trimMax(String(data.body ?? "(本文なし)"), 1024);
+  const body = trimMax(String(data.body ?? "(本文なし)"), 2000);
   return new ComponentCardBuilder()
     .setTitle(`お問い合わせ-${code}_対応中`)
     .addFields(

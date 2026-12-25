@@ -404,8 +404,6 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
     await replyEphemeral(interaction, "この返信ボタンは使用済みです。");
     return true;
   }
-  userReplyFired.add(key);
-  await removeUserReplyButtonFromDm(key, ctx);
 
   await (interaction.guildId
     ? interaction.deferReply({ flags: MessageFlags.Ephemeral })
@@ -420,6 +418,7 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
   const appealOk = appeal && appeal.status === "hold" && appeal.user_id === parsed.partB;
   const ticketOk = ticket && ticket.status === "open" && ticket.user_id === parsed.partB;
   if (!ticketOk && !appealOk) {
+    await removeUserReplyButtonFromDm(key, ctx);
     await interaction.editReply({ content: "このチケットは返信できません。" }).catch(() => undefined);
     return true;
   }
@@ -434,21 +433,46 @@ async function handleUserReplyModal(interaction: ModalSubmitInteraction, ctx: Mo
     }
   }
 
+  userReplyFired.add(key);
+  let relayed = false;
   if (ticketOk && ticket) {
     if (uploaded && uploaded.size > 0) {
       const pseudo = pseudoMessageFromUploads(interaction.user.id, uploaded, body);
-      await relayUserPayloadToThread(ctx, ticket, "User Reply Attachment", pseudo.content, pseudo.attachments);
+      relayed = await relayUserPayloadToThread(
+        ctx,
+        ticket,
+        "User Reply Attachment",
+        pseudo.content,
+        pseudo.attachments,
+      );
     } else {
-      await relayUserPayloadToThread(ctx, ticket, "User Reply", body, []);
+      relayed = await relayUserPayloadToThread(ctx, ticket, "User Reply", body, []);
     }
   } else if (appealOk && appeal) {
     if (uploaded && uploaded.size > 0) {
       const pseudo = pseudoMessageFromUploads(interaction.user.id, uploaded, body);
-      await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply Attachment", pseudo.content, pseudo.attachments);
+      relayed = await relayUserPayloadToAppealHoldThread(
+        ctx,
+        appeal,
+        "User Reply Attachment",
+        pseudo.content,
+        pseudo.attachments,
+      );
     } else {
-      await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply", body, []);
+      relayed = await relayUserPayloadToAppealHoldThread(ctx, appeal, "User Reply", body, []);
     }
   }
+
+  // 送信に失敗したときは使用済みフラグを戻し、相談者が再送できるようにする。
+  if (!relayed) {
+    userReplyFired.delete(key);
+    await interaction
+      .editReply({ content: "返信を送信できませんでした。時間をおいて再度お試しください。" })
+      .catch(() => undefined);
+    return true;
+  }
+
+  await removeUserReplyButtonFromDm(key, ctx);
   await interaction.editReply({ content: "返信を送信しました。" }).catch(() => undefined);
   return true;
 }

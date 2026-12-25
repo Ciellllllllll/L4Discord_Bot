@@ -180,7 +180,7 @@ export async function insertModmailSkeleton(
   const id = randomUUID();
   const ts = nowIso() as unknown as Date;
   const data = {
-    body: trimMax(input.body, 1000),
+    body: trimMax(input.body, 2000),
     subject: input.subject ? trimMax(input.subject, 120) : null,
     source: input.source,
     first_user_dm_message_id: input.firstDmMessageId,
