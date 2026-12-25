@@ -27,8 +27,8 @@ async function loadKuromojiTokenizer(
   dicPath: string | undefined,
   log: pino.Logger,
 ): Promise<void> {
-  const resolvedDicPath = dicPath ?? defaultKuromojiDictPath();
   try {
+    const resolvedDicPath = dicPath ?? defaultKuromojiDictPath();
     const builder = kuromoji.builder({ dicPath: resolvedDicPath });
     const built = await new Promise<import("kuromoji").Tokenizer>((resolve, reject) => {
       builder.build((err, t) => {
@@ -72,10 +72,11 @@ export function shouldLoadKuromojiAtStartup(
   if (config.SENRYU_DETECTOR_MODE !== "go-worker") {
     return true;
   }
-  if (config.SENRYU_WORKER_FALLBACK_ON_NO_MATCH) {
-    return true;
+  // worker が無効なら、毎回 kuromoji で判定するか、判定しないかのどちらかになる
+  if (!config.JAPANESE_WORKER_ENABLED) {
+    return config.SENRYU_WORKER_FALLBACK_ENABLED;
   }
-  return !config.JAPANESE_WORKER_ENABLED && config.SENRYU_WORKER_FALLBACK_ENABLED;
+  return config.SENRYU_WORKER_FALLBACK_ON_NO_MATCH;
 }
 
 function padPos(

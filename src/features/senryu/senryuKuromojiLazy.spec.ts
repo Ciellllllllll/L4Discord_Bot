@@ -107,6 +107,17 @@ test("startup load runs only when normal operation needs kuromoji", () => {
     }),
     false,
   );
+  // worker が無効で fallback もしない設定では、一致なし用の設定が有効でも kuromoji は使われない
+  assert.equal(
+    shouldLoadKuromojiAtStartup({
+      ...base,
+      SENRYU_DETECTOR_MODE: "go-worker",
+      JAPANESE_WORKER_ENABLED: false,
+      SENRYU_WORKER_FALLBACK_ENABLED: false,
+      SENRYU_WORKER_FALLBACK_ON_NO_MATCH: true,
+    }),
+    false,
+  );
 });
 
 test("fallback works without prior init and concurrent first use builds once", async () => {
