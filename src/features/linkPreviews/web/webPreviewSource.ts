@@ -260,7 +260,7 @@ function createDepthLimitedTreeAdapter(): typeof htmlparser2TreeAdapter {
 /**
  * 1つのタグの属性数が上限を超えたら例外を投げる tokenizer。
  * parse5 7.3.0 の Tokenizer は、属性を1つ読むたびに同じタグの既存の属性を
- * 先頭から探すため、属性が多いタグでは属性数の2乗の時間がかかる。
+ * 順に探すため、属性が多いタグでは属性数の2乗の時間がかかる。
  * 公開 API ではない protected の _leaveAttrName を上書きして、属性を1つ
  * 読み終えた時点で数える。parse5 の更新でこのメソッドが呼ばれなくなると、
  * 上限を1つ超えるタグのテストが失敗する
