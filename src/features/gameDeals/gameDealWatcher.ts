@@ -293,14 +293,24 @@ export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFA
   let lastSubscriptionAt = 0;
   const tick = async (signal: AbortSignal) => {
     throwIfAborted(signal);
+
+    // どの確認も時刻になっていない回は、状態の保存もログ出力もしない。
+    const now = Date.now();
+    const isSteamNowDue = now - lastSteamNowAt >= ctx.config.GAME_DEAL_STEAM_NOW_INTERVAL_MS;
+    const isEpicDue = now - lastEpicAt >= ctx.config.GAME_DEAL_EPIC_INTERVAL_MS;
+    const isSubscriptionDue =
+      now - lastSubscriptionAt >= ctx.config.GAME_DEAL_SUBSCRIPTION_INTERVAL_MS;
+    if (!isSteamNowDue && !isEpicDue && !isSubscriptionDue) {
+      return;
+    }
+
     const repo = createGameDealRepository(ctx);
     await repo.markScanStarted();
     let detectedCount = 0;
     let notifiedCount = 0;
     try {
-      const now = Date.now();
       throwIfAborted(signal);
-      if (now - lastSteamNowAt >= ctx.config.GAME_DEAL_STEAM_NOW_INTERVAL_MS) {
+      if (isSteamNowDue) {
         lastSteamNowAt = now;
         const steamNowItems = await scanSteamNowFullDiscountItems(ctx, undefined, { onlyUnnotified: true, signal }).catch((err) => {
           if (!signal.aborted) ctx.log.warn({ err }, "steam now full discount scheduled scan failed");
@@ -310,7 +320,7 @@ export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFA
         notifiedCount += await notifyFreeGameDealItems(ctx, steamNowItems, signal);
       }
       throwIfAborted(signal);
-      if (now - lastEpicAt >= ctx.config.GAME_DEAL_EPIC_INTERVAL_MS) {
+      if (isEpicDue) {
         lastEpicAt = now;
         const scan = await scanCurrentFreeGamesDetailed(ctx, { signal }).catch((err) => {
           if (!signal.aborted) ctx.log.warn({ err }, "epic scheduled scan failed");
@@ -321,7 +331,7 @@ export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFA
         notifiedCount += await notifyFreeGameDealItems(ctx, epicItems, signal);
       }
       throwIfAborted(signal);
-      if (now - lastSubscriptionAt >= ctx.config.GAME_DEAL_SUBSCRIPTION_INTERVAL_MS) {
+      if (isSubscriptionDue) {
         lastSubscriptionAt = now;
         detectedCount += await scanAndNotifySubscriptions(ctx, signal);
       }
