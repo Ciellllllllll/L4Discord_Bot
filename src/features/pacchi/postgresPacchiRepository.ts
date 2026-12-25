@@ -2,19 +2,26 @@ import type { Pool, PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { RATE_CONFIG } from "./pacchiReply.js";
 import { ensurePostgresPacchiSchema } from "./pacchiSchema.js";
+import {
+  insertPacchiNgWords,
+  upsertPacchiCooccurrences,
+  upsertPacchiEmojis,
+  upsertPacchiLexicon,
+  upsertPacchiPhrases,
+  upsertPacchiSentencePatterns,
+  upsertPacchiUserDictionaryEntries,
+  upsertPacchiWords,
+} from "./postgresPacchiBatchWrites.js";
 import type {
   PacchiChannelSettings,
-  PacchiCooccurrenceExportEntry,
   PacchiEmojiRow,
   PacchiExportData,
   PacchiLearnedEmoji,
-  PacchiLexiconExportEntry,
   PacchiLexiconInput,
   PacchiLexiconRow,
   PacchiMemoryStats,
   PacchiPhraseRow,
   PacchiRate,
-  PacchiSentencePatternExportEntry,
   PacchiSenryuSubmissionInput,
   PacchiSentencePatternInput,
   PacchiSentencePatternRow,
@@ -146,21 +153,15 @@ export class PostgresPacchiRepository {
     const now = nowIso();
     await this.getSettings(guildId);
     await withTransaction(this.pool, async (client) => {
-      for (const word of words) {
-        await client.query(
-          `INSERT INTO pacchi_words (id, guild_id, word, count, last_seen_at, created_at) VALUES ($1, $2, $3, 1, $4, $4)
-           ON CONFLICT (guild_id, word) DO UPDATE SET count = pacchi_words.count + 1, last_seen_at = excluded.last_seen_at`,
-          [randomUUID(), guildId, word, now],
-        );
-      }
+      // 同じ単語は回数を合算し、テーブルごとに1回の INSERT にまとめる。
+      await upsertPacchiWords(client, guildId, words.map((word) => ({ word, count: 1 })), now);
       if (phrase) {
-        await client.query(
-          `INSERT INTO pacchi_phrases (id, guild_id, phrase, count, last_seen_at, created_at) VALUES ($1, $2, $3, 1, $4, $4)
-           ON CONFLICT (guild_id, phrase) DO UPDATE SET count = pacchi_phrases.count + 1, last_seen_at = excluded.last_seen_at`,
-          [randomUUID(), guildId, phrase, now],
-        );
+        await upsertPacchiPhrases(client, guildId, [{ phrase, count: 1 }], now);
       }
-      await client.query("UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2", [now, guildId]);
+      await client.query(
+        "UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2",
+        [now, guildId],
+      );
     });
   }
 
@@ -169,14 +170,13 @@ export class PostgresPacchiRepository {
     const now = nowIso();
     await this.getSettings(guildId);
     await withTransaction(this.pool, async (client) => {
-      for (const emoji of emojis) {
-        await client.query(
-          `INSERT INTO pacchi_emojis (id, guild_id, emoji_key, kind, display, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, 1, $6, $6)
-           ON CONFLICT (guild_id, emoji_key) DO UPDATE SET count = pacchi_emojis.count + 1, display = excluded.display, last_seen_at = excluded.last_seen_at`,
-          [randomUUID(), guildId, emoji.key, emoji.kind, emoji.display, now],
-        );
-      }
-      await client.query("UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2", [now, guildId]);
+      // 同じ絵文字キーは回数を合算し、1回の INSERT にまとめる。
+      const rows = emojis.map((emoji) => ({ ...emoji, count: 1 }));
+      await upsertPacchiEmojis(client, guildId, rows, now);
+      await client.query(
+        "UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2",
+        [now, guildId],
+      );
     });
   }
 
@@ -185,35 +185,32 @@ export class PostgresPacchiRepository {
     const now = nowIso();
     await this.getSettings(guildId);
     await withTransaction(this.pool, async (client) => {
+      // 同じ語彙・ユーザー辞書は回数を合算し、テーブルごとに1回の INSERT にまとめる。
+      const lexiconRows = tokens.map((token) => ({ ...token, count: 1 }));
+      await upsertPacchiLexicon(client, guildId, lexiconRows, now);
+      const dictionaryRows = tokens
+        .filter((token) => token.isProperNoun || token.isOov)
+        .map((token) => ({
+          surface: token.surface,
+          reading: token.reading,
+          reason: token.isProperNoun ? "proper_noun" : "oov",
+          count: 1,
+        }));
+      await upsertPacchiUserDictionaryEntries(client, guildId, dictionaryRows, now);
+
+      // 重複しない base の全組み合わせを共起として1回の INSERT にまとめる。
       const uniqueBases = [...new Set(tokens.map((token) => token.base).filter(Boolean))].sort();
-      for (const token of tokens) {
-        await client.query(
-          `INSERT INTO pacchi_lexicon (id, guild_id, surface, base, reading, pos_json, is_proper_noun, is_oov, source, count, last_seen_at, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10)
-           ON CONFLICT (guild_id, base, pos_json) DO UPDATE SET surface = excluded.surface, reading = excluded.reading, is_proper_noun = excluded.is_proper_noun, is_oov = excluded.is_oov, source = excluded.source, count = pacchi_lexicon.count + 1, last_seen_at = excluded.last_seen_at`,
-          [randomUUID(), guildId, token.surface, token.base, token.reading, JSON.stringify(token.pos), token.isProperNoun, token.isOov, token.source, now],
-        );
-        if (token.isProperNoun || token.isOov) {
-          await client.query(
-            `INSERT INTO pacchi_user_dictionary_entries (id, guild_id, surface, reading, reason, count, last_seen_at, created_at)
-             VALUES ($1, $2, $3, $4, $5, 1, $6, $6)
-             ON CONFLICT (guild_id, surface, reading) DO UPDATE SET reason = excluded.reason, count = pacchi_user_dictionary_entries.count + 1, last_seen_at = excluded.last_seen_at`,
-            [randomUUID(), guildId, token.surface, token.reading, token.isProperNoun ? "proper_noun" : "oov", now],
-          );
-        }
-      }
+      const pairs = [];
       for (let i = 0; i < uniqueBases.length; i += 1) {
         for (let j = i + 1; j < uniqueBases.length; j += 1) {
-          const a = uniqueBases[i]!;
-          const b = uniqueBases[j]!;
-          await client.query(
-            `INSERT INTO pacchi_cooccurrences (id, guild_id, word_a, word_b, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, 1, $5, $5)
-             ON CONFLICT (guild_id, word_a, word_b) DO UPDATE SET count = pacchi_cooccurrences.count + 1, last_seen_at = excluded.last_seen_at`,
-            [randomUUID(), guildId, a <= b ? a : b, a <= b ? b : a, now],
-          );
+          pairs.push({ wordA: uniqueBases[i]!, wordB: uniqueBases[j]!, count: 1 });
         }
       }
-      await client.query("UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2", [now, guildId]);
+      await upsertPacchiCooccurrences(client, guildId, pairs, now);
+      await client.query(
+        "UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2",
+        [now, guildId],
+      );
     });
   }
 
@@ -447,18 +444,45 @@ export class PostgresPacchiRepository {
         const existing = await client.query("SELECT 1 FROM pacchi_settings WHERE guild_id = $1", [guildId]);
         if ((existing.rowCount ?? 0) === 0) await client.query("INSERT INTO pacchi_settings (guild_id, created_at, updated_at) VALUES ($1, $2, $2)", [guildId, now]);
       }
-      for (const word of data.words) await client.query("INSERT INTO pacchi_words (id, guild_id, word, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $5) ON CONFLICT (guild_id, word) DO UPDATE SET count = pacchi_words.count + excluded.count, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, word.word, Math.max(1, word.count), now]);
-      for (const phrase of data.phrases) await client.query("INSERT INTO pacchi_phrases (id, guild_id, phrase, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $5) ON CONFLICT (guild_id, phrase) DO UPDATE SET count = pacchi_phrases.count + excluded.count, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, phrase.phrase, Math.max(1, phrase.count), now]);
-      for (const emoji of data.emojis) await client.query("INSERT INTO pacchi_emojis (id, guild_id, emoji_key, kind, display, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT (guild_id, emoji_key) DO UPDATE SET count = pacchi_emojis.count + excluded.count, display = excluded.display, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, emoji.key, emoji.kind, emoji.display, Math.max(1, emoji.count), now]);
-      for (const token of (data.lexicon ?? []) as PacchiLexiconExportEntry[]) await client.query("INSERT INTO pacchi_lexicon (id, guild_id, surface, base, reading, pos_json, is_proper_noun, is_oov, source, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) ON CONFLICT (guild_id, base, pos_json) DO UPDATE SET surface = excluded.surface, reading = excluded.reading, is_proper_noun = excluded.is_proper_noun, is_oov = excluded.is_oov, source = excluded.source, count = pacchi_lexicon.count + excluded.count, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, token.surface, token.base, token.reading, JSON.stringify(token.pos), token.isProperNoun, token.isOov, token.source, Math.max(1, token.count), now]);
-      for (const co of (data.cooccurrences ?? []) as PacchiCooccurrenceExportEntry[]) {
-        const a = co.wordA <= co.wordB ? co.wordA : co.wordB;
-        const b = co.wordA <= co.wordB ? co.wordB : co.wordA;
-        await client.query("INSERT INTO pacchi_cooccurrences (id, guild_id, word_a, word_b, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (guild_id, word_a, word_b) DO UPDATE SET count = pacchi_cooccurrences.count + excluded.count, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, a, b, Math.max(1, co.count), now]);
-      }
-      for (const entry of (data.userDictionaryEntries ?? []) as PacchiUserDictionaryExportEntry[]) await client.query("INSERT INTO pacchi_user_dictionary_entries (id, guild_id, surface, reading, reason, count, last_seen_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT (guild_id, surface, reading) DO UPDATE SET reason = excluded.reason, count = pacchi_user_dictionary_entries.count + excluded.count, last_seen_at = excluded.last_seen_at", [randomUUID(), guildId, entry.surface, entry.reading, entry.reason, Math.max(1, entry.count), now]);
-      for (const pattern of (data.sentencePatterns ?? []) as PacchiSentencePatternExportEntry[]) await client.query("INSERT INTO pacchi_sentence_patterns (id, guild_id, surface_pattern, slots_json, ending, source_kind, count, safe_level, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (guild_id, surface_pattern) DO UPDATE SET count = pacchi_sentence_patterns.count + excluded.count, safe_level = LEAST(pacchi_sentence_patterns.safe_level, excluded.safe_level)", [randomUUID(), guildId, pattern.surfacePattern, JSON.stringify(pattern.slots), pattern.ending, pattern.sourceKind, Math.max(1, pattern.count), pattern.safeLevel, now]);
-      for (const word of data.ngWords) await client.query("INSERT INTO pacchi_ng_words (id, word, created_at) VALUES ($1, $2, $3) ON CONFLICT (word) DO NOTHING", [randomUUID(), word, now]);
+      // 同じキーの行は回数を合算し、テーブルごとに1回の INSERT にまとめる。
+      const wordRows = data.words.map((word) => ({
+        word: word.word,
+        count: Math.max(1, word.count),
+      }));
+      await upsertPacchiWords(client, guildId, wordRows, now);
+      const phraseRows = data.phrases.map((phrase) => ({
+        phrase: phrase.phrase,
+        count: Math.max(1, phrase.count),
+      }));
+      await upsertPacchiPhrases(client, guildId, phraseRows, now);
+      const emojiRows = data.emojis.map((emoji) => ({
+        key: emoji.key,
+        kind: emoji.kind,
+        display: emoji.display,
+        count: Math.max(1, emoji.count),
+      }));
+      await upsertPacchiEmojis(client, guildId, emojiRows, now);
+      const lexiconRows = (data.lexicon ?? []).map((token) => ({
+        ...token,
+        count: Math.max(1, token.count),
+      }));
+      await upsertPacchiLexicon(client, guildId, lexiconRows, now);
+      const cooccurrenceRows = (data.cooccurrences ?? []).map((co) => ({
+        ...co,
+        count: Math.max(1, co.count),
+      }));
+      await upsertPacchiCooccurrences(client, guildId, cooccurrenceRows, now);
+      const userDictionaryRows = (data.userDictionaryEntries ?? []).map((entry) => ({
+        ...entry,
+        count: Math.max(1, entry.count),
+      }));
+      await upsertPacchiUserDictionaryEntries(client, guildId, userDictionaryRows, now);
+      const patternRows = (data.sentencePatterns ?? []).map((pattern) => ({
+        ...pattern,
+        count: Math.max(1, pattern.count),
+      }));
+      await upsertPacchiSentencePatterns(client, guildId, patternRows, now);
+      await insertPacchiNgWords(client, data.ngWords, now);
     });
     return { words: data.words.length, phrases: data.phrases.length, emojis: data.emojis.length, lexicon: data.lexicon?.length ?? 0, cooccurrences: data.cooccurrences?.length ?? 0, userDictionaryEntries: data.userDictionaryEntries?.length ?? 0, sentencePatterns: data.sentencePatterns?.length ?? 0 };
   }
