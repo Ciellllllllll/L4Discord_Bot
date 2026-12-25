@@ -27,19 +27,103 @@ export type GuildSettingsData = {
   [key: string]: unknown;
 };
 
+export const GUILD_SETTINGS_CACHE_TTL_MS = 30_000;
+
+type GuildSettingsCacheEntry = {
+  value: GuildSettingsData;
+  expiresAt: number;
+};
+
+// Kysely インスタンスごとにキャッシュを分け、テストや複数 DB 間で混ざらないようにする。
+type GuildSettingsCacheState = {
+  entries: Map<string, GuildSettingsCacheEntry>;
+  inFlight: Map<string, Promise<GuildSettingsData>>;
+  generations: Map<string, number>;
+};
+
+const guildSettingsCacheStates = new WeakMap<Kysely<Database>, GuildSettingsCacheState>();
+
+function getGuildSettingsCacheState(db: Kysely<Database>): GuildSettingsCacheState {
+  let state = guildSettingsCacheStates.get(db);
+  if (!state) {
+    state = {
+      entries: new Map(),
+      inFlight: new Map(),
+      generations: new Map(),
+    };
+    guildSettingsCacheStates.set(db, state);
+  }
+  return state;
+}
+
 export async function getGuildSettingsData(
   db: Kysely<Database>,
   guildId: string,
+  now: () => number = Date.now,
 ): Promise<GuildSettingsData> {
-  const row = await db
-    .selectFrom("guild_settings")
-    .selectAll()
-    .where("guild_id", "=", guildId)
-    .executeTakeFirst();
-  if (!row) return {};
-  const d = row.data;
-  const raw = parseSettingsObject(d);
-  return raw as GuildSettingsData;
+  // キャッシュまたは進行中の読み取りを再利用し、なければ DB 読み取りを開始する。
+  const state = getGuildSettingsCacheState(db);
+  const cached = state.entries.get(guildId);
+  if (cached) {
+    if (cached.expiresAt > now()) {
+      return cached.value;
+    }
+    state.entries.delete(guildId);
+  }
+
+  const pending = state.inFlight.get(guildId);
+  if (pending) {
+    return pending;
+  }
+
+  const startGeneration = state.generations.get(guildId) ?? 0;
+  const load = Promise.resolve().then(async () => {
+    const row = await db
+      .selectFrom("guild_settings")
+      .selectAll()
+      .where("guild_id", "=", guildId)
+      .executeTakeFirst();
+    const value = deepFreeze(parseSettingsObject(row?.data)) as GuildSettingsData;
+    // 読み取り中に書き込みで世代が進んだ場合は、古い結果をキャッシュへ戻さない。
+    if ((state.generations.get(guildId) ?? 0) === startGeneration) {
+      state.entries.set(guildId, {
+        value,
+        expiresAt: now() + GUILD_SETTINGS_CACHE_TTL_MS,
+      });
+    }
+    return value;
+  });
+  const clearInFlight = (): void => {
+    if (state.inFlight.get(guildId) === load) {
+      state.inFlight.delete(guildId);
+    }
+  };
+  state.inFlight.set(guildId, load);
+  // 成功時も失敗時も、この読み取り自身が登録した in-flight だけを片付ける。
+  load.then(clearInFlight, clearInFlight);
+  return load;
+}
+
+// キャッシュに渡す値は共有されるため、ネストした配列やオブジェクトまで凍結する。
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    deepFreeze(child);
+  }
+  return Object.freeze(value);
+}
+
+function invalidateGuildSettingsCache(db: Kysely<Database>, guildId: string): void {
+  const state = guildSettingsCacheStates.get(db);
+  if (!state) {
+    return;
+  }
+  // 書き込み前から進行中の読み取りが古い結果をキャッシュしないよう世代を進める。
+  state.generations.set(guildId, (state.generations.get(guildId) ?? 0) + 1);
+  state.entries.delete(guildId);
+  state.inFlight.delete(guildId);
 }
 
 function parseSettingsObject(value: unknown): Record<string, unknown> {
@@ -79,7 +163,10 @@ export async function upsertGuildSettingsData(
         })
         .onConflict((oc) => oc.column("guild_id").doNothing())
         .executeTakeFirst();
-      if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1) return;
+      if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1) {
+        invalidateGuildSettingsCache(db, guildId);
+        return;
+      }
       continue;
     }
     const updated = await db
@@ -92,7 +179,10 @@ export async function upsertGuildSettingsData(
       .where("guild_id", "=", guildId)
       .where("revision", "=", existing.revision)
       .executeTakeFirst();
-    if (Number(updated.numUpdatedRows ?? 0) === 1) return;
+    if (Number(updated.numUpdatedRows ?? 0) === 1) {
+      invalidateGuildSettingsCache(db, guildId);
+      return;
+    }
   }
   throw new Error(`guild settings concurrent update retry exhausted for guild ${guildId}`);
 }
