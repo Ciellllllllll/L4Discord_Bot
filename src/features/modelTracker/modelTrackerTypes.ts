@@ -14,6 +14,11 @@ export type TrackedModel = {
   decisionContext?: string;
 };
 
+// 1回の確認の中で、同じ ID の情報源の取得結果を1回だけ取得して共有するキャッシュ。
+export type SharedSourceModels = {
+  get(sourceId: string, fetch: () => Promise<TrackedModel[]>): Promise<TrackedModel[]>;
+};
+
 // モデル一覧を取得できる情報源。新しい情報源は、この形のオブジェクトを1つ作って一覧に足す。
 export type ModelTrackerSource = {
   id: string;
@@ -25,5 +30,9 @@ export type ModelTrackerSource = {
   stage?: "leak" | "release";
   // 応答が大きい、または相手のサイトに負荷をかけたくない情報源。確認の間隔を長くする。
   isInfrequent?: boolean;
-  fetchModels(signal: AbortSignal, isBaselineDone?: boolean): Promise<TrackedModel[]>;
+  fetchModels(
+    signal: AbortSignal,
+    isBaselineDone?: boolean,
+    sharedModels?: SharedSourceModels,
+  ): Promise<TrackedModel[]>;
 };
