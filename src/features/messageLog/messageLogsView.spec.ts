@@ -1,10 +1,66 @@
 import assert from "node:assert/strict";
+import type { Pool } from "pg";
 import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import { ensurePostgresMessageLogsSchema } from "./messageLogsSchema.js";
 import { prepareMessageAttachmentStorePostgres } from "./messageAttachmentArchive.js";
 import type { SearchSession } from "./messageLogFilters.js";
 import { buildExportTextPostgres, fetchLogsForExportPostgres, searchMessageLogsPostgres } from "./messageLogRepository.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
+
+async function insertExportLog(
+  pool: Pool,
+  entry: { logType: string; guildId: string; messageId: string; content: string; time: string },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO message_logs
+     (log_type, guild_id, channel_id, user_id, user_name, content, attachments, attachments_json, time, message_id, author_id, author_tag, author_display_name, created_at, embeds_json, reply_ref_json, attachment_count)
+     VALUES ($1, $2, $3, $4, 'user#1', $5, '[]', '[]', $6, $7, $4, 'user#1', '表示名', $6, '[]', NULL, 0)`,
+    [entry.logType, entry.guildId, "323456789012345678", "323456789012345678", entry.content, entry.time, entry.messageId],
+  );
+}
+
+async function insertStoredAttachment(
+  pool: Pool,
+  entry: { guildId: string; messageId: string; attachmentId: string; filename: string; sizeBytes: number },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO message_log_attachment_files
+     (guild_id, message_id, attachment_id, filename, content_type, size_bytes, kind, storage_relpath, sha256_hex, source_url, fetched_at)
+     VALUES ($1, $2, $3, $4, 'text/plain', $5, 'file', $6, NULL, NULL, $7)`,
+    [
+      entry.guildId,
+      entry.messageId,
+      entry.attachmentId,
+      entry.filename,
+      entry.sizeBytes,
+      `files/${entry.filename}`,
+      "2026-07-11T00:00:00.000Z",
+    ],
+  );
+}
+
+function buildExportSession(guildId: string): SearchSession {
+  return {
+    id: "spec-export",
+    ownerId: "999999999999999999",
+    guildId,
+    keyword: "",
+    userId: null,
+    channelId: null,
+    fromIso: null,
+    toIso: null,
+    attachmentsOnly: false,
+    page: 0,
+    createdAt: Date.now(),
+    lastTouchedAt: Date.now(),
+  };
+}
+
+function findExportEntry(text: string, marker: string): string {
+  const entry = text.split("\n\n----------------------------------------\n\n").find((part) => part.includes(marker));
+  assert.ok(entry, `missing export entry: ${marker}`);
+  return entry;
+}
 
 async function run(): Promise<void> {
   const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "messageLogsView.spec.ts");
@@ -44,6 +100,170 @@ async function run(): Promise<void> {
     assert.equal(exported.total, 1);
     assert.match(content, /PostgreSQLのログ/);
     assert.match(content, /423456789012345678/);
+
+    const guildA = "123456789012345678";
+    const guildB = "223456789012345678";
+    const messageOne = "423456789012345102";
+    const messageFour = "423456789012345104";
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345101",
+      content: "export-a-none",
+      time: "2026-07-11T00:00:01.000Z",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: messageOne,
+      content: "export-a-one",
+      time: "2026-07-11T00:00:02.000Z",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345103",
+      content: "export-a-multi",
+      time: "2026-07-11T00:00:03.000Z",
+    });
+    await insertExportLog(pool, {
+      logType: "edit",
+      guildId: guildA,
+      messageId: messageFour,
+      content: "export-a-edit",
+      time: "2026-07-11T00:00:04.000Z",
+    });
+    await insertExportLog(pool, {
+      logType: "delete",
+      guildId: guildA,
+      messageId: messageFour,
+      content: "export-a-delete",
+      time: "2026-07-11T00:00:05.000Z",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildB,
+      messageId: messageOne,
+      content: "export-b-same",
+      time: "2026-07-11T00:00:06.000Z",
+    });
+    await insertStoredAttachment(attachmentPool, {
+      guildId: guildA,
+      messageId: messageOne,
+      attachmentId: "att-a2",
+      filename: "a2.txt",
+      sizeBytes: 100,
+    });
+    await insertStoredAttachment(attachmentPool, {
+      guildId: guildA,
+      messageId: "423456789012345103",
+      attachmentId: "att-z",
+      filename: "z.txt",
+      sizeBytes: 200,
+    });
+    await insertStoredAttachment(attachmentPool, {
+      guildId: guildA,
+      messageId: "423456789012345103",
+      attachmentId: "att-a",
+      filename: "a.txt",
+      sizeBytes: 300,
+    });
+    await insertStoredAttachment(attachmentPool, {
+      guildId: guildA,
+      messageId: messageFour,
+      attachmentId: "att-shared",
+      filename: "shared.txt",
+      sizeBytes: 400,
+    });
+    await insertStoredAttachment(attachmentPool, {
+      guildId: guildB,
+      messageId: messageOne,
+      attachmentId: "att-b",
+      filename: "b.txt",
+      sizeBytes: 500,
+    });
+
+    const sessionA = buildExportSession(guildA);
+    const sessionB = buildExportSession(guildB);
+    const fetchedA = await fetchLogsForExportPostgres(
+      pool,
+      sessionA,
+      "999999999999999999",
+      50,
+    );
+    const fetchedB = await fetchLogsForExportPostgres(
+      pool,
+      sessionB,
+      "999999999999999999",
+      50,
+    );
+    const combinedRows = [...fetchedA.rows, ...fetchedB.rows];
+
+    // 添付照合クエリの回数を数える
+    let attachmentQueryCount = 0;
+    const countedAttachmentPool = new Proxy(attachmentPool, {
+      get(target, property, receiver) {
+        if (property === "query") {
+          return (text: string, values?: unknown[]) => {
+            attachmentQueryCount += 1;
+            return target.query(text, values);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    const exportText = await buildExportTextPostgres(
+      countedAttachmentPool,
+      sessionA,
+      combinedRows,
+      combinedRows.length,
+    );
+
+    // 複数メッセージの添付が混ざらず、1メッセージの複数添付はattachment_id順に並ぶ
+    assert.equal(attachmentQueryCount, 1);
+    const entryNone = findExportEntry(exportText, "export-a-none");
+    assert.doesNotMatch(entryNone, /保存済み添付:/);
+    const entryOne = findExportEntry(exportText, "export-a-one");
+    assert.match(entryOne, /保存済み添付:\n {2}- a2\.txt: files\/a2\.txt \(100 B\)/);
+    assert.doesNotMatch(entryOne, /b\.txt|a\.txt|z\.txt|shared\.txt/);
+    const entryMulti = findExportEntry(exportText, "export-a-multi");
+    assert.match(
+      entryMulti,
+      /保存済み添付:\n {2}- a\.txt: files\/a\.txt \(300 B\)\n {2}- z\.txt: files\/z\.txt \(200 B\)/,
+    );
+    assert.doesNotMatch(entryMulti, /a2\.txt|b\.txt|shared\.txt/);
+
+    // 同じメッセージの編集ログと削除ログの両方に添付が付く
+    const entryEdit = findExportEntry(exportText, "export-a-edit");
+    const entryDelete = findExportEntry(exportText, "export-a-delete");
+    assert.match(entryEdit, /保存済み添付:\n {2}- shared\.txt: files\/shared\.txt \(400 B\)/);
+    assert.match(entryDelete, /保存済み添付:\n {2}- shared\.txt: files\/shared\.txt \(400 B\)/);
+
+    // 別サーバーで同じmessage_idの添付が混ざらない
+    const entryB = findExportEntry(exportText, "export-b-same");
+    assert.match(entryB, /保存済み添付:\n {2}- b\.txt: files\/b\.txt \(500 B\)/);
+    assert.doesNotMatch(entryB, /a2\.txt|a\.txt|z\.txt|shared\.txt/);
+
+    // 行数が少なくても照合は1クエリで、対象がなければクエリを出さない
+    const singleRow = fetchedA.rows.find((row) => row.content === "export-a-one");
+    assert.ok(singleRow);
+    attachmentQueryCount = 0;
+    await buildExportTextPostgres(countedAttachmentPool, sessionA, [singleRow], 1);
+    assert.equal(attachmentQueryCount, 1);
+    attachmentQueryCount = 0;
+    const emptyExport = await buildExportTextPostgres(countedAttachmentPool, sessionA, [], 0);
+    assert.equal(attachmentQueryCount, 0);
+    assert.doesNotMatch(emptyExport, /保存済み添付:/);
+
+    // poolが未指定なら照合せず添付を出力しない
+    const noPoolExport = await buildExportTextPostgres(
+      undefined,
+      sessionA,
+      fetchedA.rows,
+      fetchedA.total,
+    );
+    assert.doesNotMatch(noPoolExport, /保存済み添付:/);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(logSchema)} CASCADE`);
     await attachmentPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(attachmentSchema)} CASCADE`);
