@@ -191,3 +191,67 @@ test("markReleased sends no query for an empty list", async () => {
   assert.match(queries[0]!.sql, /^UPDATE model_tracker_models SET released_at/);
   assert.deepEqual(queries[0]!.params, [["xai:grok-5"]]);
 });
+
+test("recordBaselinedSourceModelsBatch inserts multiple sources in one query with first-source priority", async () => {
+  const shared = trackedModel("google", "gemini-9");
+  const firstOnly = trackedModel("xai", "grok-5");
+  const secondOnly = trackedModel("meta", "muse-2");
+  const { pool, queries } = createFakePool((sql, params) => {
+    assert.match(sql, /^INSERT INTO model_tracker_models \(model_key, vendor, model_id, source_id\)/);
+    assert.match(sql, /FROM unnest\(\$1::text\[\], \$2::text\[\], \$3::text\[\], \$4::text\[\]\)/);
+    assert.match(sql, /ON CONFLICT \(model_key\) DO NOTHING RETURNING model_key, source_id$/);
+    assert.deepEqual(params[0], [firstOnly.key, shared.key, secondOnly.key]);
+    assert.deepEqual(params[3], ["source-a", "source-a", "source-b"]);
+    return {
+      rows: [
+        { model_key: secondOnly.key, source_id: "source-b" },
+        { model_key: shared.key, source_id: "source-a" },
+        { model_key: firstOnly.key, source_id: "source-a" },
+      ],
+      rowCount: 3,
+    };
+  });
+  const repo = new PostgresModelTrackerRepository(pool);
+
+  const recorded = await repo.recordBaselinedSourceModelsBatch([
+    { sourceId: "source-a", models: [firstOnly, shared] },
+    { sourceId: "source-b", models: [shared, secondOnly] },
+  ]);
+
+  // 同じ model_key は先の情報源だけに渡り、DB が返した順ではなく元の並び順で復元する
+  assert.equal(queries.length, 1);
+  assert.deepEqual(recorded.get("source-a"), [firstOnly, shared]);
+  assert.deepEqual(recorded.get("source-b"), [secondOnly]);
+  assert.equal(recorded.has("source-c"), false);
+});
+
+test("recordBaselinedSourceModelsBatch returns only models inserted by this query", async () => {
+  const existing = trackedModel("google", "gemini-8");
+  const added = trackedModel("xai", "grok-5");
+  const { pool, queries } = createFakePool(() => ({
+    rows: [{ model_key: added.key, source_id: "source-a" }],
+    rowCount: 1,
+  }));
+  const repo = new PostgresModelTrackerRepository(pool);
+
+  const recorded = await repo.recordBaselinedSourceModelsBatch([
+    { sourceId: "source-a", models: [existing, added] },
+  ]);
+
+  assert.equal(queries.length, 1);
+  assert.deepEqual(recorded.get("source-a"), [added]);
+});
+
+test("recordBaselinedSourceModelsBatch returns an empty map without querying for empty input", async () => {
+  const { pool, queries } = createFakePool(() => {
+    throw new Error("unexpected query");
+  });
+  const repo = new PostgresModelTrackerRepository(pool);
+
+  assert.equal((await repo.recordBaselinedSourceModelsBatch([])).size, 0);
+  assert.equal(
+    (await repo.recordBaselinedSourceModelsBatch([{ sourceId: "source-a", models: [] }])).size,
+    0,
+  );
+  assert.equal(queries.length, 0);
+});

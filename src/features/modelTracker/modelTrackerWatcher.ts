@@ -83,10 +83,7 @@ async function recordFetchedModels(
   rejectedCache: RejectedCandidateCache,
 ): Promise<RecordedModels> {
   const recorded: RecordedModels = {
-    newModels: [],
-    releases: [],
-    baselineReleases: [],
-    structuredModelKeys: new Set(),
+    newModels: [], releases: [], baselineReleases: [], structuredModelKeys: new Set(),
   };
   const failedReleaseSourceIds = sources
     .filter(
@@ -97,6 +94,24 @@ async function recordFetchedModels(
       ),
     )
     .map(({ id }) => id);
+  // 全情報源がベースライン済みなら記録を1回の INSERT にまとめ、失敗時は逐次記録へ戻す
+  let batchedModels: Map<string, TrackedModel[]> | null = null;
+  if (baselineStates.every(Boolean)) {
+    const batchEntries = sources.flatMap((source, index) => {
+      const result = results[index]!;
+      const models = result.status === "rejected"
+        ? []
+        : result.value.filter((model) => !rejectedCache.has(source.id, model));
+      const modelsToRecord = models.filter((model) => source.stage === "leak" || !model.isOldModel);
+      return modelsToRecord.length > 0 ? [{ sourceId: source.id, models: modelsToRecord }] : [];
+    });
+    if (batchEntries.length > 0) {
+      batchedModels = await repo.recordBaselinedSourceModelsBatch(batchEntries).catch((err) => {
+        ctx.log.warn({ err }, "model tracker batch record failed");
+        return null;
+      });
+    }
+  }
   for (let i = 0; i < sources.length; i += 1) {
     const source = sources[i]!;
     const result = results[i]!;
@@ -147,12 +162,11 @@ async function recordFetchedModels(
           ...new Set([...oldModels.map((model) => model.key), ...baselineCodenameKeys]),
         ];
       }
-      const addedModels = await repo.recordSourceModels(
-        source.id,
-        modelsToRecord,
-        isBaselineDone,
-        releasedKeysOnBaseline,
-      );
+      const addedModels = batchedModels
+        ? batchedModels.get(source.id) ?? []
+        : await repo.recordSourceModels(
+          source.id, modelsToRecord, isBaselineDone, releasedKeysOnBaseline,
+        );
       const newModels = addedModels.filter((model) => !model.isOldModel);
       recorded.newModels.push({ source, models: newModels });
       // 2回目以降の LEAK で新しく公開済みと分かった古いモデルには印を付ける。

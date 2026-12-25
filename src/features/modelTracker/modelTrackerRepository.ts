@@ -173,6 +173,67 @@ export class PostgresModelTrackerRepository {
     return models.filter((model) => insertedKeys.has(model.key));
   }
 
+  /**
+   * ベースライン済みの複数情報源のモデルを、1回の INSERT でまとめて記録する。
+   * 同じモデルが複数の情報源にある場合は、entries の先頭の情報源を優先する。
+   * 返り値は、情報源 ID ごとに新しく記録したモデルの一覧。
+   */
+  async recordBaselinedSourceModelsBatch(
+    entries: readonly {
+      sourceId: string;
+      models: readonly TrackedModel[];
+    }[],
+  ): Promise<Map<string, TrackedModel[]>> {
+    // 入力の順（情報源の優先順位）で model_key の先勝ちにする。
+    // 先に重複を除くので、1回の INSERT 文の中でも同じ model_key が重ならない
+    const seenKeys = new Set<string>();
+    const candidates: { sourceId: string; model: TrackedModel }[] = [];
+    for (const { sourceId, models } of entries) {
+      for (const model of models) {
+        if (seenKeys.has(model.key)) {
+          continue;
+        }
+        seenKeys.add(model.key);
+        candidates.push({ sourceId, model });
+      }
+    }
+    const insertedBySource = new Map<string, TrackedModel[]>();
+    if (candidates.length === 0) {
+      return insertedBySource;
+    }
+
+    // まだ記録の無いモデルだけが挿入され、RETURNING で情報源 ID とともに返る
+    const inserted = await this.pool.query<{ model_key: string; source_id: string }>(`
+      INSERT INTO model_tracker_models (model_key, vendor, model_id, source_id)
+      SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+        AS model(model_key, vendor, model_id, source_id)
+      ON CONFLICT (model_key) DO NOTHING
+      RETURNING model_key, source_id
+    `, [
+      candidates.map(({ model }) => model.key),
+      candidates.map(({ model }) => model.vendor),
+      candidates.map(({ model }) => model.modelId),
+      candidates.map(({ sourceId }) => sourceId),
+    ]);
+
+    // RETURNING の行を情報源ごとに戻し、元のモデルの並び順のまま返す
+    const insertedKeysBySource = new Map<string, Set<string>>();
+    for (const row of inserted.rows) {
+      const keys = insertedKeysBySource.get(row.source_id) ?? new Set<string>();
+      keys.add(row.model_key);
+      insertedKeysBySource.set(row.source_id, keys);
+    }
+    for (const { sourceId, model } of candidates) {
+      if (!insertedKeysBySource.get(sourceId)?.has(model.key)) {
+        continue;
+      }
+      const models = insertedBySource.get(sourceId) ?? [];
+      models.push(model);
+      insertedBySource.set(sourceId, models);
+    }
+    return insertedBySource;
+  }
+
   /** その情報源の初回の取得（既存モデルの記録）が済んでいるか。 */
   async hasBaseline(sourceId: string): Promise<boolean> {
     if (this.baselinedSourceIds.has(sourceId)) {
