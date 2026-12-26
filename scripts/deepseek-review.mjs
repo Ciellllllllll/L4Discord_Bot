@@ -10,9 +10,9 @@ import { httpError, mapWithLimit, PermanentError, withRetry } from "./deepseekRe
 import { applyVerdicts, buildVerifiedReview, formatFiles, packFiles, selectRelatedFiles } from "./deepseekVerify.mjs";
 
 const {
-  DEEPSEEK_API_KEY,
-  DEEPSEEK_MODEL = "deepseek-flash",
-  DEEPSEEK_REASONING_EFFORT = "high",
+  OPENCODE_API_KEY,
+  OPENCODE_MODEL = "deepseek-v4.1-flash",
+  OPENCODE_REASONING_EFFORT = "high",
 
   GITHUB_TOKEN,
   GITHUB_REPOSITORY,
@@ -34,10 +34,10 @@ const {
   MAX_REVIEW_COMMENTS = "80",
   // 思考モードでは推論トークンもこの上限に含まれる。小さいと推論だけで使い切り本文が空になるため、
   // high の公式既定値（64K）より余裕を持たせる
-  MAX_DEEPSEEK_TOKENS = "131072",
+  MAX_OPENCODE_TOKENS = "131072",
   // ワークフローのステップ上限（60分）に達すると外部から強制終了され失敗通知が送れないため、
   // それより前にスクリプト自身で打ち切って通知できるようにする
-  DEEPSEEK_TIMEOUT_MINUTES = "55",
+  OPENCODE_TIMEOUT_MINUTES = "55",
 } = process.env;
 
 // 不正な値だと上限の比較が効かなくなったり、読み込み時点で例外になって失敗通知まで届かなかったりするため、
@@ -51,8 +51,8 @@ const maxDiffChars = positiveNumber(MAX_DIFF_CHARS, 180_000);
 const maxRepositoryChars = positiveNumber(MAX_REPOSITORY_CHARS, 350_000);
 const maxContextChars = positiveNumber(MAX_CONTEXT_CHARS, 200_000);
 const maxReviewComments = positiveNumber(MAX_REVIEW_COMMENTS, 80);
-const maxDeepSeekTokens = positiveNumber(MAX_DEEPSEEK_TOKENS, 131_072);
-const deepSeekTimeoutMinutes = Math.min(positiveNumber(DEEPSEEK_TIMEOUT_MINUTES, 55), 55);
+const maxDeepSeekTokens = positiveNumber(MAX_OPENCODE_TOKENS, 131_072);
+const deepSeekTimeoutMinutes = Math.min(positiveNumber(OPENCODE_TIMEOUT_MINUTES, 55), 55);
 // GitHub と Discord への通信は、締め切り後の投稿や失敗通知もできるよう個別の上限にする
 const shortRequestTimeoutMs = 30_000;
 // 一度に多くの検証を送るとレート制限にかかるため、同時に送る数を抑える
@@ -71,7 +71,7 @@ const scriptDeadline = AbortSignal.timeout(deepSeekTimeoutMinutes * 60_000);
 // 必須設定の検証は main() の中で行う。読み込み時点で例外にすると main().catch の失敗通知まで届かないため、
 // ここでは不足している名前を集めるだけにし、以降の初期化も値がなくても例外にならないようにする
 const missingRequiredEnv = Object.entries({
-  DEEPSEEK_API_KEY,
+  OPENCODE_API_KEY,
   GITHUB_TOKEN,
   GITHUB_REPOSITORY,
   GITHUB_EVENT_NAME,
@@ -381,15 +381,17 @@ async function requestDeepSeekReview(messages) {
 }
 
 async function requestDeepSeekJson(messages, isValid) {
+  // OpenCode Go は会話ごとに変わらない ID を求めるため、再試行でも同じ ID を使う
+  const sessionId = randomUUID();
   try {
     return await withRetry(async () => {
-      const result = await requestDeepSeekOnce(messages);
-      if (!isValid(result)) throw new Error("DeepSeek response did not match the expected format.");
+      const result = await requestDeepSeekOnce(messages, sessionId);
+      if (!isValid(result)) throw new Error("AI response did not match the expected format.");
       return result;
-    }, { signal: scriptDeadline, label: "DeepSeek API" });
+    }, { signal: scriptDeadline, label: "OpenCode Go API" });
   } catch (error) {
     if (scriptDeadline.aborted) {
-      throw new Error(`DeepSeek review timed out after ${deepSeekTimeoutMinutes} minutes (DEEPSEEK_TIMEOUT_MINUTES).`, { cause: error });
+      throw new Error(`AI review timed out after ${deepSeekTimeoutMinutes} minutes (OPENCODE_TIMEOUT_MINUTES).`, { cause: error });
     }
     throw error;
   }
@@ -456,21 +458,22 @@ function buildReviewMessages(diffText, reviewAll, repositoryText, changedFilesTe
   ];
 }
 
-async function requestDeepSeekOnce(messages) {
-  const response = await fetch("https://api.deepseek.com/chat/completions", {
+// OpenCode Go（定額プラン）の OpenAI 互換 API へ1回だけ送り、応答の JSON を返す
+async function requestDeepSeekOnce(messages, sessionId) {
+  const response = await fetch("https://opencode.ai/inference/go/openai/v1/chat/completions", {
     method: "POST",
     // 応答ヘッダー待ちとストリーミング受信の両方を締め切りで中断する
     signal: scriptDeadline,
     headers: {
-      Authorization: `Bearer ${DEEPSEEK_API_KEY}`,
+      Authorization: `Bearer ${OPENCODE_API_KEY}`,
       "Content-Type": "application/json",
+      // OpenCode Go の利用条件として、独自の名前と会話の ID を送る（ID がないと 400 で拒否される）
+      "User-Agent": "l4-code-review/1.0",
+      "x-opencode-session": sessionId,
     },
     body: JSON.stringify({
-      model: DEEPSEEK_MODEL,
-      thinking: {
-        type: "enabled",
-      },
-      reasoning_effort: DEEPSEEK_REASONING_EFFORT,
+      model: OPENCODE_MODEL,
+      reasoning_effort: OPENCODE_REASONING_EFFORT,
       response_format: {
         type: "json_object",
       },
@@ -487,26 +490,26 @@ async function requestDeepSeekOnce(messages) {
 
   if (!response.ok) {
     const text = await response.text();
-    throw httpError("DeepSeek API", response.status, text);
+    throw httpError("OpenCode Go API", response.status, text);
   }
 
   const { content, finishReason, usage } = await readDeepSeekStream(response);
-  console.log(`DeepSeek finish_reason=${finishReason ?? "unknown"} usage=${JSON.stringify(usage ?? {})}`);
+  console.log(`AI finish_reason=${finishReason ?? "unknown"} usage=${JSON.stringify(usage ?? {})}`);
 
   // 出力上限とコンテンツフィルタは、同じ入力で再試行しても変わりにくく費用だけかかる
   if (finishReason === "length") {
-    throw new PermanentError(`DeepSeek response was truncated by max_tokens (${maxDeepSeekTokens}). usage=${JSON.stringify(usage ?? {})}`);
+    throw new PermanentError(`AI response was truncated by max_tokens (${maxDeepSeekTokens}). usage=${JSON.stringify(usage ?? {})}`);
   }
   if (finishReason === "content_filter") {
-    throw new PermanentError("DeepSeek stopped by content filter.");
+    throw new PermanentError("AI stopped by content filter.");
   }
   // 資源不足・中断などで途中まで返った本文や、終了理由が届く前に接続が閉じた場合は、
   // 未完成の出力をレビューとして投稿しないよう理由を明示して失敗にする
   if (finishReason !== "stop") {
-    throw new Error(`DeepSeek stopped before completing the review. finish_reason=${finishReason} usage=${JSON.stringify(usage ?? {})}`);
+    throw new Error(`AI stopped before completing the review. finish_reason=${finishReason} usage=${JSON.stringify(usage ?? {})}`);
   }
   if (!content) {
-    throw new Error(`DeepSeek returned empty content. usage=${JSON.stringify(usage ?? {})}`);
+    throw new Error(`AI returned empty content. usage=${JSON.stringify(usage ?? {})}`);
   }
 
   return extractJson(content);
@@ -542,7 +545,7 @@ function emitPushAnnotations(comments) {
       `::${level}`,
       ` file=${escapeWorkflowCommandProperty(comment.path)}`,
       `,line=${comment.line}`,
-      `,title=${escapeWorkflowCommandProperty(`DeepSeek ${formatSeverityLabel(comment.severity)}: ${comment.title}`)}`,
+      `,title=${escapeWorkflowCommandProperty(`AI ${formatSeverityLabel(comment.severity)}: ${comment.title}`)}`,
       `::${escapeWorkflowCommandData(comment.body)}`,
     ].join("");
 
@@ -580,11 +583,11 @@ function writeStepSummary(review, comments, reviewAll) {
   });
 
   const summary = [
-    "# DeepSeekコードレビュー",
+    "# AIコードレビュー",
     "",
     `対象範囲: \`${reviewAll ? "リポジトリ全体" : "差分"}\``,
-    `モデル: \`${DEEPSEEK_MODEL}\``,
-    `推論強度: \`${DEEPSEEK_REASONING_EFFORT}\``,
+    `モデル: \`${OPENCODE_MODEL}\``,
+    `推論強度: \`${OPENCODE_REASONING_EFFORT}\``,
     `リスク: \`${formatRiskLabel(review.risk_level)}\``,
     `実行ログ: ${getRunUrl()}`,
     "",
@@ -656,8 +659,8 @@ async function postToDiscord(content, embed) {
 
 async function notifyDiscord(review, comments, reviewAll) {
   const content = review.risk_level === "unknown"
-    ? "DeepSeekによるコードレビューで、確かめきれなかった部分があります。"
-    : "DeepSeekによるコードレビューが完了しました。";
+    ? "AIによるコードレビューで、確かめきれなかった部分があります。"
+    : "AIによるコードレビューが完了しました。";
   await postToDiscord(content, {
     title: "Pushレビュー",
     url: getRunUrl(),
@@ -668,7 +671,7 @@ async function notifyDiscord(review, comments, reviewAll) {
       { name: "ブランチ", value: GITHUB_REF_NAME || "unknown", inline: true },
       { name: "リスク", value: formatRiskLabel(review.risk_level), inline: true },
       { name: "コメント数", value: String(comments.length), inline: true },
-      { name: "モデル", value: DEEPSEEK_MODEL, inline: true },
+      { name: "モデル", value: OPENCODE_MODEL, inline: true },
       { name: "実行モード", value: reviewAll ? "Push / リポジトリ全体" : "Push / 差分", inline: true },
     ],
   });
@@ -725,7 +728,7 @@ async function runReview(files, reviewAll) {
   writeStepSummary(review, verified.confirmed, reviewAll);
   await notifyDiscord(review, verified.confirmed, reviewAll);
 
-  console.log(`DeepSeek review completed. scope=${reviewAll ? "repository" : "diff"} comments=${verified.confirmed.length} rejected=${verified.rejected.length} unverified=${verified.unverified.length} dropped=${dropped}`);
+  console.log(`AI review completed. scope=${reviewAll ? "repository" : "diff"} comments=${verified.confirmed.length} rejected=${verified.rejected.length} unverified=${verified.unverified.length} dropped=${dropped}`);
 }
 
 async function main() {
@@ -752,12 +755,12 @@ async function notifyReviewFailure(error) {
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
-      ["## DeepSeek レビュー失敗", "", "```text", message, "```", ""].join("\n"),
+      ["## AI レビュー失敗", "", "```text", message, "```", ""].join("\n"),
       "utf8",
     );
   }
 
-  await postToDiscord("DeepSeekによるコードレビューに失敗しました。", {
+  await postToDiscord("AIによるコードレビューに失敗しました。", {
     title: "レビュー失敗",
     url: getRunUrl(),
     color: 0xe74c3c,
@@ -765,7 +768,7 @@ async function notifyReviewFailure(error) {
     fields: [
       { name: "リポジトリ", value: GITHUB_REPOSITORY || "unknown", inline: true },
       { name: "ブランチ", value: GITHUB_REF_NAME || "unknown", inline: true },
-      { name: "モデル", value: DEEPSEEK_MODEL, inline: true },
+      { name: "モデル", value: OPENCODE_MODEL, inline: true },
     ],
   });
 }
