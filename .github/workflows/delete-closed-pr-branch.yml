@@ -1,0 +1,40 @@
+name: Delete closed PR branch
+
+# マージ時の削除は、リポジトリ設定（Automatically delete head branches）が行う。
+# ここでは、マージせずにクローズした PR のブランチだけを削除する。
+# pull_request はコンフリクト中の PR で動かないため、pull_request_target を使う。
+# 書き込み権限を持つので、PR のコードは checkout も実行もしない。
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  delete-branch:
+    # fork からの PR は、ブランチが別のリポジトリにあるため対象外にする
+    if: >-
+      github.event.pull_request.merged == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete head branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -Eeuo pipefail
+
+          # Dependabot や gh pr close --delete-branch が先に削除した場合は、何もしない
+          remote_ref="$(git ls-remote "https://github.com/${GH_REPO}.git" "refs/heads/${HEAD_REF}")"
+          if [[ -z "$remote_ref" ]]; then
+            echo "Branch is already deleted: ${HEAD_REF}"
+            exit 0
+          fi
+
+          gh api --method DELETE "repos/${GH_REPO}/git/refs/heads/${HEAD_REF}"
+          echo "Deleted branch: ${HEAD_REF}"
