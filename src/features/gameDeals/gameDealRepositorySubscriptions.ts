@@ -59,20 +59,33 @@ export class GameDealRepositorySubscriptions {
     return result.rows.map(toSub);
   }
 
-  async updateSubscriptionSeen(hit: GameDealSubscriptionHit): Promise<{ shouldNotify: boolean }> {
-    const shouldNotify = hit.subscription.lastStateKey !== hit.stateKey;
+  // 割引中の購読をまとめて1回で更新し、前回から割引の内容が変わった（通知が必要な）ものを返す。
+  async updateSubscriptionsSeen(hits: GameDealSubscriptionHit[]): Promise<GameDealSubscriptionHit[]> {
+    if (hits.length === 0) {
+      return [];
+    }
+
+    const isChanged = (hit: GameDealSubscriptionHit) => hit.subscription.lastStateKey !== hit.stateKey;
     await this.pool.query(
       `
-      UPDATE game_deal_subscriptions
-      SET title = $1,
-          last_state_key = $2,
-          last_notified_at = CASE WHEN $3 THEN $4 ELSE last_notified_at END,
-          updated_at = $4
-      WHERE id = $5
+      UPDATE game_deal_subscriptions AS subscription
+      SET title = seen.title,
+          last_state_key = seen.state_key,
+          last_notified_at = CASE WHEN seen.should_notify THEN $5 ELSE subscription.last_notified_at END,
+          updated_at = $5
+      FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[])
+        AS seen(id, title, state_key, should_notify)
+      WHERE subscription.id = seen.id
     `,
-      [hit.title, hit.stateKey, shouldNotify, nowIso(), hit.subscription.id],
+      [
+        hits.map((hit) => hit.subscription.id),
+        hits.map((hit) => hit.title),
+        hits.map((hit) => hit.stateKey),
+        hits.map(isChanged),
+        nowIso(),
+      ],
     );
-    return { shouldNotify };
+    return hits.filter(isChanged);
   }
 
   async createNotification(subscriptionId: string, userId: string): Promise<string> {
