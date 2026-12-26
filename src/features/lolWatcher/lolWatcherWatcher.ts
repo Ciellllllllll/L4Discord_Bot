@@ -272,7 +272,6 @@ async function handleCompletedGame(
   account: LolWatcherApiAccount,
   game: LolWatcherCompletedGame,
 ): Promise<boolean> {
-  if (await repo.hasNotification(accountKeyNorm, game.gameId)) return false;
   const active = await findActiveGameForCompleted(repo, accountKeyNorm, game.gameId);
   let completed: boolean;
   if (active) {
@@ -365,7 +364,11 @@ export async function scanLolWatcher(
     activePuuids.add(fetched.state.account.puuid);
 
     const completedIds = new Set(fetched.state.completedGames.map((game) => game.gameId));
+    const notifiedIds = await repo.listNotifiedGameIds(watchAccount.accountKeyNorm, [...completedIds]);
     for (const completed of fetched.state.completedGames) {
+      if (notifiedIds.has(completed.gameId)) {
+        continue;
+      }
       if (
         await handleCompletedGame(
           ctx,
