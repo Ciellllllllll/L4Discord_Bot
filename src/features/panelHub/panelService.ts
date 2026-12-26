@@ -18,7 +18,6 @@ import { tryDeleteBotPanelMessage } from "../panels/panelDiscordOps.js";
 import {
   createPendingPanelState,
   deletePanelMessageRow,
-  findPanelMessageRow,
   insertPanelMessageRow,
   listPanelMessageRows,
   savePanelMessageRow,
@@ -183,19 +182,21 @@ export async function resetPanelMessagesAndReconcile(ctx: PanelHubDeps, guildId:
   const pairMap = new Map(buildExpectedPanels(settings).map((panel) => [panel.kind, panel.channelId]));
 
   if (guild) {
-    for (const kind of [...MANAGED_PANEL_KINDS]) {
-      const existing = await findPanelMessageRow(ctx, guildId, kind);
-      if (existing?.message_id) {
-        await tryDeleteBotPanelMessage(ctx, guild, existing.channel_id, existing.message_id);
+    for (const row of await listPanelMessageRows(ctx, guildId, MANAGED_PANEL_KINDS)) {
+      if (row.message_id) {
+        await tryDeleteBotPanelMessage(ctx, guild, row.channel_id, row.message_id);
       }
     }
   }
 
+  // Discord の投稿を消している間に行が変わることがあるので、更新の直前にまとめて読み直す。
+  const currentRows = await listPanelMessageRows(ctx, guildId, MANAGED_PANEL_KINDS);
+  const rowsByKind = new Map(currentRows.map((row) => [row.panel_kind, row]));
   const pending = createPendingPanelState();
 
   for (const kind of [...MANAGED_PANEL_KINDS]) {
     const ch = pairMap.get(kind);
-    const existing = await findPanelMessageRow(ctx, guildId, kind);
+    const existing = rowsByKind.get(kind);
     if (ch) {
       if (existing) {
         await savePanelMessageRow(ctx, existing.id, ch, "", pending);
