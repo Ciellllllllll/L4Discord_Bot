@@ -83,10 +83,38 @@ void test("buildAiPingReply sanitizes the model and keeps the content limit", ()
     ms: 12,
     provider: "openai",
     model: `unsafe\`\r\n@everyone ${"x".repeat(200)}`,
-  }, true, "Go worker: **OK**");
+  }, "openai", true, "Go worker: **OK**");
   assert.deepEqual(ping.allowedMentions, { parse: [] });
   assert.equal(/[\r\n`@]/.test(ping.content.match(/Model: \*\*(.*?)\*\*/)?.[1] ?? ""), false);
   assert.ok(ping.content.length <= 2000);
+});
+
+void test("buildAiPingReply tells whether the selected API itself answered", () => {
+  const own = buildAiPingReply(
+    { ms: 5, provider: "gemini", model: "gemini-3.5-flash-lite" },
+    "gemini",
+    false,
+    "worker",
+  );
+  assert.match(own.content, /\(Gemini\): \*\*OK\*\*/);
+
+  const replaced = buildAiPingReply(
+    { ms: 5, provider: "deepseek", model: "deepseek", fallbackReason: "gemini_rate_limited" },
+    "gemini",
+    false,
+    "worker",
+  );
+  assert.match(replaced.content, /\(Gemini\): \*\*NG\*\* \(Geminiの利用上限に到達\)/);
+  assert.match(replaced.content, /代わりにDeepSeekが応答/);
+
+  // DeepSeek を選んでいるときの fallbackReason は、失敗を意味しない
+  const deepSeek = buildAiPingReply(
+    { ms: 5, provider: "deepseek", model: "deepseek", fallbackReason: "manual_deepseek" },
+    "deepseek",
+    false,
+    "worker",
+  );
+  assert.match(deepSeek.content, /\(DeepSeek\): \*\*OK\*\*/);
 });
 
 void test("handleSwitch replies immediately with ephemeral errors before defer", async () => {

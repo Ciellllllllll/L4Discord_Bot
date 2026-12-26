@@ -1,6 +1,6 @@
 import type { AppConfig } from "../../core/config.js";
 import { AiRequestError } from "./aiRequestError.js";
-import { ANSWER_AND_PREVIEW_TASKS, TASK_MAX_OUTPUT, nextUtcMidnight } from "./aiRouterHelpers.js";
+import { SELECTED_PROVIDER_TASKS, TASK_MAX_OUTPUT, nextUtcMidnight } from "./aiRouterHelpers.js";
 import type { AiAttemptOutcome, AiProviderModule, AiRouterChatOptions, AiTask } from "./aiRouterTypes.js";
 import type { ChatMessage } from "./chatTypes.js";
 import { GEMINI_CHAT_MODEL, geminiChat, type GeminiRequestOptions } from "./gemini.js";
@@ -47,8 +47,8 @@ export class GeminiProvider implements AiProviderModule {
     messages: ChatMessage[],
     options: AiRouterChatOptions,
   ): Promise<AiAttemptOutcome> {
-    // 無料枠の回数を使い切らないよう、/q と翻訳・要約だけに使う。
-    if (!ANSWER_AND_PREVIEW_TASKS.has(task)) {
+    // 無料枠の回数を使い切らないよう、/q・翻訳・要約・/ping だけに使う。
+    if (!SELECTED_PROVIDER_TASKS.has(task)) {
       return { ok: false, reason: "task_policy_deepseek" };
     }
     if (!this.config.GEMINI_API_KEY.trim()) {

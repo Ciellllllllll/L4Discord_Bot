@@ -159,7 +159,7 @@ async function main() {
     assert.equal(preview.fallbackReason, "openrouter_unconfigured");
   }
 
-  // 翻訳・要約は、/switch で選んだ OpenRouter・Gemini が担当する。
+  // 翻訳・要約・ping は、/switch で選んだ OpenRouter・Gemini が担当する。
   for (const provider of ["openrouter", "gemini"] as const) {
     const repo = repositories({ provider, openAiModel: "gpt56" });
     const maxTokens: Array<number | undefined> = [];
@@ -177,7 +177,7 @@ async function main() {
       geminiChat: send,
       async deepSeekChat() { throw new Error("unexpected"); },
     });
-    for (const task of ["preview_translation", "preview_summary"] as const) {
+    for (const task of ["preview_translation", "preview_summary", "ping"] as const) {
       const result = await router.chat("guild", task, [{ role: "user", content: "x" }], {
         thinking: false,
         sanitizeOutput: false,
@@ -185,7 +185,7 @@ async function main() {
       });
       assert.equal(result.provider, provider);
     }
-    assert.deepEqual(maxTokens, [4_096, 2_048]);
+    assert.deepEqual(maxTokens, [4_096, 2_048, 8_192]);
   }
 
   // Gemini が使えないときは、理由を残して DeepSeek へ切り替える。中止だけは切り替えない。
