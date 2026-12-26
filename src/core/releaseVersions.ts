@@ -1,4 +1,4 @@
-export const BOT_SEMVER = "2.0.24";
+export const BOT_SEMVER = "2.1.0";
 
 // スラッシュコマンド名 → 利用に必要な最低 BOT_SEMVER
 
