@@ -56,6 +56,15 @@ export function shouldTryMiniAfterTerra(reason: AiFallbackReason): boolean {
   return reason === "openai_model_unavailable" || reason === "openai_unauthorized";
 }
 
+// OpenRouter と Gemini に任せるタスク。ほかは DeepSeek が担当する。
+// ping は、/switch で選んだ API が応答するかを /ping で確かめるために含める。
+export const SELECTED_PROVIDER_TASKS: ReadonlySet<AiTask> = new Set<AiTask>([
+  "answer",
+  "preview_translation",
+  "preview_summary",
+  "ping",
+]);
+
 // AI タスクごとの、出力トークン数の上限。
 export const TASK_MAX_OUTPUT: Record<AiTask, number> = {
   answer: 8_192,
@@ -67,7 +76,8 @@ export const TASK_MAX_OUTPUT: Record<AiTask, number> = {
   vx_translation: 512,
   preview_translation: 4_096,
   preview_summary: 2_048,
-  ping: 1_024,
+  // 思考だけで上限に達して空の応答にならないよう、/q と同じにする
+  ping: 8_192,
 };
 
 // AI の予算: 失敗した依頼の予約を、実使用量で確定・解放・見積もりで消費のいずれかにする。

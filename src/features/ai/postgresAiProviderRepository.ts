@@ -89,6 +89,21 @@ export async function migratePostgresAiProviderOpenRouterBudgetSchema(
   `);
 }
 
+// AI の提供元の設定: /switch で Gemini を保存できるようにする。Gemini は予算を予約しないため、予算の表は変えない。
+export async function migratePostgresAiProviderGeminiSchema(
+  pool: PgQueryable,
+  schemaName: string,
+): Promise<void> {
+  const table = `${quotePgIdent(schemaName)}.ai_guild_provider_settings`;
+  await pool.query(`
+    ALTER TABLE IF EXISTS ${table}
+      DROP CONSTRAINT IF EXISTS ai_guild_provider_settings_preferred_provider_check;
+    ALTER TABLE IF EXISTS ${table}
+      ADD CONSTRAINT ai_guild_provider_settings_preferred_provider_check
+      CHECK (preferred_provider IN ('openai', 'deepseek', 'openrouter', 'gemini'));
+  `);
+}
+
 export class PostgresAiProviderSettingsRepository implements AiProviderSettingsRepository {
   constructor(readonly pool: Pool) {}
 

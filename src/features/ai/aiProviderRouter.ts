@@ -8,6 +8,7 @@ import { AiRequestError } from "./aiRequestError.js";
 import type { AiChatResult, AiProviderModule, AiRouterChatOptions, AiRouterStatus, AiTask } from "./aiRouterTypes.js";
 import type { ChatMessage } from "./chatTypes.js";
 import { DeepSeekProvider, type DeepSeekChat } from "./deepSeekProvider.js";
+import { GeminiProvider, type GeminiChat } from "./geminiProvider.js";
 import { OpenAiProvider, type OpenAiChat, type UsageReader } from "./openAiProvider.js";
 import { OpenRouterProvider, type OpenRouterChat } from "./openRouterProvider.js";
 import type { AiProvider, AiRoutePreference } from "./providerTypes.js";
@@ -35,6 +36,7 @@ type RouterConfig = Pick<AppConfig,
   | "OPENROUTER_API_BASE"
   | "OPENROUTER_MODEL"
   | "OPENROUTER_DAILY_TOKEN_LIMIT"
+  | "GEMINI_API_KEY"
   | "AI_TEMPERATURE"
   | "AI_MAX_RETRIES"
   | "AI_REQUEST_TIMEOUT_MS"
@@ -48,6 +50,7 @@ export type AiProviderRouterDeps = {
   openAiChat?: OpenAiChat;
   deepSeekChat?: DeepSeekChat;
   openRouterChat?: OpenRouterChat;
+  geminiChat?: GeminiChat;
   reservationId?: () => string;
 };
 
@@ -67,6 +70,7 @@ export class AiProviderRouter {
     this.providers = {
       deepseek: this.deepSeek,
       openrouter: new OpenRouterProvider(config, budget, reservationId, deps.openRouterChat),
+      gemini: new GeminiProvider(config, deps.geminiChat),
       openai: new OpenAiProvider(config, budget, reservationId, deps),
     };
   }

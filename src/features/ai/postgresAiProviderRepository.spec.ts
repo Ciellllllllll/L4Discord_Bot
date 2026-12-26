@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createPgPool, quotePgIdent } from "../../core/db/postgres.js";
 import {
   ensurePostgresAiProviderSchema,
+  migratePostgresAiProviderGeminiSchema,
   migratePostgresAiProviderOpenRouterBudgetSchema,
   migratePostgresAiProviderOpenRouterSchema,
   PostgresAiProviderBudgetRepository,
@@ -95,6 +96,14 @@ async function assertPostgresIntegration(): Promise<boolean> {
       provider: "openrouter",
       openAiModel: "gpt54_mini",
     });
+
+    // Gemini は migration の後だけ保存でき、既存の設定は残る
+    const gemini = { provider: "gemini", openAiModel: "gpt54_mini" } as const;
+    await assert.rejects(settings.setPreference("guild-2", gemini), /check constraint/);
+    await migratePostgresAiProviderGeminiSchema(pool, schemaName);
+    await settings.setPreference("guild-2", gemini);
+    assert.deepEqual(await settings.getPreference("guild-2"), gemini);
+    assert.equal((await settings.getPreference("guild-1")).provider, "openrouter");
 
     const budget = new PostgresAiProviderBudgetRepository(pool);
     const input = {

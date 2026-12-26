@@ -19,7 +19,7 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
       )
       .addAttachmentOption((o) => o.setName("attachment").setDescription("画像8MiB以内、またはUTF-8テキスト1MiB・20,000文字以内"))
       .toJSON(),
-    new SlashCommandBuilder().setName("ping").setDescription("応答時間計測用コマンド(DEBUG用です)").toJSON(),
+    new SlashCommandBuilder().setName("ping").setDescription("選択中のAIのAPIが応答するかと、応答時間を確認します").toJSON(),
     new SlashCommandBuilder()
       .setName("view")
       .setDescription("匿名アンケート結果を閲覧します")
@@ -38,6 +38,7 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
           { name: "GPT-5.4 mini", value: "openai_gpt54_mini" },
           { name: "DeepSeek", value: "deepseek" },
           { name: "OpenRouter (OPENROUTER_MODEL)", value: "openrouter" },
+          { name: "Gemini (無料枠あり)", value: "gemini" },
         ))
       .toJSON(),
     new SlashCommandBuilder()

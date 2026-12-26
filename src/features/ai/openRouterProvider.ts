@@ -2,6 +2,7 @@ import type { AppConfig } from "../../core/config.js";
 import type { AiProviderBudgetRepository } from "./aiProviderRepository.js";
 import { AiRequestError } from "./aiRequestError.js";
 import {
+  SELECTED_PROVIDER_TASKS,
   TASK_MAX_OUTPUT,
   currentUtcDate,
   nextUtcMidnight,
@@ -75,11 +76,15 @@ export class OpenRouterProvider implements AiProviderModule {
   }
 
   async attempt(task: AiTask, messages: ChatMessage[], options: AiRouterChatOptions): Promise<AiAttemptOutcome> {
-    // OpenRouter は /q（answer）だけに使い、それ以外のタスクは DeepSeek に固定する。
-    if (task !== "answer") {
+    // OpenRouter は /q・翻訳・要約・/ping に使い、それ以外のタスクは DeepSeek に固定する。
+    if (!SELECTED_PROVIDER_TASKS.has(task)) {
       return { ok: false, reason: "task_policy_deepseek" };
     }
     if (!this.config.OPENROUTER_API_KEY.trim()) {
+      // /q 以外は、設定漏れでも止めずに DeepSeek へ任せる（/ping は理由を表示する）。
+      if (task !== "answer") {
+        return { ok: false, reason: "openrouter_unconfigured" };
+      }
       throw new AiRequestError(
         "configuration",
         "OPENROUTER_API_KEY is not configured. Set it in .env or switch the provider with /switch.",

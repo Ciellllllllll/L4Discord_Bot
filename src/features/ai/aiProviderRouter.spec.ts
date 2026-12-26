@@ -23,6 +23,7 @@ const baseConfig = {
   OPENROUTER_API_BASE: "https://openrouter.test/api/v1",
   OPENROUTER_MODEL: "openai/gpt-4.1-mini",
   OPENROUTER_DAILY_TOKEN_LIMIT: 1_000_000,
+  GEMINI_API_KEY: "gemini",
   AI_TEMPERATURE: 0.7,
   AI_MAX_RETRIES: 0,
   AI_REQUEST_TIMEOUT_MS: 1_000,
@@ -133,19 +134,92 @@ async function main() {
     assert.equal(failed.provider, "deepseek");
     assert.equal(failed.fallbackReason, "openrouter_failed");
 
-    // OpenRouter は /q（answer）専用。他タスクはキー未設定でも DeepSeek に流れる。
+    // OpenRouter は /q と翻訳・要約に使う。他タスクはキー未設定でも DeepSeek に流れる。
     const otherTask = new AiProviderRouter(
       { ...baseConfig, OPENROUTER_API_KEY: "" },
       repo.settings,
       repo.budget,
       {
-        async openRouterChat() { throw new Error("OpenRouter is only for answers"); },
+        async openRouterChat() { throw new Error("OpenRouter must not judge"); },
         async deepSeekChat() { return { content: "judged", ms: 1, model: "deepseek-judge" }; },
       },
     );
     const judged = await otherTask.chat("guild", "judge", [{ role: "user", content: "x" }], { thinking: false });
     assert.equal(judged.provider, "deepseek");
     assert.equal(judged.fallbackReason, "task_policy_deepseek");
+
+    // 翻訳・要約は、キーがなければ止めずに DeepSeek へ流れる。
+    const preview = await otherTask.chat(
+      "guild",
+      "preview_translation",
+      [{ role: "user", content: "x" }],
+      { thinking: false },
+    );
+    assert.equal(preview.provider, "deepseek");
+    assert.equal(preview.fallbackReason, "openrouter_unconfigured");
+  }
+
+  // 翻訳・要約・ping は、/switch で選んだ OpenRouter・Gemini が担当する。
+  for (const provider of ["openrouter", "gemini"] as const) {
+    const repo = repositories({ provider, openAiModel: "gpt56" });
+    const maxTokens: Array<number | undefined> = [];
+    const send = async (
+      _messages: unknown,
+      options: { maxTokens?: number; sanitizeOutput?: boolean; timeoutMs?: number },
+    ) => {
+      maxTokens.push(options.maxTokens);
+      assert.equal(options.sanitizeOutput, false);
+      assert.equal(options.timeoutMs, 15_000);
+      return { content: "translated", ms: 1, model: "preview-model", usageTotalTokens: 5 };
+    };
+    const router = new AiProviderRouter(baseConfig, repo.settings, repo.budget, {
+      openRouterChat: send,
+      geminiChat: send,
+      async deepSeekChat() { throw new Error("unexpected"); },
+    });
+    for (const task of ["preview_translation", "preview_summary", "ping"] as const) {
+      const result = await router.chat("guild", task, [{ role: "user", content: "x" }], {
+        thinking: false,
+        sanitizeOutput: false,
+        timeoutMs: 15_000,
+      });
+      assert.equal(result.provider, provider);
+    }
+    assert.deepEqual(maxTokens, [4_096, 2_048, 8_192]);
+  }
+
+  // Gemini が使えないときは、理由を残して DeepSeek へ切り替える。中止だけは切り替えない。
+  {
+    const repo = repositories({ provider: "gemini", openAiModel: "gpt56" });
+    const messages = [{ role: "user" as const, content: "x" }];
+    const routerWith = (error: Error, apiKey = "gemini") => new AiProviderRouter(
+      { ...baseConfig, GEMINI_API_KEY: apiKey },
+      repo.settings,
+      repo.budget,
+      {
+        async geminiChat() { throw error; },
+        async deepSeekChat() { return { content: "fallback", ms: 1, model: "deepseek" }; },
+      },
+    );
+    const limited = new AiRequestError("http_status", "limit", { status: 429 });
+    const cases = [
+      [routerWith(limited), "preview_translation", "gemini_rate_limited"],
+      [routerWith(new AiRequestError("timeout", "slow")), "preview_summary", "gemini_failed"],
+      [routerWith(new Error("must not be called"), ""), "answer", "gemini_unconfigured"],
+      [routerWith(new Error("must not be called")), "judge", "task_policy_deepseek"],
+    ] as const;
+    for (const [router, task, reason] of cases) {
+      const result = await router.chat("guild", task, messages, { thinking: false });
+      assert.equal(result.provider, "deepseek");
+      assert.equal(result.fallbackReason, reason);
+    }
+    await assert.rejects(
+      routerWith(new AiRequestError("caller_abort", "cancelled"))
+        .chat("guild", "answer", messages, { thinking: false }),
+      (error: unknown) => error instanceof AiRequestError && error.kind === "caller_abort",
+    );
+    assert.equal((await routerWith(limited).getStatus("guild")).effectiveProvider, "gemini");
+    assert.deepEqual(repo.calls, []);
   }
 
   {

@@ -159,6 +159,7 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       { version: 32, name: "model_tracker_initial" },
       { version: 33, name: "model_tracker_releases" },
       { version: 34, name: "detecter_incidents_timeout_index" },
+      { version: 35, name: "ai_provider_gemini" },
     ]);
     const indexMigrationVersions = await Promise.all([
       adminPool.query<{ version: number }>(

@@ -7,7 +7,7 @@ import {
   type ChatInputCommandInteraction,
   type GuildMember,
 } from "discord.js";
-import type { AiProviderRouter } from "./aiProviderRouter.js";
+import type { AiChatResult, AiProviderRouter } from "./aiProviderRouter.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { checkJapaneseWorkerHealth } from "../japaneseAnalysis/japaneseAnalysisClient.js";
@@ -15,6 +15,7 @@ import { AiQueryService, SHOW_PROMPT_APPLY_BUTTON_ID, readAiBasePromptFiles, typ
 import { AiRequestError } from "./aiRequestError.js";
 import { getAiR18Enabled, setAiR18Enabled } from "./aiR18Settings.js";
 import { sanitizeAiModelName } from "./modelDisplay.js";
+import { AI_PROVIDER_LABELS, type AiProvider } from "./providerTypes.js";
 import { QAttachmentError } from "./qAttachment.js";
 import { getAiThinkingEnabled, setAiThinkingEnabled } from "./thinkingSettings.js";
 import { canUseAi, markAiUse } from "./userCooldown.js";
@@ -187,18 +188,23 @@ export async function handleQCommand(
   }
 }
 
+// /ping の返信: 選択中の AI の API が応答したかを示す。
+// DeepSeek が代わりに答えたときは、選択中の API を NG とし、理由を付ける。
 export function buildAiPingReply(
-  result: { ms: number; provider: "openai" | "deepseek" | "openrouter"; model: string },
+  result: Pick<AiChatResult, "ms" | "provider" | "model" | "fallbackReason">,
+  preferredProvider: AiProvider,
   thinking: boolean,
   workerLine: string,
 ): { content: string; allowedMentions: { parse: [] } } {
-  const providerLabel = result.provider === "openai"
-    ? "OpenAI"
-    : result.provider === "openrouter"
-      ? "OpenRouter"
-      : "DeepSeek";
+  const providerLabel = AI_PROVIDER_LABELS[result.provider];
+  const preferredLabel = AI_PROVIDER_LABELS[preferredProvider];
+  const apiLine = result.provider === preferredProvider
+    ? `選択中のAI API (${preferredLabel}): **OK**`
+    : `選択中のAI API (${preferredLabel}): **NG** (${fallbackReasonLabel(result.fallbackReason)}) / `
+      + `代わりに${providerLabel}が応答`;
   return {
     content: [
+      apiLine,
       `AI応答時間: **${result.ms}** ms / Provider: **${providerLabel}** / Model: **${sanitizeAiModelName(result.model)}** / Thinking: **${thinking ? "ON" : "OFF"}**`,
       workerLine,
     ].join("\n").slice(0, 2000),
@@ -220,7 +226,10 @@ export async function handlePingCommand(interaction: ChatInputCommandInteraction
       ? `Go worker: **OK** (${worker.data.ms} ms / ${ctx.config.JAPANESE_WORKER_URL})`
       : `Go worker: **NG** (${worker.reason} / ${ctx.config.JAPANESE_WORKER_URL})`;
 
+  let preferredLabel = "不明";
   try {
+    const { provider } = await ctx.aiRouter.getPreference(interaction.guildId!);
+    preferredLabel = AI_PROVIDER_LABELS[provider];
     const { resolved } = readAiBasePromptFiles(ctx.config);
     const thinking = await getAiThinkingEnabled(ctx, interaction.guildId!, interaction.user.id);
     const result = await ctx.aiRouter.chat(
@@ -232,11 +241,15 @@ export async function handlePingCommand(interaction: ChatInputCommandInteraction
       ],
       { thinking },
     );
-    await interaction.editReply(buildAiPingReply(result, thinking, workerLine));
+    await interaction.editReply(buildAiPingReply(result, provider, thinking, workerLine));
   } catch (e) {
     ctx.log.error({ err: e }, "AI ping failed");
     await interaction.editReply({
-      content: ["AI応答時間: **計測失敗**", workerLine].join("\n"),
+      content: [
+        `選択中のAI API (${preferredLabel}): **NG** (応答を得られませんでした。原因はBotのログを確認してください)`,
+        "AI応答時間: **計測失敗**",
+        workerLine,
+      ].join("\n"),
       allowedMentions: { parse: [] },
     });
   }
@@ -251,6 +264,13 @@ function fallbackReasonLabel(reason: string | undefined): string {
     case "openrouter_unconfigured": return "OpenRouter設定が未完了";
     case "openrouter_failed": return "OpenRouter障害による一時退避";
     case "openrouter_budget_threshold": return "OpenRouterの本日分トークン上限に到達";
+    case "gemini_unconfigured": return "Gemini設定が未完了";
+    case "gemini_rate_limited": return "Geminiの利用上限に到達";
+    case "gemini_failed": return "Gemini障害による一時退避";
+    case "openai_unauthorized": return "OpenAIのAPIキーが無効か、権限がない";
+    case "openai_model_unavailable": return "OpenAIのモデルを利用できない";
+    case "openai_429": return "OpenAIの利用上限に到達";
+    case "openai_timeout": return "OpenAIの応答が時間切れ";
     default: return reason ? "OpenAI障害による一時退避" : "なし";
   }
 }
@@ -261,8 +281,9 @@ function openAiPreferenceLabel(preference: "gpt56" | "gpt54_mini"): string {
 
 function effectiveRouteLabel(status: Awaited<ReturnType<AiProviderRouter["getStatus"]>>): string {
   if (status.effectiveProvider === "deepseek") return "DeepSeek";
-  if (status.effectiveProvider === "openrouter") {
-    return status.effectiveModel ? `OpenRouter (${status.effectiveModel})` : "OpenRouter";
+  if (status.effectiveProvider === "openrouter" || status.effectiveProvider === "gemini") {
+    const label = AI_PROVIDER_LABELS[status.effectiveProvider];
+    return status.effectiveModel ? `${label} (${status.effectiveModel})` : label;
   }
   if (status.effectiveModel === "gpt-5.6-terra") return "GPT-5.6 Terra";
   if (status.effectiveModel === "gpt-5.4-mini-2026-03-17") return "GPT-5.4 mini";
@@ -284,6 +305,7 @@ export async function handleSwitch(
     && selection !== "openai_gpt54_mini"
     && selection !== "deepseek"
     && selection !== "openrouter"
+    && selection !== "gemini"
   ) {
     await interaction.reply({ content: "プロバイダー指定が不正です。", flags: MessageFlags.Ephemeral });
     return;
@@ -296,6 +318,13 @@ export async function handleSwitch(
     });
     return;
   }
+  if (selection === "gemini" && !ctx.config.GEMINI_API_KEY.trim()) {
+    await interaction.reply({
+      content: "GEMINI_API_KEY が未設定です。.env に設定してから切り替えてください。",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
   // Discord の応答期限（3秒）を超えないよう、遅くなりうる状態取得の前に受付を返す。
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const current = await ctx.aiRouter.getPreference(interaction.guildId!);
@@ -303,27 +332,30 @@ export async function handleSwitch(
     ? { provider: "openai" as const, openAiModel: "gpt56" as const }
     : selection === "openai_gpt54_mini"
       ? { provider: "openai" as const, openAiModel: "gpt54_mini" as const }
-      : selection === "openrouter"
-        ? { provider: "openrouter" as const, openAiModel: current.openAiModel }
-        : { provider: "deepseek" as const, openAiModel: current.openAiModel };
+      : { provider: selection as AiProvider, openAiModel: current.openAiModel };
   await ctx.aiRouter.setPreference(interaction.guildId!, preference);
   const status = await ctx.aiRouter.getStatus(interaction.guildId!);
   const preferred = status.preferredProvider === "openai"
     ? openAiPreferenceLabel(status.preferredOpenAiModel)
-    : status.preferredProvider === "openrouter"
-      ? "OpenRouter"
-      : "DeepSeek";
+    : AI_PROVIDER_LABELS[status.preferredProvider];
   const fallbackNote = status.preferredProvider === "openai" && status.preferredOpenAiModel === "gpt56"
     ? "Terra利用不能時: GPT-5.4 miniへ自動退避"
     : status.preferredProvider === "openrouter"
-      ? "OpenRouterは /q のみに使用し、その他のAI機能はDeepSeekを使用"
-      : null;
+      ? "OpenRouterは /q と翻訳・要約に使用し、その他のAI機能はDeepSeekを使用"
+      : status.preferredProvider === "gemini"
+        ? "Geminiは /q と翻訳・要約に使用し、その他のAI機能はDeepSeekを使用\n"
+          + "無料枠で使う場合、送った文章はGoogleの製品改善に利用されます"
+        : null;
+  // Gemini の上限は Google 側が管理し、Bot の予算とは更新時刻も異なる。
+  const resetNote = status.preferredProvider === "gemini"
+    ? "上限到達時: DeepSeekへ自動退避（1日の上限は太平洋時間0時に更新）"
+    : `予算退避のUTC復帰時刻: ${status.resetAtUtc}`;
   await interaction.editReply({
     content: [
       `希望: **${preferred}** / 次回実効: **${effectiveRouteLabel(status)}**`,
       fallbackNote,
       `退避理由: ${fallbackReasonLabel(status.fallbackReason)}`,
-      `予算退避のUTC復帰時刻: ${status.resetAtUtc}`,
+      resetNote,
     ].filter(Boolean).join("\n"),
   });
 }
