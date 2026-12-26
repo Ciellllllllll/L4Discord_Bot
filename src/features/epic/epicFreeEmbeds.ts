@@ -1,3 +1,4 @@
+import { buildEpicClientOpenUrl } from "../../core/clientOpenUrl.js";
 import { ComponentCardBuilder } from "../../core/componentCard.js";
 import {
   ActionRowBuilder,
@@ -20,12 +21,6 @@ function formatDiscordRelativeTime(value: string | null): string {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "不明";
   return `<t:${Math.floor(d.getTime() / 1000)}:R>`;
-}
-
-function buildEpicLauncherUrl(storeUrl: string): string {
-  const url = new URL(storeUrl);
-  url.hostname = "launcher.store.epicgames.com";
-  return url.toString();
 }
 
 export function buildEpicFreeEmbed(candidate: EpicFreeCandidate): ComponentCardBuilder {
@@ -55,6 +50,6 @@ export function buildEpicLinkButtons(candidate: EpicFreeCandidate): ActionRowBui
     new ButtonBuilder()
       .setLabel("Epic Launcherで開く")
       .setStyle(ButtonStyle.Link)
-      .setURL(buildEpicLauncherUrl(candidate.url)),
+      .setURL(buildEpicClientOpenUrl(candidate.url)),
   );
 }

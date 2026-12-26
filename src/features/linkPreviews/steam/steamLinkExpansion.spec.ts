@@ -44,7 +44,7 @@ test("Steam返信はComponents v2、メンションなし、翻訳状態、Steam
   assert.equal(payload.previewState?.document.source, "steam");
   assert.equal(componentJson(payload.components).includes("評価: 非常に好評 - 76%"), true);
   assert.equal(componentJson(payload.components).includes("Steam Clientで開く"), true);
-  assert.equal(componentJson(payload.components).includes("https://s.team/a/730"), true);
+  assert.equal(componentJson(payload.components).includes("https://ciellllllllll.github.io/L4Discord_Bot/open-client/?steam=730"), true);
   assert.equal(componentJson(payload.components).includes(`"type":${ComponentType.Container}`), true);
 });
 

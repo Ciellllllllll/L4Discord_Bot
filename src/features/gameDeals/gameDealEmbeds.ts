@@ -1,3 +1,4 @@
+import { buildSteamClientOpenUrl } from "../../core/clientOpenUrl.js";
 import { ComponentCardBuilder } from "../../core/componentCard.js";
 import {
   ActionRowBuilder,
@@ -108,6 +109,6 @@ export function buildSteamLinkButtons(event: Pick<SteamFreeEvent, "appid" | "ste
     new ButtonBuilder()
       .setLabel("Steam Clientで開く")
       .setStyle(ButtonStyle.Link)
-      .setURL(`https://s.team/a/${encodeURIComponent(event.appid)}`),
+      .setURL(buildSteamClientOpenUrl(event.appid)),
   );
 }

@@ -1,3 +1,4 @@
+import { buildSteamClientOpenUrl } from "../../../core/clientOpenUrl.js";
 import type { PreviewDocument, PreviewTextPart } from "../shared/previewDocument.js";
 import {
   compactText,
@@ -193,7 +194,7 @@ export function steamPreviewToDocument(preview: SteamPagePreview, exchangeRate: 
     url: preview.canonicalUrl,
     openLabel: "ブラウザで閲覧",
     ...(preview.appid ? {
-      secondaryAction: { label: "Steam Clientで開く", url: `https://s.team/a/${encodeURIComponent(preview.appid)}` },
+      secondaryAction: { label: "Steam Clientで開く", url: buildSteamClientOpenUrl(preview.appid) },
     } : {}),
     blocks: [
       {

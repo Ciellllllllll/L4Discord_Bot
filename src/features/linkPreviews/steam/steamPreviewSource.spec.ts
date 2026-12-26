@@ -67,7 +67,7 @@ test("Steamプレビュー文書はタイトルを翻訳対象にせず、価格
   assert.equal(document.source, "steam");
   assert.deepEqual(document.secondaryAction, {
     label: "Steam Clientで開く",
-    url: "https://s.team/a/730",
+    url: "https://ciellllllllll.github.io/L4Discord_Bot/open-client/?steam=730",
   });
 
   const parts = document.blocks

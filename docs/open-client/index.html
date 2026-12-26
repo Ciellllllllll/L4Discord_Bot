@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>クライアントで開く</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { max-width: 32rem; margin: 20vh auto 0; padding: 0 1rem; font-family: system-ui, sans-serif; line-height: 1.7; }
+    a { display: inline-block; margin-right: 1rem; }
+  </style>
+</head>
+<body>
+  <p id="message">このページを使うにはJavaScriptを有効にしてください。</p>
+  <p id="links" hidden>
+    <a id="client-link">クライアントで開く</a>
+    <a id="store-link">ブラウザで閲覧</a>
+  </p>
+  <script>
+    // Discord のボタンは steam:// などを直接指定できないため、このページが代わりにクライアントを起動する。
+    // 任意の URL への転送に悪用されないよう、Steam のアプリ ID と Epic のストア内パスだけを受け付ける。
+    function resolveTarget(search) {
+      const params = new URLSearchParams(search);
+
+      const steamAppId = params.get("steam") ?? "";
+      if (/^\d+$/.test(steamAppId)) {
+        return {
+          name: "Steam",
+          clientUrl: `steam://store/${steamAppId}`,
+          storeUrl: `https://store.steampowered.com/app/${steamAppId}/`,
+        };
+      }
+
+      const epicPath = params.get("epic") ?? "";
+      if (/^[\w%.-]+(\/[\w%.-]+)*$/.test(epicPath)) {
+        return {
+          name: "Epic Games Launcher",
+          clientUrl: `com.epicgames.launcher://store/${epicPath}`,
+          storeUrl: `https://store.epicgames.com/${epicPath}`,
+        };
+      }
+
+      return null;
+    }
+
+    const target = resolveTarget(location.search);
+    const message = document.getElementById("message");
+    if (target) {
+      message.textContent = `${target.name}を起動しています。開かないときは、下のリンクを押してください。`;
+      document.getElementById("client-link").href = target.clientUrl;
+      document.getElementById("store-link").href = target.storeUrl;
+      document.getElementById("links").hidden = false;
+      location.href = target.clientUrl;
+    } else {
+      message.textContent = "リンクが正しくありません。";
+    }
+  </script>
+</body>
+</html>
