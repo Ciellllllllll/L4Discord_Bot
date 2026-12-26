@@ -1,6 +1,6 @@
-import { load } from "cheerio";
 import { URL } from "node:url";
 import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
+import { parseXml, selectElements, selectFirstText } from "../../../core/markup.js";
 import type { PreviewDocument, PreviewTextBlock } from "../shared/previewDocument.js";
 import { cancelBody, type FetchLike } from "../shared/previewMediaDownload.js";
 import { asRecord, ensureScheme, hostWithoutWww, safeHttpsUrl, stripUrlTail } from "../shared/urlUtils.js";
@@ -265,25 +265,28 @@ function positiveNumber(value: string | undefined): number | undefined {
 
 /** DASH マニフェスト（XML）から、映像トラックと音声トラックをそれぞれビットレートの高い順に取り出す。 */
 export function parseInstagramDashManifest(manifest: string): InstagramPageMediaItem["dash"] {
-  const $ = load(manifest, { xml: true });
+  const document = parseXml(manifest);
   const videos: InstagramDashTrack[] = [];
   const audios: InstagramDashTrack[] = [];
-  $("Representation").each((_, element) => {
-    const representation = $(element);
-    const adaptationSet = representation.parent();
-    const mimeType = representation.attr("mimeType") ?? adaptationSet.attr("mimeType") ?? "";
-    const contentType = adaptationSet.attr("contentType") ?? mimeType.split("/")[0];
-    const url = representation.children("BaseURL").first().text().trim();
-    if (!isInstagramCdnUrl(url)) return;
-    const bytes = positiveNumber(representation.attr("FBContentLength"));
+  for (const representation of selectElements(document, "Representation", { xmlMode: true })) {
+    // 種類は親の AdaptationSet に書かれていることがある。親が文書そのもののときは属性が無い
+    const parent = representation.parent;
+    const parentAttributes = parent && "attribs" in parent ? parent.attribs : {};
+    const mimeType = representation.attribs.mimeType ?? parentAttributes.mimeType ?? "";
+    const contentType = parentAttributes.contentType ?? mimeType.split("/")[0];
+    const url = selectFirstText(representation, ":scope > BaseURL", { xmlMode: true }).trim();
+    if (!isInstagramCdnUrl(url)) {
+      continue;
+    }
+    const bytes = positiveNumber(representation.attribs.FBContentLength);
     const track: InstagramDashTrack = {
       url,
-      bandwidth: positiveNumber(representation.attr("bandwidth")) ?? 0,
+      bandwidth: positiveNumber(representation.attribs.bandwidth) ?? 0,
       ...(bytes ? { bytes } : {}),
     };
     if (contentType === "video") videos.push(track);
     else if (contentType === "audio") audios.push(track);
-  });
+  }
   if (videos.length === 0) return undefined;
   videos.sort((a, b) => b.bandwidth - a.bandwidth);
   audios.sort((a, b) => b.bandwidth - a.bandwidth);

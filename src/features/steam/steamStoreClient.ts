@@ -1,5 +1,13 @@
 import Bottleneck from "bottleneck";
-import { load, type CheerioAPI } from "cheerio";
+import { removeElement, textContent } from "domutils";
+import {
+  parseHtml,
+  selectElements,
+  selectFirst,
+  selectFirstText,
+  type MarkupDocument,
+  type MarkupElement,
+} from "../../core/markup.js";
 import {
   APPDETAILS_URL,
   fetchPriceOverviewsBatch,
@@ -196,31 +204,43 @@ function safeHttpsUrl(value: string | undefined): string | undefined {
   }
 }
 
+/** ゲームの説明欄の文字を、見出しを除いて返す。ページ本体を変えないよう複製から取り除く */
+function gameDescriptionText(document: MarkupDocument): string {
+  const description = selectFirst(document, "#game_area_description")?.cloneNode(true);
+  if (!description) {
+    return "";
+  }
+  for (const heading of selectElements(description, "h1, h2, h3")) {
+    removeElement(heading);
+  }
+  return textContent(description);
+}
+
 export function parseSteamPagePreviewHtml(html: string, canonicalUrl: string): SteamPagePreview {
-  const $ = load(html);
+  const document = parseHtml(html);
+  const metaContent = (selector: string) => selectFirst(document, selector)?.attribs.content;
   const appid = normalizeAppid(canonicalUrl.match(/\/app\/(\d+)/i)?.[1]) ?? undefined;
   const title = normalizedText(
-    $("#appHubAppName").first().text()
-      || $("meta[property='og:title']").attr("content")
-      || $("title").first().text(),
+    selectFirstText(document, "#appHubAppName")
+      || metaContent("meta[property='og:title']")
+      || selectFirstText(document, "title"),
   ).replace(/\s+on\s+Steam$/i, "");
-  const description = $("#game_area_description").first().clone();
-  description.find("h1, h2, h3").remove();
-  const body = normalizedText($(".game_description_snippet").first().text())
-    || normalizedText(description.text())
-    || normalizedText($("meta[property='og:description']").attr("content") ?? "")
-    || normalizedText($("meta[name='description']").attr("content") ?? "")
+  const body = normalizedText(selectFirstText(document, ".game_description_snippet"))
+    || normalizedText(gameDescriptionText(document))
+    || normalizedText(metaContent("meta[property='og:description']") ?? "")
+    || normalizedText(metaContent("meta[name='description']") ?? "")
     || "";
   const priceCandidates = [
-    $(".discount_final_price").first().text(),
-    $(".game_purchase_price").first().text(),
-    $(".game_area_purchase_game .game_purchase_price").first().text(),
+    selectFirstText(document, ".discount_final_price"),
+    selectFirstText(document, ".game_purchase_price"),
+    selectFirstText(document, ".game_area_purchase_game .game_purchase_price"),
   ].map(normalizedText).filter(Boolean);
   const price = parseUsdPrice(priceCandidates[0] ?? "");
-  const reviewRow = $(".user_reviews_summary_row").first();
-  const ratingTooltip = reviewRow.attr("data-tooltip-html") ?? normalizedText(reviewRow.text());
-  const ratingLabel = normalizedText(reviewRow.find(".game_review_summary").first().text());
-  const imageUrl = safeHttpsUrl($("meta[property='og:image']").attr("content"));
+  const reviewRow = selectFirst(document, ".user_reviews_summary_row");
+  const ratingTooltip = reviewRow?.attribs["data-tooltip-html"]
+    ?? normalizedText(reviewRow ? textContent(reviewRow) : "");
+  const ratingLabel = normalizedText(reviewRow ? selectFirstText(reviewRow, ".game_review_summary") : "");
+  const imageUrl = safeHttpsUrl(metaContent("meta[property='og:image']"));
   return {
     canonicalUrl,
     ...(appid ? { appid } : {}),
@@ -241,26 +261,27 @@ function pageRequestUrl(canonicalUrl: string): string {
   return url.toString();
 }
 
-function parseSearchItem($: CheerioAPI, row: Parameters<CheerioAPI>[0]): SteamSearchItem | null {
-  const $row = $(row);
-  const href = $row.attr("href") ?? "";
-  const appid = normalizeAppid($row.attr("data-ds-appid")) ?? normalizeAppid(href.match(/\/app\/(\d+)/)?.[1]);
+function parseSearchItem(row: MarkupElement): SteamSearchItem | null {
+  const href = row.attribs.href ?? "";
+  const appid = normalizeAppid(row.attribs["data-ds-appid"]) ?? normalizeAppid(href.match(/\/app\/(\d+)/)?.[1]);
   if (!appid) return null;
-  const name = normalizedText($row.find(".title").first().text());
+  const name = normalizedText(selectFirstText(row, ".title"));
   if (!name) return null;
-  const discountBlock = $row.find(".discount_block").first();
-  const discountRaw = normalizedText($row.find(".discount_pct").first().text() || $row.find(".search_discount").first().text());
-  const dataDiscount = Number(discountBlock.attr("data-discount") ?? NaN);
+  const discountBlock = selectFirst(row, ".discount_block");
+  const discountRaw = normalizedText(
+    selectFirstText(row, ".discount_pct") || selectFirstText(row, ".search_discount"),
+  );
+  const dataDiscount = Number(discountBlock?.attribs["data-discount"] ?? NaN);
   const discountPercent = Number.isFinite(dataDiscount)
     ? dataDiscount
     : Number(discountRaw.match(/-?(\d+)%/)?.[1] ?? NaN);
   const priceBlock = normalizedText(
-    $row.find(".search_price_discount_combined").first().text() || $row.find(".search_price").first().text(),
+    selectFirstText(row, ".search_price_discount_combined") || selectFirstText(row, ".search_price"),
   );
-  const discountLabel = normalizedText(discountBlock.attr("aria-label") ?? "");
+  const discountLabel = normalizedText(discountBlock?.attribs["aria-label"] ?? "");
   if (!priceBlock && !discountRaw && !discountLabel && !Number.isFinite(dataDiscount)) return null;
-  const originalPriceBlock = normalizedText($row.find(".discount_original_price").first().text());
-  const finalPriceBlock = normalizedText($row.find(".discount_final_price").first().text());
+  const originalPriceBlock = normalizedText(selectFirstText(row, ".discount_original_price"));
+  const finalPriceBlock = normalizedText(selectFirstText(row, ".discount_final_price"));
   const priceNumbers = [...priceBlock.matchAll(/[¥￥]\s*([\d,]+)/g)].map((m) => Number(m[1]!.replace(/,/g, "")));
   const hasFreePriceMarker = /free|無料/i.test(priceBlock) || /free|無料/i.test(discountLabel);
   const finalPrice = parsePriceYen(finalPriceBlock)
@@ -289,10 +310,8 @@ function parseSearchResults(response: SearchResultsResponse): SteamSearchItem[] 
     throw new Error("Steam search returned an unexpected response");
   }
 
-  const $ = load(resultsHtml);
-  const items = $("a.search_result_row")
-    .toArray()
-    .map((row) => parseSearchItem($, row))
+  const items = selectElements(parseHtml(resultsHtml), "a.search_result_row")
+    .map(parseSearchItem)
     .filter((item): item is SteamSearchItem => item !== null);
   if (totalCount > 0 && items.length === 0) {
     throw new Error("Steam search reported results but no valid items");
