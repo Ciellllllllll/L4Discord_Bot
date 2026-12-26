@@ -54,7 +54,28 @@ async function assertIntegration(): Promise<void> {
     assert.ok(["猫", "川柳"].includes((await repo.pickWord(guildId)) ?? ""));
     assert.equal((await repo.randomSentencePattern(guildId))?.surface_pattern, "{NOUN}かも");
     await repo.setChannelSettings(guildId, "channel-1", false, true);
-    assert.equal((await repo.getChannelSettings(guildId, "channel-1")).talkEnabled, false);
+    const guildSettings = await repo.getSettings(guildId);
+    assert.equal((await repo.getChannelSettings(guildSettings, "channel-1")).talkEnabled, false);
+    assert.deepEqual(await repo.getChannelSettings(guildSettings, "channel-default"), {
+      guildId,
+      channelId: "channel-default",
+      talkEnabled: true,
+      learnEnabled: true,
+    });
+    await repo.touchSpoke(guildId, "2026-01-02T00:00:00.000Z");
+    assert.equal((await repo.getSettings(guildId)).lastSpokeAt, "2026-01-02T00:00:00.000Z");
+
+    // 設定の行がある間は、読み込みを1回の SELECT だけで済ませる。
+    const settingsQueries: string[] = [];
+    const recordingPool = {
+      query: (sql: string, params: unknown[]) => {
+        settingsQueries.push(sql);
+        return pool.query(sql, params);
+      },
+    };
+    await new PostgresPacchiRepository(recordingPool as never).getSettings(guildId);
+    assert.equal(settingsQueries.length, 1);
+    assert.match(settingsQueries[0]!, /^SELECT/);
     const settings = await Promise.all(Array.from({ length: 5 }, () => repo.getSettings("guild-race")));
     assert.equal(settings.every((row) => row.guildId === "guild-race"), true);
     assert.equal(

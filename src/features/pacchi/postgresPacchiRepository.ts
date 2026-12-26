@@ -94,7 +94,14 @@ export class PostgresPacchiRepository {
     await ensurePostgresPacchiSchema(this.pool);
   }
 
+  // サーバーの設定を読む。行はほぼ必ずあるので先に読み、無いときだけ既定値で作る。
   async getSettings(guildId: string): Promise<PacchiSettings> {
+    const selectSql = "SELECT * FROM pacchi_settings WHERE guild_id = $1";
+    const existing = await this.pool.query<PgSettingsRow>(selectSql, [guildId]);
+    if (existing.rows[0]) {
+      return toSettings(existing.rows[0]);
+    }
+
     const now = nowIso();
     const result = await this.pool.query<PgSettingsRow>(
       `INSERT INTO pacchi_settings (guild_id, enabled, default_talk_enabled, default_learn_enabled, speak_rate, cooldown_seconds, created_at, updated_at)
@@ -104,8 +111,10 @@ export class PostgresPacchiRepository {
       [guildId, now],
     );
     if (result.rows[0]) return toSettings(result.rows[0]);
-    const existing = await this.pool.query<PgSettingsRow>("SELECT * FROM pacchi_settings WHERE guild_id = $1", [guildId]);
-    return toSettings(existing.rows[0]!);
+
+    // 同時に別の処理が作った場合は、その行を読み直す。
+    const created = await this.pool.query<PgSettingsRow>(selectSql, [guildId]);
+    return toSettings(created.rows[0]!);
   }
 
   async setEnabled(guildId: string, enabled: boolean): Promise<void> {
@@ -118,8 +127,8 @@ export class PostgresPacchiRepository {
     await this.pool.query("UPDATE pacchi_settings SET speak_rate = $1, cooldown_seconds = $2, updated_at = $3 WHERE guild_id = $4", [rate, RATE_CONFIG[rate].cooldownSeconds, nowIso(), guildId]);
   }
 
+  // 最後に話した時刻を記録する。設定の行は、呼び出し側が getSettings で読んだ時点で作られている。
   async touchSpoke(guildId: string, at = nowIso()): Promise<void> {
-    await this.getSettings(guildId);
     await this.pool.query("UPDATE pacchi_settings SET last_spoke_at = $1, updated_at = $1 WHERE guild_id = $2", [at, guildId]);
   }
 
@@ -128,8 +137,9 @@ export class PostgresPacchiRepository {
     await this.pool.query("UPDATE pacchi_settings SET last_learned_at = $1, updated_at = $1 WHERE guild_id = $2", [at, guildId]);
   }
 
-  async getChannelSettings(guildId: string, channelId: string): Promise<PacchiChannelSettings> {
-    const settings = await this.getSettings(guildId);
+  // チャンネルの設定を読む。個別の設定が無ければ、読み込み済みのサーバー設定の既定値を使う。
+  async getChannelSettings(settings: PacchiSettings, channelId: string): Promise<PacchiChannelSettings> {
+    const guildId = settings.guildId;
     const result = await this.pool.query<PgChannelRow>("SELECT * FROM pacchi_channel_settings WHERE guild_id = $1 AND channel_id = $2", [guildId, channelId]);
     return result.rows[0] ? toChannel(result.rows[0]) : {
       guildId,

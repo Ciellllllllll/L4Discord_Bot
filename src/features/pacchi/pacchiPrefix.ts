@@ -166,7 +166,8 @@ export async function handlePacchiPrefixMessage(
 async function handleChannel(message: Message, ctx: PacchiPrefixDeps, args: string[]): Promise<boolean> {
   if (!requireAdmin(message, ctx)) return void await replySafe(message, ADMIN_ONLY), true;
   const repo = createPacchiRepositoryForContext(ctx);
-  const current = await repo.getChannelSettings(message.guildId!, message.channelId);
+  const settings = await repo.getSettings(message.guildId!);
+  const current = await repo.getChannelSettings(settings, message.channelId);
   let learn = current.learnEnabled;
   let talk = current.talkEnabled;
   for (let i = 0; i < args.length; i += 2) {
@@ -200,7 +201,7 @@ async function handleStatus(message: Message, ctx: PacchiPrefixDeps): Promise<bo
   if (!requireAdmin(message, ctx)) return void await replySafe(message, ADMIN_ONLY), true;
   const repo = createPacchiRepositoryForContext(ctx);
   const settings = await repo.getSettings(message.guildId!);
-  const channel = await repo.getChannelSettings(message.guildId!, message.channelId);
+  const channel = await repo.getChannelSettings(settings, message.channelId);
   const stats = await repo.stats(message.guildId!);
   const embed = new ComponentCardBuilder()
     .setTitle("ぱっちぃ 状態")
