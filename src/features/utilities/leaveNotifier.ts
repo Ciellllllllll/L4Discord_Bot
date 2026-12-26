@@ -26,6 +26,9 @@ import { SPOILER_TEXT_RE, truncateKeepingSpoiler } from "../../core/spoilerText.
 // LeaveNotifier が使う依存。
 type LeaveNotifierDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 
+/** 引用カードに写す中身。通常の投稿と、転送された投稿の両方が持つ項目だけを使う。 */
+type QuoteContent = Pick<Message, "content" | "embeds" | "attachments" | "components" | "flags">;
+
 const MESSAGE_LINK_RE =
   /https?:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/g;
 const MAX_EXPANDED_EMBEDS = 10;
@@ -36,6 +39,7 @@ const MAX_GALLERY_ITEMS = 10;
  */
 const VIDEO_FILE_URL_RE = /^https:\/\/[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
 const SPOILER_FILE_PREFIX = "SPOILER_";
+const FORWARDED_LABEL = "-# ↪ 転送されたメッセージ";
 const MEDIA_FILE_NAME_RE = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i;
 
 function isMissingQuoteResource(error: unknown): boolean {
@@ -59,7 +63,7 @@ function truncateText(value: string | null | undefined, max: number): string | n
   return truncateKeepingSpoiler(text, max, "…");
 }
 
-function quoteMediaUrl(media: APIUnfurledMediaItem, message: Message): string | null {
+function quoteMediaUrl(media: APIUnfurledMediaItem, message: QuoteContent): string | null {
   const attachment = media.url.startsWith("attachment://")
     ? message.attachments.get(media.attachment_id ?? "") ??
       message.attachments.find((item) => item.name === media.url.slice("attachment://".length))
@@ -74,7 +78,7 @@ function quoteMediaUrl(media: APIUnfurledMediaItem, message: Message): string | 
 
 function copyQuoteComponents(
   components: readonly APIMessageComponent[],
-  message: Message,
+  message: QuoteContent,
   budget = { components: 40, text: 4000 },
 ): APIMessageTopLevelComponent[] {
   const copied: APIMessageTopLevelComponent[] = [];
@@ -213,8 +217,12 @@ function copyMessageEmbed(raw: APIEmbed): ComponentCardBuilder | null {
   return used ? embed : null;
 }
 
-function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string): ComponentCardBuilder {
-  const content = truncateText(targetMessage.content, 4096);
+function buildMessageLinkHeaderEmbed(
+  targetMessage: Message,
+  forwarded: QuoteContent | undefined,
+  channelName: string,
+): ComponentCardBuilder {
+  const content = truncateText((forwarded ?? targetMessage).content, 4096);
   const embed = new ComponentCardBuilder()
     .setURL(targetMessage.url)
     .setTimestamp(targetMessage.createdAt)
@@ -227,7 +235,10 @@ function buildMessageLinkHeaderEmbed(targetMessage: Message, channelName: string
     })
     .setFooter({ text: `${channelName || "channel"} による引用` });
 
-  if (content) {
+  if (forwarded) {
+    // 転送した人の発言に見えないように、転送であることを本文の前に示す。
+    embed.setDescription([FORWARDED_LABEL, content].filter(Boolean).join("\n"));
+  } else if (content) {
     embed.setDescription(content);
   } else if (targetMessage.embeds.length === 0 && targetMessage.attachments.size === 0 && targetMessage.components.length === 0) {
     embed.setDescription("(本文なし)");
@@ -294,7 +305,7 @@ function isMediaAttachment({ contentType, name, flags }: Attachment): boolean {
  * 投稿に直接添付された写真と動画。
  * Components V2 の投稿では添付をコンポーネントが表示するので、重ねて出さない。
  */
-function buildAttachmentGallery(message: Message): APIMediaGalleryComponent | null {
+function buildAttachmentGallery(message: QuoteContent): APIMediaGalleryComponent | null {
   if (message.flags.has(MessageFlags.IsComponentsV2)) {
     return null;
   }
@@ -314,13 +325,17 @@ export function buildMessageLinkExpansionPayload(
   targetMessage: Message,
   channelName: string,
 ): MessageLinkExpansionPayload {
+  // 転送の投稿は自身の本文や添付が空で、中身は messageSnapshots に入っている。
+  const forwarded = targetMessage.messageSnapshots.first();
+  const source: QuoteContent = forwarded ?? targetMessage;
+
   const cards: ComponentCardBuilder[] = [];
   const spoilerCards = new Set<number>();
-  cards.push(buildMessageLinkHeaderEmbed(targetMessage, channelName));
+  cards.push(buildMessageLinkHeaderEmbed(targetMessage, forwarded, channelName));
 
   // Embed をカードに写し、隠すカードの位置を覚える。
-  const sourceEmbeds = targetMessage.embeds.map((embed) => embed.toJSON());
-  const spoilerEmbeds = findSpoilerEmbeds(targetMessage.content, sourceEmbeds);
+  const sourceEmbeds = source.embeds.map((embed) => embed.toJSON());
+  const spoilerEmbeds = findSpoilerEmbeds(source.content, sourceEmbeds);
   for (const raw of sourceEmbeds) {
     if (cards.length >= MAX_EXPANDED_EMBEDS) break;
     const copied = copyMessageEmbed(raw);
@@ -341,7 +356,7 @@ export function buildMessageLinkExpansionPayload(
   }
 
   // 添付の写真と動画は、本文のカードに入れる。
-  const gallery = buildAttachmentGallery(targetMessage);
+  const gallery = buildAttachmentGallery(source);
   const header = payload.components[0];
   if (gallery && header?.type === ComponentType.Container) {
     header.components.push(gallery);
@@ -351,8 +366,8 @@ export function buildMessageLinkExpansionPayload(
     ...payload,
     components: copyQuoteComponents([
       ...payload.components,
-      ...targetMessage.components.map((component) => component.toJSON()),
-    ], targetMessage),
+      ...source.components.map((component) => component.toJSON()),
+    ], source),
     allowedMentions: { parse: [], repliedUser: false },
   };
 }

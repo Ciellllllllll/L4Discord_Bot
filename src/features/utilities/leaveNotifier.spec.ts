@@ -9,6 +9,7 @@ import { buildMessageLinkExpansionPayload, LeaveNotifierMessageHandler } from ".
 import { CyclicQuoteError, type ExpansionReply } from "../linkPreviews/shared/linkExpansionTracker.js";
 
 function makeMessage(input: {
+  forwarded?: Message;
   content?: string;
   embeds?: APIEmbed[];
   components?: APIMessageTopLevelComponent[];
@@ -34,6 +35,7 @@ function makeMessage(input: {
     attachments: new Collection((input.attachments ?? []).map((attachment, index) => [
       String(index), { id: String(index), ...attachment, flags: new AttachmentFlagsBitField(attachment.flags ?? 0) },
     ])),
+    messageSnapshots: new Collection(input.forwarded ? [["500", input.forwarded]] : []),
   } as unknown as Message;
 }
 
@@ -492,6 +494,7 @@ for (const [name, source] of [
   ["the message text", makeMessage({ content: spoilerOf(4200) })],
   ["an embed description", makeMessage({ embeds: [{ description: spoilerOf(4090) }] })],
   ["V2 text", makeMessage({ components: [{ type: ComponentType.TextDisplay, content: spoilerOf(3990) }] })],
+  ["a forwarded message", makeMessage({ forwarded: makeMessage({ content: spoilerOf(4200) }) })],
 ] as const) {
   void test(`closes a long spoiler in ${name} within Discord's text limit`, () => {
     const payload = buildMessageLinkExpansionPayload(source, "general");
@@ -499,6 +502,37 @@ for (const [name, source] of [
     assert.ok(componentStats(payload.components).text <= 4000);
   });
 }
+
+void test("quotes the text, photos, videos and embeds of a forwarded message, keeping spoilers", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ forwarded: makeMessage({
+    content: "転送元の本文 ||https://example.com/secret||",
+    embeds: [{ type: EmbedType.Link, title: "隠す記事", url: "https://example.com/secret" }],
+    attachments: [
+      { url: "https://cdn.example.com/photo.jpg", name: "photo.jpg", contentType: "image/jpeg" },
+      { url: "https://cdn.example.com/SPOILER_clip.mp4", name: "SPOILER_clip.mp4", contentType: "video/mp4", spoiler: true },
+    ],
+  }) }), "general");
+  const [header, embedCard] = payload.components;
+  const headerJson = JSON.stringify(header);
+  assert.ok(headerJson.includes("転送されたメッセージ\\n転送元の本文 ||https://example.com/secret||"));
+  assert.ok(headerJson.includes("https://discord.com/channels/100/200/400"), "link to the forwarding message");
+  assert.deepEqual(galleryItems(payload.components).map((item) => [item.media.url, item.spoiler === true]), [
+    ["https://cdn.example.com/photo.jpg", false],
+    ["https://cdn.example.com/SPOILER_clip.mp4", true],
+  ]);
+  assert.ok(embedCard?.type === ComponentType.Container && embedCard.spoiler);
+  assert.ok(JSON.stringify(embedCard).includes("隠す記事"));
+});
+
+void test("resolves V2 media of a forwarded message from the forwarded attachments", () => {
+  const payload = buildMessageLinkExpansionPayload(makeMessage({ forwarded: makeMessage({
+    components: [{ type: ComponentType.MediaGallery, items: [{ media: { url: "attachment://pic.jpg" }, spoiler: true }] }],
+    attachments: [{ url: "https://cdn.example.com/pic.jpg", name: "pic.jpg", contentType: "image/jpeg" }],
+  }) }), "general");
+  assert.deepEqual(galleryItems(payload.components).map((item) => [item.media.url, item.spoiler]), [
+    ["https://cdn.example.com/pic.jpg", true],
+  ]);
+});
 
 void test("counts nested containers and thumbnail accessories against the component limit", () => {
   const source = makeMessage({ components: Array.from({ length: 8 }, () => ({
