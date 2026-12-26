@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { load } from "cheerio";
+import { parseHtml, selectFirst } from "../../../core/markup.js";
 import { extractInstagramOgMeta } from "./instagramOgMeta.js";
 
 const SYNTHETIC_HEAD_MIN_BYTES = 160 * 1024;
@@ -9,10 +9,11 @@ const PERFORMANCE_ITERATIONS = 10;
 const MAX_AVERAGE_ELAPSED_MS = 50;
 
 function referenceExtract(html: string): Record<string, string> {
-  const $ = load(html);
+  const document = parseHtml(html);
   const meta: Record<string, string> = {};
   for (const key of ["og:url", "og:title", "og:description", "og:image"] as const) {
-    const value = $(`meta[property="${key}"]`).attr("content") ?? $(`meta[name="${key}"]`).attr("content");
+    const value = selectFirst(document, `meta[property="${key}"]`)?.attribs.content
+      ?? selectFirst(document, `meta[name="${key}"]`)?.attribs.content;
     if (value) {
       meta[key] = value;
     }
@@ -87,7 +88,7 @@ test("extractInstagramOgMeta keeps the first matching tag and falls back to name
   );
 });
 
-test("extractInstagramOgMeta decodes HTML character references like cheerio", () => {
+test("extractInstagramOgMeta decodes HTML character references like parse5", () => {
   const html = [
     `<meta property="og:title" content="A &amp; B &quot;C&quot; &#39;D&#39; &lt;E&gt; &apos;F&apos;">`,
     `<meta property="og:description" content="&#x1f600; &#128; &#0; &copy; &NotEqualTilde; &ampx &amp= &amp">`,
@@ -103,7 +104,7 @@ test("extractInstagramOgMeta decodes HTML character references like cheerio", ()
   });
 });
 
-test("extractInstagramOgMeta matches cheerio on boundary HTML snippets", () => {
+test("extractInstagramOgMeta matches parse5 on boundary HTML snippets", () => {
   const snippets = [
     `<meta property="og:title" content="x">`,
     `<META PROPERTY="og:title" CONTENT="X">`,
@@ -124,13 +125,19 @@ test("extractInstagramOgMeta matches cheerio on boundary HTML snippets", () => {
     `<svg><meta property="og:title" content="s"></svg><meta property="og:title" content="r">`,
     `<select><meta property="og:title" content="s"></select><meta property="og:title" content="r">`,
     `<select><input><meta property="og:title" content="r"></select>`,
-    `<template><meta property="og:title" content="t"></template>`,
     `<?xml <meta property="og:title" content="p">?>`,
   ];
 
   for (const html of snippets) {
     assert.deepEqual(extractInstagramOgMeta(html), referenceExtract(html), html);
   }
+});
+
+// 比較用の検索は template の中を探さないため、期待値を直接書く
+test("extractInstagramOgMeta reads meta tags inside template", () => {
+  const html = `<template><meta property="og:title" content="t"></template>`;
+
+  assert.deepEqual(extractInstagramOgMeta(html), { "og:title": "t" });
 });
 
 test("extractInstagramOgMeta finishes quickly on a synthetic head larger than 160KB", () => {
