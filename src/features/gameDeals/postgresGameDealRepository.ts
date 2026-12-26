@@ -239,8 +239,8 @@ export class PostgresGameDealRepository {
     return this.subscriptions.listActiveSubscriptionsForUser(guildId, userId);
   }
 
-  updateSubscriptionSeen(hit: Parameters<GameDealRepositorySubscriptions["updateSubscriptionSeen"]>[0]): ReturnType<GameDealRepositorySubscriptions["updateSubscriptionSeen"]> {
-    return this.subscriptions.updateSubscriptionSeen(hit);
+  updateSubscriptionsSeen(hits: Parameters<GameDealRepositorySubscriptions["updateSubscriptionsSeen"]>[0]): ReturnType<GameDealRepositorySubscriptions["updateSubscriptionsSeen"]> {
+    return this.subscriptions.updateSubscriptionsSeen(hits);
   }
 
   createNotification(subscriptionId: string, userId: string): ReturnType<GameDealRepositorySubscriptions["createNotification"]> {

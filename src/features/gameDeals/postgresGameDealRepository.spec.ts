@@ -148,12 +148,36 @@ async function run(): Promise<boolean> {
     assert.equal((await repo.listActiveSubscriptions()).length, 1);
     assert.equal((await repo.listActiveSubscriptionsForUser("guild-1", "user-1"))[0]?.id, subscription.id);
 
-    assert.deepEqual(await repo.updateSubscriptionSeen(subscriptionHit(subscription, "state-1")), { shouldNotify: true });
+    assert.deepEqual(await repo.updateSubscriptionsSeen([]), []);
+    const firstHit = subscriptionHit(subscription, "state-1");
+    assert.deepEqual(await repo.updateSubscriptionsSeen([firstHit]), [firstHit]);
     const updatedSubscription = (await repo.listActiveSubscriptionsForUser("guild-1", "user-1"))[0]!;
     assert.equal(updatedSubscription.lastStateKey, "state-1");
-    assert.deepEqual(await repo.updateSubscriptionSeen(subscriptionHit(updatedSubscription, "state-1")), {
-      shouldNotify: false,
+
+    // 通知済みと未通知が混ざっても、それぞれの行だけを更新し、未通知の購読だけを返す。
+    const otherSubscription = await repo.addSubscription({
+      guildId: "guild-1",
+      channelId: "channel-1",
+      userId: "user-2",
+      platform: "steam",
+      targetId: "300",
+      url: "https://store.steampowered.com/app/300/",
     });
+    const readNotifiedAt = async (id: string) => (await pool.query<{ last_notified_at: string | null }>(
+      "SELECT last_notified_at FROM game_deal_subscriptions WHERE id = $1",
+      [id],
+    )).rows[0]?.last_notified_at;
+    const firstNotifiedAt = await readNotifiedAt(subscription.id);
+    assert.ok(firstNotifiedAt);
+    const seenHit = subscriptionHit(updatedSubscription, "state-1");
+    const newHit = { ...subscriptionHit(otherSubscription, "state-other"), title: "Other Game" };
+    assert.deepEqual(await repo.updateSubscriptionsSeen([seenHit, newHit]), [newHit]);
+    assert.equal(await readNotifiedAt(subscription.id), firstNotifiedAt);
+    assert.ok(await readNotifiedAt(otherSubscription.id));
+    const updatedOther = (await repo.listActiveSubscriptionsForUser("guild-1", "user-2"))[0]!;
+    assert.equal(updatedOther.lastStateKey, "state-other");
+    assert.equal(updatedOther.title, "Other Game");
+    await repo.deactivateSubscription(otherSubscription.id);
 
     const notificationId = await repo.createTargetNotification({
       guildId: "guild-1",

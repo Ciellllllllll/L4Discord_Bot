@@ -26,13 +26,23 @@ function subscriptionHit(id: string, userId: string): GameDealSubscriptionHit {
 }
 
 test("subscription hits update each subscription and group matching notifications", async () => {
-  const updated: string[] = [];
+  const updateCalls: string[][] = [];
   const grouped = await groupSubscriptionNotificationHits(
-    [subscriptionHit("sub-1", "user-1"), subscriptionHit("sub-2", "user-2")],
-    { updateSubscriptionSeen: async (hit) => { updated.push(hit.subscription.id); return { shouldNotify: true }; } },
+    [
+      subscriptionHit("sub-1", "user-1"),
+      subscriptionHit("sub-2", "user-2"),
+      subscriptionHit("sub-seen", "user-3"),
+    ],
+    {
+      updateSubscriptionsSeen: async (hits) => {
+        updateCalls.push(hits.map((hit) => hit.subscription.id));
+        return hits.filter((hit) => hit.subscription.id !== "sub-seen");
+      },
+    },
   );
-  assert.deepEqual(updated, ["sub-1", "sub-2"]);
-  assert.equal(grouped.detectedCount, 2);
+  assert.deepEqual(updateCalls, [["sub-1", "sub-2", "sub-seen"]]);
+  assert.equal(grouped.detectedCount, 3);
+  assert.equal(grouped.groups.size, 1);
   const group = [...grouped.groups.values()][0]!;
   assert.deepEqual(group.subscriptionIds, ["sub-1", "sub-2"]);
   assert.deepEqual([...group.userIds], ["user-1", "user-2"]);
@@ -43,7 +53,7 @@ test("subscription hit processing stops before state updates when aborted", asyn
   controller.abort();
   let updated = false;
   await assert.rejects(
-    groupSubscriptionNotificationHits([subscriptionHit("sub-1", "user-1")], { updateSubscriptionSeen: async () => { updated = true; return { shouldNotify: true }; } }, controller.signal),
+    groupSubscriptionNotificationHits([subscriptionHit("sub-1", "user-1")], { updateSubscriptionsSeen: async (hits) => { updated = true; return hits; } }, controller.signal),
   );
   assert.equal(updated, false);
 });

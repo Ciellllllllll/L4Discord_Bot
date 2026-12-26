@@ -108,7 +108,7 @@ type SubscriptionNotifyGroup = {
 };
 
 type SubscriptionSeenRepository = {
-  updateSubscriptionSeen(hit: GameDealSubscriptionHit): Promise<{ shouldNotify: boolean }>;
+  updateSubscriptionsSeen(hits: GameDealSubscriptionHit[]): Promise<GameDealSubscriptionHit[]>;
 };
 
 function subscriptionNotifyKey(hit: GameDealSubscriptionHit): string {
@@ -126,12 +126,10 @@ export async function groupSubscriptionNotificationHits(
   repo: SubscriptionSeenRepository,
   signal?: AbortSignal,
 ): Promise<{ detectedCount: number; groups: Map<string, SubscriptionNotifyGroup> }> {
+  throwIfAborted(signal);
+  const notifyHits = await repo.updateSubscriptionsSeen(hits);
   const groups = new Map<string, SubscriptionNotifyGroup>();
-  let detectedCount = 0;
-  for (const hit of hits) {
-    throwIfAborted(signal);
-    detectedCount += 1;
-    if (!(await repo.updateSubscriptionSeen(hit)).shouldNotify) continue;
+  for (const hit of notifyHits) {
     const key = subscriptionNotifyKey(hit);
     const group = groups.get(key);
     if (group) {
@@ -145,7 +143,7 @@ export async function groupSubscriptionNotificationHits(
       });
     }
   }
-  return { detectedCount, groups };
+  return { detectedCount: hits.length, groups };
 }
 
 // 無料配布の通知: 送信できた配布を、保存先（Steam とそれ以外）ごとにまとめて通知済みにする。
