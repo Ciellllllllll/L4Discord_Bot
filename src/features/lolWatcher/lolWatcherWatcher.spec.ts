@@ -16,6 +16,9 @@ async function run(): Promise<void> {
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
   };
+  // M1 は通知済み、M2 は未通知。通知を保存した試合は、次の巡回から通知済みになる
+  const notifiedGameIds = new Set(["M1"]);
+  let notificationLookups = 0;
   const query = async (sql: string, params: unknown[] = []) => {
     if (sql.startsWith("INSERT INTO lol_watcher_status")) {
       statuses.set(String(params[0]), params[1] === null ? null : String(params[1]));
@@ -31,8 +34,16 @@ async function run(): Promise<void> {
     if (sql.includes("FROM lol_watcher_accounts") && sql.includes("WHERE enabled = true")) {
       return { rows: [accountRow], rowCount: 1 };
     }
-    if (sql.includes("SELECT 1 FROM lol_watcher_notifications")) {
-      return { rows: [{ "?column?": 1 }], rowCount: 1 };
+    if (sql.includes("SELECT game_id FROM lol_watcher_notifications")) {
+      notificationLookups += 1;
+      const rows = (params[1] as string[])
+        .filter((gameId) => notifiedGameIds.has(gameId))
+        .map((gameId) => ({ game_id: gameId }));
+      return { rows, rowCount: rows.length };
+    }
+    if (sql.startsWith("INSERT INTO lol_watcher_notifications")) {
+      notifiedGameIds.add(String(params[1]));
+      return { rows: [], rowCount: 1 };
     }
     if (sql.includes("FROM lol_watcher_active_games")) {
       return { rows: [], rowCount: 0 };
@@ -40,7 +51,6 @@ async function run(): Promise<void> {
     if (
       sql.includes("CREATE TABLE")
       || sql.includes("CREATE INDEX")
-      || sql.startsWith("INSERT INTO lol_watcher_notifications")
       || sql.startsWith("UPDATE lol_watcher_active_games")
     ) {
       return { rows: [], rowCount: 0 };
@@ -70,7 +80,7 @@ async function run(): Promise<void> {
       return new Response("{}", { status: 404 });
     }
     if (url.pathname.endsWith("/ids")) {
-      return new Response(JSON.stringify(["M1"]), { status: 200 });
+      return new Response(JSON.stringify(["M1", "M2"]), { status: 200 });
     }
     if (url.pathname.includes("/lol/match/v5/matches/")) {
       const matchId = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
@@ -118,11 +128,13 @@ async function run(): Promise<void> {
     assert.ok(controller);
     const first = await controller.scanNow();
     assert.equal(first.started, true);
-    assert.deepEqual(requestedMatchIds, ["M1"]);
+    assert.deepEqual(requestedMatchIds, ["M1", "M2"]);
+    assert.equal(notificationLookups, 1);
     const second = await controller.scanNow();
     assert.equal(second.started, true);
-    assert.deepEqual(requestedMatchIds, ["M1"]);
-    if (first.started) assert.equal(first.result.completedGames, 0);
+    assert.deepEqual(requestedMatchIds, ["M1", "M2"]);
+    assert.equal(notificationLookups, 2);
+    if (first.started) assert.equal(first.result.completedGames, 1);
     if (second.started) assert.equal(second.result.completedGames, 0);
   } finally {
     controller?.stop();

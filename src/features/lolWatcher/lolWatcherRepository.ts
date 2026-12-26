@@ -231,5 +231,18 @@ export class PostgresLolWatcherRepository {
   async markStale(game: LolWatcherActiveGame): Promise<void> { await this.pool.query("UPDATE lol_watcher_active_games SET status = 'stale', updated_at = $1 WHERE account_key_norm = $2 AND game_id = $3", [nowIso(), game.accountKeyNorm, game.gameId]); }
   async markCompleted(accountKeyNorm: string, gameId: string): Promise<void> { await this.pool.query("UPDATE lol_watcher_active_games SET status = 'completed', missing_since = NULL, error_message = NULL, updated_at = $1 WHERE account_key_norm = $2 AND game_id = $3", [nowIso(), accountKeyNorm, gameId]); }
   async hasNotification(accountKeyNorm: string, gameId: string): Promise<boolean> { const result = await this.pool.query("SELECT 1 FROM lol_watcher_notifications WHERE account_key_norm = $1 AND game_id = $2", [accountKeyNorm, gameId]); return (result.rowCount ?? 0) > 0; }
+
+  // 終了した試合の一覧から、通知済みの試合を1回の問い合わせでまとめて調べる。
+  async listNotifiedGameIds(accountKeyNorm: string, gameIds: string[]): Promise<Set<string>> {
+    if (gameIds.length === 0) {
+      return new Set();
+    }
+    const result = await this.pool.query<{ game_id: string }>(
+      "SELECT game_id FROM lol_watcher_notifications WHERE account_key_norm = $1 AND game_id = ANY($2::text[])",
+      [accountKeyNorm, gameIds],
+    );
+    return new Set(result.rows.map((row) => row.game_id));
+  }
+
   async saveNotification(input: { accountKeyNorm: string; gameId: string; messageId: string | null; notificationType: LolWatcherNotificationType; status: LolWatcherNotificationStatus; errorMessage?: string | null }): Promise<void> { const now = nowIso(); await this.pool.query(`INSERT INTO lol_watcher_notifications (account_key_norm, game_id, message_id, notification_type, status, error_message, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT(account_key_norm, game_id) DO UPDATE SET message_id = COALESCE(excluded.message_id, lol_watcher_notifications.message_id), notification_type = excluded.notification_type, status = excluded.status, error_message = excluded.error_message, updated_at = excluded.updated_at`, [input.accountKeyNorm, input.gameId, input.messageId, input.notificationType, input.status, input.errorMessage ?? null, now]); }
 }
