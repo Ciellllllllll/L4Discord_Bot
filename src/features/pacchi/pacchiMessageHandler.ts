@@ -259,7 +259,7 @@ export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Messa
 
   const repo = createPacchiRepositoryForContext(ctx);
   const settings = await repo.getSettings(message.guildId);
-  const channel = await repo.getChannelSettings(message.guildId, message.channelId);
+  const channel = await repo.getChannelSettings(settings, message.channelId);
   const learnable = isLearnableMessage(content, message.attachments.size > 0);
 
   // 学習は返信のおまけなので、DB や形態素解析の失敗で返信まで止めない。

@@ -409,7 +409,8 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
     });
     await pacchi.setRate("guild-legacy", "high");
     await pacchi.setChannelSettings("guild-legacy", "channel-legacy", true, false);
-    assert.deepEqual(await pacchi.getChannelSettings("guild-legacy", "channel-legacy"), {
+    const legacySettings = await pacchi.getSettings("guild-legacy");
+    assert.deepEqual(await pacchi.getChannelSettings(legacySettings, "channel-legacy"), {
       guildId: "guild-legacy",
       channelId: "channel-legacy",
       talkEnabled: true,
