@@ -32,6 +32,19 @@ void test("PostgreSQL keeps durable expansion mappings for seven days, upserts r
     assert.equal((await restarted.affected("new-quote"))[0]?.message_id, "source");
     assert.equal((await restarted.affected("response")).length, 0, "own card edits must not start a loop");
     assert.equal((await restarted.affected("response", true)).length, 1);
+    assert.deepEqual((await restarted.affected("source")).map((row) => row.message_id), ["source"]);
+
+    // カードがまだ無い元投稿も見つけ、同じ引用のカードが複数あっても元投稿は1回だけ返す。
+    await restarted.register({ id: "source-many", guildId: "guild", channelId: "channel" });
+    assert.deepEqual((await restarted.affected("source-many")).map((row) => row.message_id), ["source-many"]);
+    for (const index of [0, 1]) {
+      await restarted.save({
+        source_message_id: "source-many", expansion_key: `discord:${index}`, response_message_id: `many-${index}`,
+        quoted_channel_id: "channel", quoted_message_id: "shared-quote", quoted_hash: "hash",
+      });
+    }
+    assert.deepEqual((await restarted.affected("shared-quote")).map((row) => row.message_id), ["source-many"]);
+    await restarted.forgetSource("source-many");
     assert.equal(await restarted.wouldCycle("response", "new-quote"), false);
     assert.equal(await restarted.wouldCycle("response", "response"), true);
     await restarted.register({ id: "source-2", guildId: "guild", channelId: "channel" });
