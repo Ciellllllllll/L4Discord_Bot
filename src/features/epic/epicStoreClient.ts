@@ -6,6 +6,8 @@ const FREE_GAMES_URL =
 const USER_AGENT = "L4DiscordBot/0.1 EpicFreeWatcher (+https://store.epicgames.com/)";
 const REQUEST_TIMEOUT_MS = 12_000;
 const DEFAULT_FREE_GAMES_PAGE = "https://store.epicgames.com/ja/free-games";
+/** 作品ページが未公開のとき（公開前のミステリーゲームなど）に、Epic が productSlug に入れる値 */
+const UNPUBLISHED_PRODUCT_SLUG = "[]";
 
 export type EpicStoreFetchOptions = {
   signal?: AbortSignal;
@@ -78,7 +80,10 @@ function normalizeSlug(value: string | null): string | null {
 }
 
 function buildStoreUrl(productSlug: string | null, mappingPageSlug: string | null, urlSlug: string | null): string {
-  const slug = normalizeSlug(productSlug) ?? normalizeSlug(mappingPageSlug) ?? normalizeSlug(urlSlug);
+  // 未公開の作品の urlSlug は内部名で、作品ページとして開けないため使わない
+  const slug = productSlug === UNPUBLISHED_PRODUCT_SLUG
+    ? normalizeSlug(mappingPageSlug)
+    : normalizeSlug(productSlug) ?? normalizeSlug(mappingPageSlug) ?? normalizeSlug(urlSlug);
   return slug ? `https://store.epicgames.com/ja/p/${encodeURIComponent(slug)}` : DEFAULT_FREE_GAMES_PAGE;
 }
 
