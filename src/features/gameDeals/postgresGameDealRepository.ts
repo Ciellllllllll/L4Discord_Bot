@@ -276,16 +276,16 @@ export class PostgresGameDealRepository {
     return this.steamFree.upsertFreeSeen(input, markNotified);
   }
 
-  markFreeNotified(dedupeKey: string): ReturnType<GameDealRepositorySteamFree["markFreeNotified"]> {
-    return this.steamFree.markFreeNotified(dedupeKey);
+  markFreeNotified(dedupeKeys: string[]): ReturnType<GameDealRepositorySteamFree["markFreeNotified"]> {
+    return this.steamFree.markFreeNotified(dedupeKeys);
   }
 
   upsertSteamFreeEvent(input: Parameters<GameDealRepositorySteamFree["upsertSteamFreeEvent"]>[0]): ReturnType<GameDealRepositorySteamFree["upsertSteamFreeEvent"]> {
     return this.steamFree.upsertSteamFreeEvent(input);
   }
 
-  markSteamFreeEventNotified(stateKey: string): ReturnType<GameDealRepositorySteamFree["markSteamFreeEventNotified"]> {
-    return this.steamFree.markSteamFreeEventNotified(stateKey);
+  markSteamFreeEventsNotified(stateKeys: string[]): ReturnType<GameDealRepositorySteamFree["markSteamFreeEventsNotified"]> {
+    return this.steamFree.markSteamFreeEventsNotified(stateKeys);
   }
 
   listActiveSteamFreeEvents(limit?: number): ReturnType<GameDealRepositorySteamFree["listActiveSteamFreeEvents"]> {
