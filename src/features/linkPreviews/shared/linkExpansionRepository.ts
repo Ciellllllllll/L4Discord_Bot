@@ -118,12 +118,22 @@ export class LinkExpansionRepository {
     await this.pool.query("DELETE FROM link_expansion_sources WHERE message_id = $1 AND bot_id = $2", [id, this.botId()]);
   }
 
+  /**
+   * 編集・削除された投稿に関係する、追跡中の元投稿を探す。
+   * 2つの表の条件を OR でつなぐと索引が使えず毎回全件を読むため、条件ごとに検索して UNION でまとめる。
+   */
   async affected(id: string, includeResponses = false): Promise<ExpansionSource[]> {
     return (await this.pool.query<ExpansionSource>(`
-      SELECT DISTINCT s.* FROM link_expansion_sources s
-      LEFT JOIN link_expansion_messages m ON m.source_message_id = s.message_id AND m.bot_id = s.bot_id
-      WHERE s.expires_at > CURRENT_TIMESTAMP AND s.bot_id = $3 AND
-        (s.message_id = $1 OR m.quoted_message_id = $1 OR ($2 AND m.response_message_id = $1))
+      SELECT * FROM link_expansion_sources
+      WHERE expires_at > CURRENT_TIMESTAMP AND bot_id = $3 AND message_id IN (
+        SELECT $1::text
+        UNION
+        SELECT source_message_id FROM link_expansion_messages
+        WHERE bot_id = $3 AND quoted_message_id = $1
+        UNION
+        SELECT source_message_id FROM link_expansion_messages
+        WHERE $2 AND bot_id = $3 AND response_message_id = $1
+      )
     `, [id, includeResponses, this.botId()])).rows;
   }
 
