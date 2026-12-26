@@ -56,6 +56,13 @@ export function shouldTryMiniAfterTerra(reason: AiFallbackReason): boolean {
   return reason === "openai_model_unavailable" || reason === "openai_unauthorized";
 }
 
+// OpenRouter と Gemini に任せるタスク（/q とリンクプレビューの翻訳・要約）。ほかは DeepSeek が担当する。
+export const ANSWER_AND_PREVIEW_TASKS: ReadonlySet<AiTask> = new Set<AiTask>([
+  "answer",
+  "preview_translation",
+  "preview_summary",
+]);
+
 // AI タスクごとの、出力トークン数の上限。
 export const TASK_MAX_OUTPUT: Record<AiTask, number> = {
   answer: 8_192,

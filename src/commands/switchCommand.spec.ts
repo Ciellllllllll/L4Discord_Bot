@@ -19,6 +19,7 @@ assert.deepEqual(provider?.choices?.map((choice) => choice.value), [
   "openai_gpt54_mini",
   "deepseek",
   "openrouter",
+  "gemini",
 ]);
 
 console.log("switchCommand.spec.ts: all assertions passed");

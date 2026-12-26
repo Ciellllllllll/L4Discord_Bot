@@ -17,6 +17,7 @@ import type { VcRankingRepository } from "../../adapters/legacyDb/vcRankingRepos
 import type { ChatMessage } from "./chatTypes.js";
 import type { VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 import type { AiProviderRouter } from "./aiProviderRouter.js";
+import { AI_PROVIDER_LABELS, type AiProvider } from "./providerTypes.js";
 import { getAiThinkingEnabled } from "./thinkingSettings.js";
 import { classifyUserIntent } from "./queryJudge.js";
 import { runAiSlashCommand } from "./aiCommandExecution.js";
@@ -49,7 +50,7 @@ export type AiQueryRouteOptions = {
   editProgressReply?: (options: string | MessagePayload | InteractionEditReplyOptions) => Promise<unknown>;
 };
 
-type QuestionProvider = "openai" | "deepseek" | "openrouter" | "local_llm";
+type QuestionProvider = AiProvider | "local_llm";
 
 type QuestionAnswer = {
   content: string;
@@ -59,9 +60,7 @@ type QuestionAnswer = {
 
 function formatModelMetadata(answer: QuestionAnswer): string {
   const providerLabel: Record<QuestionProvider, string> = {
-    openai: "OpenAI",
-    deepseek: "DeepSeek",
-    openrouter: "OpenRouter",
+    ...AI_PROVIDER_LABELS,
     local_llm: "ローカルLLM",
   };
   const model = sanitizeAiModelName(answer.model);

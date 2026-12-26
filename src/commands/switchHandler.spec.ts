@@ -50,7 +50,7 @@ function makeCtx(options: { getStatus?: () => Promise<unknown> } = {}) {
   let current: AiRoutePreference = { provider: "openai", openAiModel: "gpt56" };
   const selected: AiRoutePreference[] = [];
   const ctx = {
-    config: { OWNER_ID: "owner", ADMIN_ROLE_ID: "admin-role", OPENROUTER_API_KEY: "" },
+    config: { OWNER_ID: "owner", ADMIN_ROLE_ID: "admin-role", OPENROUTER_API_KEY: "", GEMINI_API_KEY: "" },
     aiRouter: {
       async getPreference() {
         return current;
@@ -110,6 +110,15 @@ void test("handleSwitch replies immediately with ephemeral errors before defer",
   assert.match((unconfigured.calls.reply[0] as { content: string }).content, /OPENROUTER_API_KEY が未設定/);
   assert.equal((unconfigured.calls.reply[0] as { flags: unknown }).flags, MessageFlags.Ephemeral);
   assert.equal(unconfigured.calls.deferReply.length, 0);
+
+  const geminiUnconfigured = makeInteraction("gemini");
+  const geminiCtx = makeCtx();
+  await handleSwitch(geminiUnconfigured.interaction, geminiCtx.ctx, member(true));
+  assert.match(
+    (geminiUnconfigured.calls.reply[0] as { content: string }).content,
+    /GEMINI_API_KEY が未設定/,
+  );
+  assert.deepEqual(geminiCtx.selected, []);
 });
 
 void test("handleSwitch defers ephemerally before slow getStatus and edits the reply", async () => {
@@ -164,8 +173,13 @@ void test("handleSwitch edits the deferred reply with the same wording for every
     },
     {
       provider: "openrouter",
-      expected: [/希望: \*\*OpenRouter\*\*/, /OpenRouterは \/q のみ/],
+      expected: [/希望: \*\*OpenRouter\*\*/, /OpenRouterは \/q と翻訳・要約/],
       selected: { provider: "openrouter", openAiModel: "gpt56" },
+    },
+    {
+      provider: "gemini",
+      expected: [/希望: \*\*Gemini\*\*/, /Googleの製品改善/, /太平洋時間0時/],
+      selected: { provider: "gemini", openAiModel: "gpt56" },
     },
     {
       provider: "openai_gpt56",
@@ -174,6 +188,7 @@ void test("handleSwitch edits the deferred reply with the same wording for every
     },
   ];
   (ctx.config as { OPENROUTER_API_KEY: string }).OPENROUTER_API_KEY = "key";
+  (ctx.config as { GEMINI_API_KEY: string }).GEMINI_API_KEY = "key";
 
   for (const item of cases) {
     const { interaction, calls } = makeInteraction(item.provider);
