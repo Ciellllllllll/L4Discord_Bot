@@ -291,6 +291,52 @@ void test("sends an earlier site card before a later site link resolves", async 
   await run;
 });
 
+void test("keeps Discord's embeds until the first card in order can be sent", async () => {
+  const githubGate = deferred<void>();
+  const events: string[] = [];
+  const { value } = message("https://github.com/octo/gh1 https://a.example/");
+  value.suppressEmbeds = async () => {
+    events.push("suppress");
+  };
+  let webReady = false;
+  const run = new LinkPreviewMessageHandler(createCtx() as never, {
+    replyInitial: async (_message, key) => {
+      events.push(`initial ${key}`);
+      return true;
+    },
+    replyExpansion: async (_message, key) => {
+      events.push(`final ${key}`);
+      return { id: key } as never;
+    },
+    buildWebReplyPayloads: async (targets) => {
+      webReady = true;
+      return targets.map((target) => success(target.url));
+    },
+    buildGithubReplyPayloads: async (targets, options) => {
+      await githubGate.promise;
+      return buildGithubReplyPayloads(targets, {
+        ...options,
+        client: { fetchPreview: async () => ({ status: "error", reason: "timeout" }) },
+      });
+    },
+    suppressLateEmbeds: async () => undefined,
+    lateEmbedWatcher: null,
+  }).onMessage(value as never);
+
+  // 後ろの web だけが成功しても、前の GitHub を待つ間は公式 Embed を消さない
+  await waitUntil(() => webReady);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(events.length, 0);
+
+  githubGate.resolve();
+  await run;
+  assert.equal(events[0], "suppress");
+  assert.deepEqual(
+    events.filter((event) => event.startsWith("final")),
+    ["final github:0", "final web:0"],
+  );
+});
+
 type FakeMessage = {
   id: string;
   guildId: string | null;
