@@ -1,4 +1,4 @@
-name: DeepSeek Code Review
+name: AI Code Review
 
 on:
   push:
@@ -35,17 +35,18 @@ jobs:
         with:
           node-version: "22.24.0"
 
-      - name: Run DeepSeek review
+      - name: Run AI review
         continue-on-error: true
         # 推論に時間がかかることがあるため上限を設ける。
         # ジョブ単位だと continue-on-error が効かず失敗扱いになるため、ステップに付ける
         timeout-minutes: 60
         run: node scripts/deepseek-review.mjs
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          # deepseek-flash は DeepSeek V4.1 Flash の公式 API モデル名
-          DEEPSEEK_MODEL: deepseek-flash
-          DEEPSEEK_REASONING_EFFORT: high
+          # OpenCode Go（定額プラン）の API キー
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # 使えるモデル名と推論強度は https://opencode.ai/inference/go/v1/models で確認できる
+          OPENCODE_MODEL: deepseek-v4.1-flash
+          OPENCODE_REASONING_EFFORT: high
 
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -64,4 +65,4 @@ jobs:
           MAX_REVIEW_COMMENTS: 80
           # 推論トークンも含む上限。12000 では推論だけで使い切り本文が空になったため、
           # high の公式既定値（64K）より余裕を持たせる
-          MAX_DEEPSEEK_TOKENS: 131072
+          MAX_OPENCODE_TOKENS: 131072
