@@ -1,4 +1,3 @@
-import { load } from "cheerio";
 import { Parser, Tokenizer } from "parse5";
 import { adapter as htmlparser2TreeAdapter } from "parse5-htmlparser2-tree-adapter";
 import { URL } from "node:url";
@@ -299,8 +298,7 @@ class LimitedAttributeTokenizer extends Tokenizer {
 }
 
 /**
- * cheerio の load と同じ設定（scriptingEnabled: true、treeAdapter）で
- * HTML を文書に解析する
+ * 上限付きの treeAdapter と tokenizer で HTML を文書に解析する
  */
 function parseHtmlWithLimits(
   html: string,
@@ -316,9 +314,7 @@ function parseHtmlWithLimits(
 
 /** ページの OGP と本文を読む。タイトルが取れないページは展開しない */
 export function parseWebPageHtml(html: string, url: string, finalUrl = url): WebPagePreview | null {
-  const document = parseHtmlWithLimits(html, createDepthLimitedTreeAdapter());
-  const $ = load(document);
-  const pageRoot = $.root()[0] as unknown as HtmlNode;
+  const pageRoot: HtmlNode = parseHtmlWithLimits(html, createDepthLimitedTreeAdapter());
   const meta = collectMetaEntries(pageRoot);
   const title = metaContent(meta.byProperty, meta.byName, "og:title", "twitter:title")
     ?? (meta.titleElement ? extractRawText(meta.titleElement).trim() : "");

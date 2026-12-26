@@ -17,7 +17,7 @@ const TEXT_BLOCK_NAMES = new Set(["h1", "h2", "h3", "h4", "p", "li", "blockquote
 const CONTENT_ROOT_SELECTORS = ["article", "main", "[role='main']", "body"] as const;
 type ContentRootSelector = (typeof CONTENT_ROOT_SELECTORS)[number];
 
-/** cheerio が作る DOM のうち、ここで読む項目だけを型にする */
+/** 解析した HTML の DOM のうち、ここで読む項目だけを型にする */
 export type HtmlNode = {
   type: string;
   name?: string;

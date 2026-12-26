@@ -17,7 +17,7 @@ function isOgMetaKey(value: string): value is InstagramOgKey {
 }
 
 /**
- * cheerio(parse5) と同じ HTML エンティティのデコードを属性値へ適用する。
+ * parse5 と同じ HTML エンティティのデコードを属性値へ適用する。
  * `&` や正規化が必要な文字を含む値だけ、parse5 の小さな断片で同じ属性値としてデコードする。
  */
 function decodeHtmlAttributeValue(rawValue: string): string {
@@ -56,7 +56,7 @@ function recordFirstMatch(
 }
 
 /**
- * cheerio で `meta[property="og:..."]` と `meta[name="og:..."]` を読む処理と同じ結果を、
+ * HTML 全体を解析して `meta[property="og:..."]` と `meta[name="og:..."]` を読む処理と同じ結果を、
  * `<meta>` タグだけを線形に走査して返す。
  */
 export function extractInstagramOgMeta(html: string): InstagramOgMeta {

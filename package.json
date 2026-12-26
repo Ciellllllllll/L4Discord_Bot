@@ -20,12 +20,14 @@
   },
   "dependencies": {
     "bottleneck": "^2.19.5",
-    "cheerio": "^1.2.0",
+    "css-select": "^7.0.0",
     "discord.js": "^14.28.1",
+    "domutils": "^4.1.2",
+    "htmlparser2": "^12.0.0",
     "kuromoji": "^0.1.2",
     "kysely": "^0.29.9",
     "parse5": "^8.1.1",
-    "parse5-htmlparser2-tree-adapter": "^7.1.0",
+    "parse5-htmlparser2-tree-adapter": "^8.0.2",
     "pg": "^8.23.1",
     "pino": "^9.14.0",
     "semver": "^7.8.6",
@@ -43,12 +45,5 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0"
-  },
-  "overrides": {
-    "cheerio": {
-      "encoding-sniffer": "^1.0.2"
-    },
-    "css-what": "^8.1.0",
-    "parse5": "$parse5"
   }
 }
