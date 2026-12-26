@@ -55,7 +55,7 @@ assert.deepEqual(
   buttons.map((component) => component.url),
   [
     "https://store.steampowered.com/app/123/Free_Steam_Game/",
-    "https://s.team/a/123",
+    "https://ciellllllllll.github.io/L4Discord_Bot/open-client/?steam=123",
   ],
 );
 

@@ -59,7 +59,7 @@ assert.deepEqual(
   buttons.map((component) => component.url),
   [
     "https://store.epicgames.com/p/free-epic-game",
-    "https://launcher.store.epicgames.com/p/free-epic-game",
+    "https://ciellllllllll.github.io/L4Discord_Bot/open-client/?epic=p%2Ffree-epic-game",
   ],
 );
 
