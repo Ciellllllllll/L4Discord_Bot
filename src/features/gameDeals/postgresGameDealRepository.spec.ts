@@ -208,9 +208,31 @@ async function run(): Promise<boolean> {
     assert.deepEqual(await repo.upsertSteamFreeEvent(event), { shouldNotify: true });
     assert.deepEqual(await repo.upsertSteamFreeEvent(steamFreeEvent({ title: "Free Game Updated" })), { shouldNotify: true });
     assert.equal((await repo.listActiveSteamFreeEvents(10))[0]?.title, "Free Game Updated");
-    await repo.markSteamFreeEventNotified(event.stateKey);
+
+    // まとめて通知済みにしても、渡していない配布は未通知のまま残る。
+    const secondEvent = steamFreeEvent({ appid: "101", stateKey: "steam_free:101" });
+    const pendingEvent = steamFreeEvent({ appid: "102", stateKey: "steam_free:102" });
+    await repo.upsertSteamFreeEvent(secondEvent);
+    await repo.upsertSteamFreeEvent(pendingEvent);
+    await repo.markSteamFreeEventsNotified([]);
+    await repo.markSteamFreeEventsNotified([event.stateKey, secondEvent.stateKey]);
+    assert.deepEqual(await repo.upsertSteamFreeEvent(secondEvent), { shouldNotify: false });
+    assert.deepEqual(await repo.upsertSteamFreeEvent(pendingEvent), { shouldNotify: true });
     assert.deepEqual(await repo.upsertSteamFreeEvent(event), { shouldNotify: false });
-    assert.equal((await repo.listActiveSteamFreeEvents(10))[0]?.stateKey, event.stateKey);
+    assert.equal((await repo.listActiveSteamFreeEvents(10)).length, 3);
+
+    const epicItems = ["epic:1", "epic:2", "epic:3"].map((dedupeKey) => ({
+      platform: "epic" as const,
+      title: "Epic Game",
+      dedupeKey,
+    }));
+    for (const item of epicItems) {
+      await repo.upsertFreeSeen(item, false);
+    }
+    await repo.markFreeNotified(["epic:1", "epic:2"]);
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[0]!, true), { shouldNotify: false });
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[1]!, true), { shouldNotify: false });
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[2]!, true), { shouldNotify: true });
     return true;
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);

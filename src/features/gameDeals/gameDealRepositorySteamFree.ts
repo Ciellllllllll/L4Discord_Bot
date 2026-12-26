@@ -55,11 +55,16 @@ export class GameDealRepositorySteamFree {
     });
   }
 
-  async markFreeNotified(dedupeKey: string): Promise<void> {
-    await this.pool.query("UPDATE game_deal_detected_items SET notified_at = $1 WHERE dedupe_key = $2", [
-      nowIso(),
-      dedupeKey,
-    ]);
+  // 1つのメッセージで通知した無料配布を、まとめて通知済みにする。
+  async markFreeNotified(dedupeKeys: string[]): Promise<void> {
+    if (dedupeKeys.length === 0) {
+      return;
+    }
+
+    await this.pool.query(
+      "UPDATE game_deal_detected_items SET notified_at = $1 WHERE dedupe_key = ANY($2::text[])",
+      [nowIso(), dedupeKeys],
+    );
   }
 
   async upsertSteamFreeEvent(input: SteamFreeEvent): Promise<{ shouldNotify: boolean }> {
@@ -115,8 +120,16 @@ export class GameDealRepositorySteamFree {
     });
   }
 
-  async markSteamFreeEventNotified(stateKey: string): Promise<void> {
-    await this.pool.query("UPDATE steam_free_events SET notified_at = $1 WHERE state_key = $2", [nowIso(), stateKey]);
+  // 1つのメッセージで通知した Steam の無料配布を、まとめて通知済みにする。
+  async markSteamFreeEventsNotified(stateKeys: string[]): Promise<void> {
+    if (stateKeys.length === 0) {
+      return;
+    }
+
+    await this.pool.query(
+      "UPDATE steam_free_events SET notified_at = $1 WHERE state_key = ANY($2::text[])",
+      [nowIso(), stateKeys],
+    );
   }
 
   async listActiveSteamFreeEvents(limit = 20): Promise<SteamFreeEvent[]> {

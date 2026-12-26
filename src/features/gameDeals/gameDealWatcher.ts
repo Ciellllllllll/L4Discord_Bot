@@ -148,6 +148,17 @@ export async function groupSubscriptionNotificationHits(
   return { detectedCount, groups };
 }
 
+// 無料配布の通知: 送信できた配布を、保存先（Steam とそれ以外）ごとにまとめて通知済みにする。
+async function markItemsNotified(
+  repo: ReturnType<typeof createGameDealRepository>,
+  items: GameDealFreeItem[],
+): Promise<void> {
+  const steamItems = items.filter((item) => item.platform === "steam");
+  const otherItems = items.filter((item) => item.platform !== "steam");
+  await repo.markSteamFreeEventsNotified(steamItems.map((item) => item.dedupeKey));
+  await repo.markFreeNotified(otherItems.map((item) => item.dedupeKey));
+}
+
 async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: GameDealFreeItem[], signal?: AbortSignal): Promise<number> {
   const repo = createGameDealRepository(ctx);
   const configuredChannelId = configuredGameDealChannelId(ctx);
@@ -206,8 +217,7 @@ async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: Game
         if (sent) {
           throwIfAborted(signal);
           sentCount += 1;
-          if (item.platform === "steam") await repo.markSteamFreeEventNotified(item.dedupeKey);
-          else await repo.markFreeNotified(item.dedupeKey);
+          await markItemsNotified(repo, [item]);
         }
       }
     } else {
@@ -223,10 +233,7 @@ async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: Game
       if (sent) {
         throwIfAborted(signal);
         sentCount += chunk.length;
-        for (const item of chunk) {
-          if (item.platform === "steam") await repo.markSteamFreeEventNotified(item.dedupeKey);
-          else await repo.markFreeNotified(item.dedupeKey);
-        }
+        await markItemsNotified(repo, chunk);
       }
     }
   }
