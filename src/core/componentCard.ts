@@ -9,6 +9,7 @@ import {
   type APISectionComponent,
   type APITextDisplayComponent,
 } from "discord.js";
+import { truncateKeepingSpoiler } from "./spoilerText.js";
 
 type ActionRowLike = {
   toJSON(): APIActionRowComponent<APIComponentInMessageActionRow>;
@@ -115,13 +116,13 @@ export class ComponentCardBuilder {
   }
 
   addTextDisplays(...contents: string[]): this {
-    const filtered = contents.map((content) => content.slice(0, 4000)).filter((content) => content.length > 0);
+    const filtered = contents.map((content) => truncateKeepingSpoiler(content, 4000)).filter((content) => content.length > 0);
     this.data.textDisplays = [...(this.data.textDisplays ?? []), ...filtered];
     return this;
   }
 
   addBottomTextDisplays(...contents: string[]): this {
-    const filtered = contents.map((content) => content.slice(0, 4000)).filter((content) => content.length > 0);
+    const filtered = contents.map((content) => truncateKeepingSpoiler(content, 4000)).filter((content) => content.length > 0);
     this.data.bottomTextDisplays = [...(this.data.bottomTextDisplays ?? []), ...filtered];
     return this;
   }
@@ -153,12 +154,12 @@ export class ComponentCardBuilder {
         .map((line) => line ? `-# ${line}` : line)
         .join("\n");
     }
-    return { body: lines.join("\n").slice(0, 4000), footer };
+    return { body: truncateKeepingSpoiler(lines.join("\n"), 4000), footer };
   }
 
   toText(): string {
     const { body, footer } = this.toTextParts();
-    return [body, footer].filter(Boolean).join("\n\n").slice(0, 4000);
+    return truncateKeepingSpoiler([body, footer].filter(Boolean).join("\n\n"), 4000);
   }
 
   toContainer(): APIContainerComponent {

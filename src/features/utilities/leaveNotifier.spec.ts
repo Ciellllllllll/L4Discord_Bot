@@ -486,6 +486,20 @@ void test("keeps long quotes within Discord's text limit", () => {
   assert.ok(JSON.stringify(payload).includes(source.url), "retain a link to the complete original");
 });
 
+const spoilerOf = (length: number) => `||${"長".repeat(length)}||`;
+
+for (const [name, source] of [
+  ["the message text", makeMessage({ content: spoilerOf(4200) })],
+  ["an embed description", makeMessage({ embeds: [{ description: spoilerOf(4090) }] })],
+  ["V2 text", makeMessage({ components: [{ type: ComponentType.TextDisplay, content: spoilerOf(3990) }] })],
+] as const) {
+  void test(`closes a long spoiler in ${name} within Discord's text limit`, () => {
+    const payload = buildMessageLinkExpansionPayload(source, "general");
+    assert.equal(JSON.stringify(payload).split("||").length - 1, 2);
+    assert.ok(componentStats(payload.components).text <= 4000);
+  });
+}
+
 void test("counts nested containers and thumbnail accessories against the component limit", () => {
   const source = makeMessage({ components: Array.from({ length: 8 }, () => ({
     type: ComponentType.Container,

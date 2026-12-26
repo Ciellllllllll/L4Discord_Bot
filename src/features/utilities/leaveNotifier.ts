@@ -21,6 +21,7 @@ import {
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { looksLikePrefixCommandLine } from "../../core/commandLike.js";
+import { SPOILER_TEXT_RE, truncateKeepingSpoiler } from "../../core/spoilerText.js";
 
 // LeaveNotifier が使う依存。
 type LeaveNotifierDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
@@ -35,7 +36,6 @@ const MAX_GALLERY_ITEMS = 10;
  */
 const VIDEO_FILE_URL_RE = /^https:\/\/[^?#]+\.(?:mp4|webm|mov|m4v)(?:[?#]|$)/i;
 const SPOILER_FILE_PREFIX = "SPOILER_";
-const SPOILER_TEXT_RE = /\|\|([\s\S]+?)\|\|/g;
 const MEDIA_FILE_NAME_RE = /\.(?:png|jpe?g|gif|webp|avif|mp4|webm|mov|m4v)$/i;
 
 function isMissingQuoteResource(error: unknown): boolean {
@@ -56,7 +56,7 @@ type MessageLinkExpansionPayload = ComponentCardsPayload & {
 function truncateText(value: string | null | undefined, max: number): string | null {
   const text = String(value ?? "").trim();
   if (!text) return null;
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  return truncateKeepingSpoiler(text, max, "…");
 }
 
 function quoteMediaUrl(media: APIUnfurledMediaItem, message: Message): string | null {
