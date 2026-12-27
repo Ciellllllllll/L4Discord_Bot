@@ -4,6 +4,7 @@ import type { AiProviderRouter } from "../features/ai/aiProviderRouter.js";
 import type { CancelPendingModmailReplies, LinkAppealToDetecterIncident } from "../features/appeals/appealHandlers.js";
 import type { TranslateYouTubeWatcherPreview } from "../features/youtubeWatcher/adhdYouTubeExpansion.js";
 import type { TicketUsageQueries } from "../features/tickets/ticketUsageStats.js";
+import type { WrappedLegacyQueries } from "../features/wrapped/wrappedLegacyMerge.js";
 import type { CoreDeps } from "../core/deps.js";
 
 // BotContext は最下層の依存 (CoreDeps) に、機能固有の実装を組み立て時に足した型。
@@ -19,4 +20,6 @@ export type BotContext = CoreDeps & {
   translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview;
   /** チケット利用集計で、modmail・appeals 側の読み取り専用集計を呼ぶ実装 */
   ticketUsageQueries: TicketUsageQueries;
+  /** 年間まとめ集計で、他機能の読み取り専用集計を呼ぶ実装 */
+  wrappedLegacyQueries: WrappedLegacyQueries;
 };

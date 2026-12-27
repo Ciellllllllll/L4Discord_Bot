@@ -5,6 +5,7 @@ import type pino from "pino";
 import type { PgQueryable } from "../../core/db/postgres.js";
 import { determineArchetype, type ArchetypeMetricValues } from "./wrappedArchetype.js";
 import { handleWrappedButton } from "./wrappedHandlers.js";
+import type { WrappedLegacyQueries } from "./wrappedLegacyMerge.js";
 import { analyzeDiscordMessage, getJstDateParts } from "./wrappedMessageAnalyzer.js";
 import { splitTitle, toDrawableText } from "./wrappedShareCanvas.js";
 import { WRAPPED_SHARE_DESIGNS } from "./wrappedShareDesigns.js";
@@ -489,6 +490,18 @@ describe("WrappedSessionTracker.reconcileFromGuild", () => {
   });
 });
 
+function createEmptyWrappedLegacyQueries(): WrappedLegacyQueries {
+  return {
+    queryLegacyMessageStatsRows: async () => [],
+    queryLegacyMessageRankCountRows: async () => [],
+    queryYearlyServerVoiceSecondsRows: async () => [],
+    queryYearlyUserVoiceSessionRows: async () => [],
+    queryTopUserStampUsageRows: async () => [],
+    queryUserSenryuCountInRange: async () => "0",
+    queryUserTimeoutIncidentCountInRange: async () => "0",
+  };
+}
+
 describe("handleWrappedButton summary cache", () => {
   it("keeps the first result while the member keeps turning pages", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-12-31T03:00:00.000Z") });
@@ -504,6 +517,7 @@ describe("handleWrappedButton summary cache", () => {
       mainPgPool: pool,
       messageLogPgPool: pool,
       vcTimePgPool: pool,
+      wrappedLegacyQueries: createEmptyWrappedLegacyQueries(),
       log: { warn: () => undefined },
     } as unknown as Parameters<typeof handleWrappedButton>[1];
     const press = (customId: string) => handleWrappedButton({
@@ -542,6 +556,7 @@ describe("handleWrappedButton open", () => {
       mainPgPool: pool,
       messageLogPgPool: pool,
       vcTimePgPool: pool,
+      wrappedLegacyQueries: createEmptyWrappedLegacyQueries(),
       log: { warn: () => undefined },
     } as unknown as Parameters<typeof handleWrappedButton>[1];
     const open = async (year: number, canAttachFiles: boolean) => {
@@ -587,6 +602,7 @@ describe("handleWrappedButton share guards", () => {
       mainPgPool: pool,
       messageLogPgPool: pool,
       vcTimePgPool: pool,
+      wrappedLegacyQueries: createEmptyWrappedLegacyQueries(),
       log: { warn: (details: unknown) => warnings.push(details) },
     } as unknown as Parameters<typeof handleWrappedButton>[1];
 

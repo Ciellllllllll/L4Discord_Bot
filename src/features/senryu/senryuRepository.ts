@@ -46,3 +46,22 @@ export function createPostgresSenryuRepository(pool: Pool): SenryuRepository {
     },
   };
 }
+
+// 対象期間内に検出されたユーザーの川柳件数を取得する。
+export async function queryUserSenryuCountInRange(
+  mainPgPool: PgQueryable,
+  params: { guildId: string; userId: string; startIso: string; endIso: string },
+): Promise<string | undefined> {
+  const senryuRes = await mainPgPool.query<{ cnt: string }>(
+    `
+      SELECT COUNT(*)::text AS cnt
+      FROM senryu_records
+      WHERE guild_id = $1
+        AND author_id = $2
+        AND detected_at::timestamptz >= $3::timestamptz
+        AND detected_at::timestamptz < $4::timestamptz
+    `,
+    [params.guildId, params.userId, params.startIso, params.endIso],
+  );
+  return senryuRes.rows[0]?.cnt;
+}

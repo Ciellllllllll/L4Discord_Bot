@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import type { PgQueryable } from "../../core/db/postgres.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 
@@ -94,4 +95,28 @@ export async function listTopStampUsers(
     .orderBy(sql`sum(count)`, "desc")
     .limit(10)
     .execute();
+}
+
+export type UserStampUsageRow = {
+  emoji_id: string;
+  emoji_name: string;
+  usage_count: string;
+};
+
+// 対象ユーザーのスタンプ利用回数上位5件を数値降順で取得する。
+export async function queryTopUserStampUsageRows(
+  mainPgPool: PgQueryable,
+  params: { guildId: string; userId: string },
+): Promise<UserStampUsageRow[]> {
+  const stampRows = await mainPgPool.query<UserStampUsageRow>(
+    `
+      SELECT emoji_id, emoji_name, stamp_usage.count::text AS usage_count
+      FROM stamp_usage
+      WHERE guild_id = $1 AND user_id = $2
+      ORDER BY stamp_usage.count DESC
+      LIMIT 5
+    `,
+    [params.guildId, params.userId],
+  );
+  return stampRows.rows;
 }
