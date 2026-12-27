@@ -485,7 +485,7 @@ for (const mediaResolver of [
 
 // ctx.translateYouTubeWatcherPreview が呼ばれ、翻訳結果がカードに反映されて通知が送られることを確認する。
 {
-  const receivedCalls: Array<{ document: PreviewDocument; guildId?: string }> = [];
+  const receivedCalls: Array<{ document: PreviewDocument; guildId: string }> = [];
   const sentPayloads: Array<{ components?: readonly unknown[] }> = [];
   const target = {
     guildId: "guild-target",
@@ -519,48 +519,6 @@ for (const mediaResolver of [
   assert.equal(sentPayloads.length, 1);
   assert.equal(textFrom(sentPayloads[0]!).includes("翻訳タイトル"), true);
   assert.equal(textFrom(sentPayloads[0]!).includes("翻訳説明"), true);
-}
-
-// ctx.translateYouTubeWatcherPreview が失敗しても、原文のまま通知が送られることを確認する。
-{
-  const warnings: string[] = [];
-  const sentPayloads: Array<{ components?: readonly unknown[] }> = [];
-  let receivedGuildId: string | undefined;
-  const target = {
-    id: "channel-translate-error",
-    send: async (sentPayload: { components?: readonly unknown[] }) => {
-      sentPayloads.push(sentPayload);
-      return { id: "message-fallback" };
-    },
-  } as unknown as GuildTextBasedChannel;
-
-  const sent = await sendYouTubeWatcherNotification({
-    client: {} as unknown as Client,
-    config: {
-      GUILD_ID: "guild-fallback",
-      YOUTUBE_DATA_API_KEY: "",
-      YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
-    } as unknown as CoreDeps["config"],
-    log: {
-      warn: (_obj: unknown, message?: string) => {
-        warnings.push(message ?? "");
-      },
-    } as unknown as CoreDeps["log"],
-    translateYouTubeWatcherPreview: async (_document, guildId) => {
-      receivedGuildId = guildId;
-      throw new Error("translation service unavailable");
-    },
-  }, target, entry, {
-    probeNative: async () => nativeEmbed,
-    mediaResolver: async () => ({ status: "fallback", reason: "no_suitable_format" }),
-  });
-
-  assert.equal(sent.message.id, "message-fallback");
-  assert.equal(receivedGuildId, "guild-fallback");
-  assert.equal(sentPayloads.length, 1);
-  assert.equal(textFrom(sentPayloads[0]!).includes("Native title"), true);
-  assert.equal(textFrom(sentPayloads[0]!).includes("Native description"), true);
-  assert.equal(warnings.includes("youtube watcher preview translation failed"), true);
 }
 
 console.log("adhdYouTubeExpansion.spec.ts: all assertions passed");

@@ -66,7 +66,7 @@ test("bot layer links an appeal to the detecter incident it was made for", async
   }]);
 });
 
-test("bot layer wires YouTube watcher preview translation to aiRouter with guild fallback", async () => {
+test("bot layer wires YouTube watcher preview translation to aiRouter", async () => {
   const calls: Array<{ guildId: string; task: string }> = [];
   const document: PreviewDocument = {
     version: 1,
@@ -81,7 +81,6 @@ test("bot layer wires YouTube watcher preview translation to aiRouter with guild
   };
   const translator = createYouTubeWatcherPreviewTranslator({
     config: {
-      GUILD_ID: "guild-default",
       DEEPSEEK_API_KEY: "test-key",
       AI_REQUEST_TIMEOUT_MS: 5_000,
     },
@@ -106,16 +105,13 @@ test("bot layer wires YouTube watcher preview translation to aiRouter with guild
     },
   } as unknown as Parameters<typeof createYouTubeWatcherPreviewTranslator>[0]);
 
-  const withExplicitGuild = await translator(document, "guild-explicit");
-  const withFallbackGuild = await translator(document);
+  const result = await translator(document, "guild-explicit");
 
   assert.deepEqual(calls, [
     { guildId: "guild-explicit", task: "preview_translation" },
-    { guildId: "guild-default", task: "preview_translation" },
   ]);
-  assert.equal(withExplicitGuild.model, "test-model");
-  assert.equal(withExplicitGuild.translations.title?.translatedText, "日本語タイトル");
-  assert.equal(withFallbackGuild.translations.title?.translatedText, "日本語タイトル");
+  assert.equal(result.model, "test-model");
+  assert.equal(result.translations.title?.translatedText, "日本語タイトル");
 });
 
 test("bot layer YouTube watcher preview translator returns empty translations on error", async () => {

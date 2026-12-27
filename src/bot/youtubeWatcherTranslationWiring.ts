@@ -16,6 +16,6 @@ export function createYouTubeWatcherPreviewTranslator(
     config: deps.config,
     log: deps.log,
     router: deps.aiRouter,
-    guildId: guildId ?? deps.config.GUILD_ID,
+    guildId,
   });
 }
