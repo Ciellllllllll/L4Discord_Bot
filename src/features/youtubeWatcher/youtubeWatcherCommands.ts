@@ -1,13 +1,13 @@
 import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
-import type { PreviewTranslationDeps } from "../linkPreviews/shared/previewTranslationGate.js";
+import type { TranslateYouTubeWatcherPreview } from "./adhdYouTubeExpansion.js";
 import { parseYouTubeChannelUrl } from "./youtubeRss.js";
 import { PostgresYouTubeWatcherRepository } from "./youtubeWatcherRepository.js";
 import { scanYouTubeWatcher, youtubeSubscriptionSummary } from "./youtubeWatcherWatcher.js";
 
 type YouTubeWatcherCommandDeps = Pick<CoreDeps, "config" | "mainPgPool" | "log" | "client" | "db">
-  & { aiRouter: NonNullable<PreviewTranslationDeps["router"]> };
+  & { translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview };
 
 async function allowed(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "config">, member: GuildMember | null): Promise<boolean> {
   if (member && isAdmin(member, ctx.config)) return true;

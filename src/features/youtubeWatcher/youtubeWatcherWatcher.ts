@@ -6,6 +6,7 @@ import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError } from "../../core/discordErrors.js";
 import {
   sendYouTubeWatcherNotification,
+  type TranslateYouTubeWatcherPreview,
   type YouTubeWatcherNotificationResult,
   type YouTubeWatcherPostMedia,
 } from "./adhdYouTubeExpansion.js";
@@ -29,7 +30,6 @@ import { createYouTubeVideoCacheMaintenanceForContext, YouTubeVideoCacheReferenc
 import { persistYouTubeVideo, youtubeVideoPublicUrl } from "../youtube/youtubeWatcherVideoStore.js";
 import { PostgresYouTubeWatcherRepository, toUnnotifiedEntries, type YouTubeVideoCacheReferenceRecoveryCandidate, type YouTubeWatchSubscription } from "./youtubeWatcherRepository.js";
 import { PostgresYouTubeVideoCacheRepository, youtubeGoogleVideoPendingError } from "../youtube/youtubeVideoCacheRepository.js";
-import type { PreviewTranslationDeps } from "../linkPreviews/shared/previewTranslationGate.js";
 
 export type YouTubeWatcherController = { scanNow(): Promise<void>; stop(): void };
 export const YOUTUBE_VIDEO_CACHE_REFERENCE_RECOVERY_PENDING = "youtube_video_cache_reference_recovery_pending";
@@ -251,10 +251,9 @@ function hasSamePostContent(stored: YouTubeFeedEntry, entry: YouTubeFeedEntry): 
     && stored.thumbnailUrl === entry.thumbnailUrl;
 }
 
-// スキャン処理が使う依存。通知内の翻訳で aiRouter を使う。
-// ai の型は linkPreviews 側の依存型から取り出す (youtubeWatcher → ai は許可リストにないため)。
+// スキャン処理が使う依存。通知内の翻訳で translateYouTubeWatcherPreview を使う。
 type YouTubeWatcherScanDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool" | "db">
-  & { aiRouter: NonNullable<PreviewTranslationDeps["router"]> };
+  & { translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview };
 
 type YouTubeWatcherFeedResult = Awaited<ReturnType<typeof resolveYouTubeWatcherEntries>>;
 type PrefetchedFeed = { ok: true; feed: YouTubeWatcherFeedResult } | { ok: false; error: unknown };
