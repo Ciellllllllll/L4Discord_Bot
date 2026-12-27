@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { MessageFlags, type Client, type GuildTextBasedChannel, type Message } from "discord.js";
+import { MessageFlags, type GuildTextBasedChannel, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError } from "../../core/discordErrors.js";
 import {
@@ -17,34 +17,42 @@ import {
   resolveYouTubeVideoMedia,
   resolveYouTubeVideoMediaWithRetry,
 } from "../youtube/youtubeVideoMedia.js";
-import { fetchYouTubeChannelFeed, type YouTubeFeedEntry } from "./youtubeRss.js";
+import type { fetchYouTubeChannelFeed, YouTubeFeedEntry } from "./youtubeRss.js";
 import {
-  fetchYouTubeChannelVideos,
   isYouTubeVideoPubliclyPlayable,
-  resolveYouTubeWatcherEntries,
-  type YouTubeChannelVideosResult,
-  type YouTubeFeedResult,
+  type fetchYouTubeChannelVideos,
 } from "./youtubeWatcherFallback.js";
+import {
+  checkVideoPlayability,
+  hasSamePostContent,
+  isStaleDeferredPost,
+  prefetchYouTubeWatcherSubscriptions,
+  pruneStaleDeferredChecks,
+  recordStaleDeferredCheck,
+  releaseYouTubeWatcherScanLock,
+  shouldSkipStaleDeferredEntry,
+  staleDeferredKey,
+  YOUTUBE_WATCHER_PREFETCH_CONCURRENCY,
+  type PrefetchedFeed,
+  type PrefetchedTarget,
+} from "./youtubeWatcherScanHelpers.js";
 import { cacheYouTubeVideoForPost, saveYouTubeVideoCacheReferenceForPost } from "../youtube/youtubeVideoCacheService.js";
 import { createYouTubeVideoCacheMaintenanceForContext, YouTubeVideoCacheReferenceRecoveryError } from "../youtube/youtubeVideoCacheMaintenance.js";
 import { persistYouTubeVideo, youtubeVideoPublicUrl } from "../youtube/youtubeWatcherVideoStore.js";
-import { PostgresYouTubeWatcherRepository, toUnnotifiedEntries, type YouTubeVideoCacheReferenceRecoveryCandidate, type YouTubeWatchSubscription } from "./youtubeWatcherRepository.js";
+import {
+  PostgresYouTubeWatcherRepository,
+  toUnnotifiedEntries,
+  type YouTubeWatcherRetryablePost,
+  type YouTubeWatcherSubscriptionPostState,
+  type YouTubeVideoCacheReferenceRecoveryCandidate,
+  type YouTubeWatchSubscription,
+} from "./youtubeWatcherRepository.js";
 import { PostgresYouTubeVideoCacheRepository, youtubeGoogleVideoPendingError } from "../youtube/youtubeVideoCacheRepository.js";
 
+export { YOUTUBE_WATCHER_PREFETCH_CONCURRENCY };
 export type YouTubeWatcherController = { scanNow(): Promise<void>; stop(): void };
 export const YOUTUBE_VIDEO_CACHE_REFERENCE_RECOVERY_PENDING = "youtube_video_cache_reference_recovery_pending";
-const STALE_DEFERRED_POST_AGE_MS = 24 * 60 * 60 * 1000;
-const STALE_DEFERRED_RECHECK_INTERVAL_MS = 10 * 60 * 1000;
-// 購読ごとの RSS・代替手段・通知先チャンネルの先読みを同時に走らせる上限。
-// YouTube と Discord へのアクセスが一斉に集中しないよう、少なめに抑える。
-export const YOUTUBE_WATCHER_PREFETCH_CONCURRENCY = 8;
-// 24時間を超えて保留中の動画について、まだ非公開だと確認できた時刻。
-// メモリだけに持ち、再起動後はすぐ再確認する。
-const staleDeferredLastCheckedAt = new Map<string, number>();
-
-function staleDeferredKey(subscriptionId: string, videoId: string): string {
-  return `${subscriptionId}:${videoId}`;
-}
+const VIDEO_CACHE_REFERENCE_RECOVERY_LIMIT = 25;
 
 type YouTubeWatcherCacheRepository = Pick<PostgresYouTubeVideoCacheRepository, "withVideoCacheLock">;
 
@@ -69,29 +77,6 @@ export async function cacheYouTubeWatcherVideo(
     videoId: entry.videoId,
     videoUrl: entry.videoUrl,
   }, { repo, ...deps });
-}
-
-async function fetchTarget(client: Client, id: string): Promise<GuildTextBasedChannel | null> {
-  const channel = await client.channels.fetch(id).catch(() => null);
-  if (!channel || !("guildId" in channel) || !channel.isTextBased() || channel.isDMBased() || !channel.isSendable()) return null;
-  if (channel.isThread() && (channel.archived || channel.locked)) return null;
-  return channel;
-}
-
-// 先読みのタスクを、同時実行数が上限を超えないように順に実行する。
-async function runWithConcurrency(
-  tasks: ReadonlyArray<() => Promise<void>>,
-  limit: number,
-): Promise<void> {
-  let nextIndex = 0;
-  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
-    while (nextIndex < tasks.length) {
-      const task = tasks[nextIndex]!;
-      nextIndex += 1;
-      await task();
-    }
-  });
-  await Promise.all(workers);
 }
 
 export async function saveYouTubeWatcherVideoCacheReference(
@@ -242,26 +227,11 @@ export async function recoverYouTubeWatcherVideoCacheReferenceCandidate(
   }
 }
 
-// 保存済みの動画情報が、今回取得した内容と同じかを判定する。
-function hasSamePostContent(stored: YouTubeFeedEntry, entry: YouTubeFeedEntry): boolean {
-  return stored.title === entry.title
-    && stored.channelTitle === entry.channelTitle
-    && stored.publishedAt === entry.publishedAt
-    && stored.videoUrl === entry.videoUrl
-    && stored.thumbnailUrl === entry.thumbnailUrl;
-}
-
 // スキャン処理が使う依存。通知内の翻訳で translateYouTubeWatcherPreview を使う。
 type YouTubeWatcherScanDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool" | "db">
   & { translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview };
 
-type YouTubeWatcherFeedResult = Awaited<ReturnType<typeof resolveYouTubeWatcherEntries>>;
-type PrefetchedFeed = { ok: true; feed: YouTubeWatcherFeedResult } | { ok: false; error: unknown };
-type PrefetchedTarget =
-  | { ok: true; target: GuildTextBasedChannel | null }
-  | { ok: false; error: unknown };
-
-export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
+type YouTubeWatcherScanOptions = {
   fetchFeed?: typeof fetchYouTubeChannelFeed;
   fetchFallback?: typeof fetchYouTubeChannelVideos;
   isPlayable?: typeof isYouTubeVideoPubliclyPlayable;
@@ -269,206 +239,230 @@ export async function scanYouTubeWatcher(ctx: YouTubeWatcherScanDeps, deps: {
   now?: () => number;
   /** true のときは、古い保留中の動画も間引かずに確認する（手動の実行で使う） */
   recheckAllDeferred?: boolean;
-} = {}): Promise<void> {
+};
+
+type ScanRunContext = {
+  ctx: YouTubeWatcherScanDeps;
+  repo: PostgresYouTubeWatcherRepository;
+  cacheRepo: PostgresYouTubeVideoCacheRepository;
+  cacheMaintenance: YouTubeWatcherCacheMaintenance | null;
+  deps: YouTubeWatcherScanOptions;
+  nowMs: number;
+  activeDeferredKeys: Set<string>;
+};
+
+// 本番環境で保留になっている動画キャッシュ参照の復旧をまとめて試す。
+async function recoverPendingVideoCacheReferences(
+  ctx: YouTubeWatcherScanDeps,
+  repo: PostgresYouTubeWatcherRepository,
+  cacheRepo: PostgresYouTubeVideoCacheRepository,
+): Promise<void> {
+  if (ctx.config.BOT_PROFILE !== "production") {
+    return;
+  }
+  const candidates = await repo.listVideoCacheReferenceRecoveryCandidates(VIDEO_CACHE_REFERENCE_RECOVERY_LIMIT);
+  for (const candidate of candidates) {
+    await recoverYouTubeWatcherVideoCacheReferenceCandidate(ctx, repo, cacheRepo, candidate).catch((error) => {
+      ctx.log.warn({ err: error, videoId: candidate.entry.videoId }, "youtube cache reference recovery save failed");
+    });
+  }
+}
+
+// 通知の送信やキャッシュ参照保存に失敗したとき、送信済みかどうかに応じて投稿状態を記録する。
+async function handleYouTubeWatchEntryError(
+  run: Pick<ScanRunContext, "ctx" | "repo">,
+  subscriptionId: string,
+  entry: YouTubeFeedEntry,
+  sentToDiscord: boolean,
+  notification: YouTubeWatcherNotificationResult | undefined,
+  error: unknown,
+): Promise<string> {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof YouTubeVideoCacheReferenceRecoveryError && !error.messageDeleted && notification) {
+    await saveYouTubeWatcherReferenceRecoveryPending(run.repo, subscriptionId, entry, notification);
+  } else if (shouldMarkYouTubeWatcherPostFailed(sentToDiscord, error)) {
+    await run.repo.savePost(subscriptionId, entry, { status: "failed", error: message });
+  }
+  run.ctx.log.warn({ err: error, subscriptionId, videoId: entry.videoId }, "youtube watcher post failed");
+  return message;
+}
+
+// 購読内の未通知動画 1 件について、保留保存・公開確認・通知送信・送信済み保存を順に行う。
+async function processYouTubeWatchEntry(
+  run: ScanRunContext,
+  subscription: YouTubeWatchSubscription,
+  target: GuildTextBasedChannel,
+  entry: YouTubeFeedEntry,
+  storedDeferred: YouTubeWatcherRetryablePost | undefined,
+): Promise<string | undefined> {
+  // 古い保留動画の間引き対象かを判定する。
+  const recheckKey = staleDeferredKey(subscription.id, entry.videoId);
+  if (storedDeferred) {
+    run.activeDeferredKeys.add(recheckKey);
+  }
+  const contentChanged = storedDeferred !== undefined && !hasSamePostContent(storedDeferred, entry);
+  const isStaleDeferred = isStaleDeferredPost(storedDeferred, run.nowMs);
+  if (shouldSkipStaleDeferredEntry(recheckKey, isStaleDeferred, contentChanged, run.deps.recheckAllDeferred, run.nowMs)) {
+    return undefined;
+  }
+
+  let sentToDiscord = false;
+  let notification: YouTubeWatcherNotificationResult | undefined;
+  try {
+    // 確認途中の障害でも、次回のスキャンで再確認できるよう先に保留を保存する。
+    // 同じ内容で保留済みなら、毎分のスキャンで同じ行を更新し続けないよう保存を省く。
+    if (!storedDeferred || contentChanged) {
+      await run.repo.savePost(subscription.id, entry, { status: "deferred" });
+    }
+
+    // 一般公開・再生可能かを確認し、確認失敗や未公開ならここで保留のまま終える。
+    const availability = await checkVideoPlayability(
+      run.ctx,
+      entry,
+      run.deps.isPlayable ?? isYouTubeVideoPubliclyPlayable,
+    );
+    if (!availability.ok) {
+      return availability.error;
+    }
+    if (!availability.playable) {
+      // 確認に失敗した回は記録しない。次のスキャンで再確認し、「最終エラー」を実際の状態に合わせる。
+      if (isStaleDeferred) {
+        recordStaleDeferredCheck(recheckKey, run.nowMs);
+      }
+      return undefined;
+    }
+
+    // 送信前に pending を記録し、Discord 送信後にキャッシュ参照と sent を保存する。
+    await run.repo.savePost(subscription.id, entry, { status: "pending" });
+    const cacheMaintenance = run.cacheMaintenance;
+    notification = await (run.deps.sendNotification ?? sendYouTubeWatcherNotification)(run.ctx, target, entry, {
+      cacheForPost: cacheMaintenance
+        ? (candidate, mediaResolver) => cacheYouTubeWatcherVideo(run.ctx, candidate, run.cacheRepo, {
+          maintenance: cacheMaintenance,
+          mediaResolver,
+          attachmentSizeLimitBytes: youtubeAttachmentSizeLimitForPremiumTier(target.guild?.premiumTier),
+        })
+        : undefined,
+    });
+    sentToDiscord = true;
+    const savedMedia = await saveYouTubeWatcherVideoCacheReference(run.ctx, run.cacheRepo, target, entry, notification);
+    const durableMediaUrl = savedMedia?.mediaMode === "vps" ? savedMedia.mediaUrl ?? null : null;
+    await run.repo.savePost(subscription.id, entry, { status: "sent", messageId: notification.message.id, durableMediaUrl });
+    return undefined;
+  } catch (error) {
+    return await handleYouTubeWatchEntryError(run, subscription.id, entry, sentToDiscord, notification, error);
+  }
+}
+
+// 購読 1 件について、先読み結果を確認し、未通知動画を順に処理して最終エラーを更新する。
+async function processYouTubeWatchSubscription(
+  run: ScanRunContext,
+  subscription: YouTubeWatchSubscription,
+  postState: YouTubeWatcherSubscriptionPostState,
+  prefetchedFeed: PrefetchedFeed,
+  prefetchedTarget: PrefetchedTarget,
+): Promise<void> {
+  // フィード先読みの結果を確認し、失敗かつ再試行対象が無ければ次の購読へ進む。
+  const { history, retryablePosts: retryable } = postState;
+  if (!prefetchedFeed.ok) {
+    throw prefetchedFeed.error;
+  }
+  const feed = prefetchedFeed.feed;
+  if (!feed.ok) {
+    await run.repo.setError(subscription.id, feed.error);
+    run.ctx.log.warn({ subscriptionId: subscription.id, error: feed.error }, "youtube watcher RSS scan failed");
+    if (!retryable.length) {
+      return;
+    }
+  }
+  if (feed.ok && feed.usedFallback) {
+    run.ctx.log.warn(
+      { subscriptionId: subscription.id, notice: feed.notice, entries: feed.entries.length },
+      "youtube watcher RSS failed; used fallback",
+    );
+  }
+
+  // 送信先チャンネルを確認し、利用不可ならエラーを記録して次の購読へ進む。
+  if (!prefetchedTarget.ok) {
+    throw prefetchedTarget.error;
+  }
+  const target = prefetchedTarget.target;
+  if (!target) {
+    const error = "通知先チャンネルまたはスレッドへ送信できません。";
+    await run.repo.setError(subscription.id, error);
+    run.ctx.log.warn({ subscriptionId: subscription.id }, "youtube watcher target is unavailable");
+    return;
+  }
+
+  // RSS から消えた公開待ち・送信失敗の動画も再確認し、RSS に残っていれば新しい情報を使う。
+  const entries = toUnnotifiedEntries([...new Map([...retryable, ...(feed.ok ? feed.entries : [])]
+    .map((entry) => [entry.videoId, entry])).values()], history.sent);
+  // retryable には送信失敗の行も含まれる。失敗から保留への更新は必要なので、保留済みの行だけを残す。
+  const deferredPosts = new Map(retryable
+    .filter((post) => !history.failed.has(post.videoId))
+    .map((post) => [post.videoId, post]));
+
+  let lastPostError: string | null = null;
+  for (const entry of entries) {
+    const postError = await processYouTubeWatchEntry(run, subscription, target, entry, deferredPosts.get(entry.videoId));
+    if (postError !== undefined) {
+      lastPostError = postError;
+    }
+  }
+
+  // 代替手段を使ったときは、投稿に失敗していなくても RSS の失敗を「最終エラー」に残す
+  await run.repo.setError(subscription.id, lastPostError ?? (feed.ok ? feed.notice ?? null : feed.error));
+}
+
+export async function scanYouTubeWatcher(
+  ctx: YouTubeWatcherScanDeps,
+  deps: YouTubeWatcherScanOptions = {},
+): Promise<void> {
   const nowMs = (deps.now ?? Date.now)();
   const activeDeferredKeys = new Set<string>();
   const client = await ctx.mainPgPool.connect();
   let locked = false;
+
   try {
-  const lock = await client.query<{ locked: boolean }>("SELECT pg_try_advisory_lock(hashtext('youtube_watcher_scan')) AS locked");
-  locked = lock.rows[0]?.locked === true;
-   if (!locked) return;
-   const repo = new PostgresYouTubeWatcherRepository(client);
-   const cacheRepo = new PostgresYouTubeVideoCacheRepository(ctx.mainPgPool);
-   const cacheMaintenance = ctx.config.BOT_PROFILE === "production"
-     ? createYouTubeVideoCacheMaintenanceForContext(ctx)
-     : null;
-   if (ctx.config.BOT_PROFILE === "production") {
-     for (const candidate of await repo.listVideoCacheReferenceRecoveryCandidates(25)) {
-       await recoverYouTubeWatcherVideoCacheReferenceCandidate(ctx, repo, cacheRepo, candidate).catch((error) => {
-         ctx.log.warn({ err: error, videoId: candidate.entry.videoId }, "youtube cache reference recovery save failed");
-       });
-     }
-   }
-  const subscriptions = await repo.list(ctx.config.GUILD_ID, true);
-  const postStates = await repo.loadSubscriptionPostStates(
-    subscriptions.map((subscription) => subscription.id),
-  );
-  // 通知順と last_error の更新順は購読順のまま保つため、取得だけを先に並列で済ませる。
-  // 同じ YouTube チャンネルの購読では、RSS と代替手段の取得を 1 回に共有する。
-  const feedFetches = new Map<string, Promise<YouTubeFeedResult>>();
-  const fallbackFetches = new Map<string, Promise<YouTubeChannelVideosResult>>();
-  const fetchFeedOnce = (channelId: string): Promise<YouTubeFeedResult> => {
-    let pending = feedFetches.get(channelId);
-    if (!pending) {
-      pending = (deps.fetchFeed ?? fetchYouTubeChannelFeed)(channelId, {
-        timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS,
-      });
-      feedFetches.set(channelId, pending);
+    // スキャンの多重実行を防ぐため、DB のアドバイザリロックを取得する。
+    const lock = await client.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_lock(hashtext('youtube_watcher_scan')) AS locked",
+    );
+    locked = lock.rows[0]?.locked === true;
+    if (!locked) {
+      return;
     }
-    return pending;
-  };
-  const fetchFallbackOnce = (channelId: string): Promise<YouTubeChannelVideosResult> => {
-    let pending = fallbackFetches.get(channelId);
-    if (!pending) {
-      pending = (deps.fetchFallback ?? fetchYouTubeChannelVideos)(channelId, {
-        timeoutMs: ctx.config.ADHD_RSS_REQUEST_TIMEOUT_MS,
-      });
-      fallbackFetches.set(channelId, pending);
+
+    // 依存リポジトリを準備し、本番環境では保留中のキャッシュ参照を復旧する。
+    const repo = new PostgresYouTubeWatcherRepository(client);
+    const cacheRepo = new PostgresYouTubeVideoCacheRepository(ctx.mainPgPool);
+    const cacheMaintenance = ctx.config.BOT_PROFILE === "production"
+      ? createYouTubeVideoCacheMaintenanceForContext(ctx)
+      : null;
+    await recoverPendingVideoCacheReferences(ctx, repo, cacheRepo);
+
+    // 有効な購読と投稿履歴を読み込み、フィードと送信先チャンネルを並列で先読みする。
+    const subscriptions = await repo.list(ctx.config.GUILD_ID, true);
+    const postStates = await repo.loadSubscriptionPostStates(
+      subscriptions.map((subscription) => subscription.id),
+    );
+    const prefetched = await prefetchYouTubeWatcherSubscriptions(ctx, subscriptions, postStates, deps);
+
+    // 購読順に未通知動画を処理し、最後に不要になった保留記録を掃除する。
+    const run: ScanRunContext = { ctx, repo, cacheRepo, cacheMaintenance, deps, nowMs, activeDeferredKeys };
+    for (const subscription of subscriptions) {
+      await processYouTubeWatchSubscription(
+        run,
+        subscription,
+        postStates.get(subscription.id)!,
+        prefetched.feeds.get(subscription.id)!,
+        prefetched.targets.get(subscription.id)!,
+      );
     }
-    return pending;
-  };
-  const prefetchedFeeds = new Map<string, PrefetchedFeed>();
-  const prefetchedTargets = new Map<string, PrefetchedTarget>();
-  const subscriptionsByChannel = new Map<string, YouTubeWatchSubscription[]>();
-  for (const subscription of subscriptions) {
-    const group = subscriptionsByChannel.get(subscription.youtubeChannelId);
-    if (group) {
-      group.push(subscription);
-    } else {
-      subscriptionsByChannel.set(subscription.youtubeChannelId, [subscription]);
-    }
-  }
-  const prefetchTasks: Array<() => Promise<void>> = [];
-  for (const [channelId, group] of subscriptionsByChannel) {
-    prefetchTasks.push(async () => {
-      for (const subscription of group) {
-        try {
-          const { history } = postStates.get(subscription.id)!;
-          // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
-          const feed = await resolveYouTubeWatcherEntries(channelId, history.sent, {
-            failedVideoIds: history.failed,
-            fetchFeed: fetchFeedOnce,
-            fetchFallback: fetchFallbackOnce,
-          });
-          prefetchedFeeds.set(subscription.id, { ok: true, feed });
-        } catch (error) {
-          prefetchedFeeds.set(subscription.id, { ok: false, error });
-        }
-      }
-    });
-  }
-  for (const subscription of subscriptions) {
-    prefetchTasks.push(async () => {
-      try {
-        const target = await fetchTarget(ctx.client, subscription.discordChannelId);
-        prefetchedTargets.set(subscription.id, { ok: true, target });
-      } catch (error) {
-        prefetchedTargets.set(subscription.id, { ok: false, error });
-      }
-    });
-  }
-  await runWithConcurrency(prefetchTasks, YOUTUBE_WATCHER_PREFETCH_CONCURRENCY);
-  for (const subscription of subscriptions) {
-    const { history, retryablePosts: retryable } = postStates.get(subscription.id)!;
-    const prefetchedFeed = prefetchedFeeds.get(subscription.id)!;
-    if (!prefetchedFeed.ok) {
-      throw prefetchedFeed.error;
-    }
-    const feed = prefetchedFeed.feed;
-    if (!feed.ok) {
-      await repo.setError(subscription.id, feed.error);
-      ctx.log.warn({ subscriptionId: subscription.id, error: feed.error }, "youtube watcher RSS scan failed");
-      if (!retryable.length) continue;
-    }
-    if (feed.ok && feed.usedFallback) {
-      ctx.log.warn({ subscriptionId: subscription.id, notice: feed.notice, entries: feed.entries.length }, "youtube watcher RSS failed; used fallback");
-    }
-    const prefetchedTarget = prefetchedTargets.get(subscription.id)!;
-    if (!prefetchedTarget.ok) {
-      throw prefetchedTarget.error;
-    }
-    const target = prefetchedTarget.target;
-    if (!target) {
-      const error = "通知先チャンネルまたはスレッドへ送信できません。";
-      await repo.setError(subscription.id, error);
-      ctx.log.warn({ subscriptionId: subscription.id }, "youtube watcher target is unavailable");
-      continue;
-    }
-    let lastPostError: string | null = null;
-    // RSS から消えた公開待ち・送信失敗の動画も再確認し、RSS に残っていれば新しい情報を使う。
-    const entries = toUnnotifiedEntries([...new Map([...retryable, ...(feed.ok ? feed.entries : [])]
-      .map((entry) => [entry.videoId, entry])).values()], history.sent);
-    // retryable には送信失敗の行も含まれる。失敗から保留への更新は必要なので、保留済みの行だけを残す。
-    const deferredPosts = new Map(retryable
-      .filter((post) => !history.failed.has(post.videoId))
-      .map((post) => [post.videoId, post]));
-    for (const entry of entries) {
-      let sentToDiscord = false;
-      let notification: YouTubeWatcherNotificationResult | undefined;
-      const recheckKey = staleDeferredKey(subscription.id, entry.videoId);
-      const storedDeferred = deferredPosts.get(entry.videoId);
-      if (storedDeferred) activeDeferredKeys.add(recheckKey);
-      const contentChanged = storedDeferred !== undefined && !hasSamePostContent(storedDeferred, entry);
-      const isStaleDeferred = storedDeferred !== undefined
-        && nowMs - new Date(storedDeferred.createdAt).getTime() > STALE_DEFERRED_POST_AGE_MS;
-      // 長く非公開のままの動画は、確認の間隔を空けて YouTube への問い合わせを減らす。
-      if (isStaleDeferred && !contentChanged && !deps.recheckAllDeferred) {
-        const lastCheckedAt = staleDeferredLastCheckedAt.get(recheckKey);
-        if (lastCheckedAt !== undefined && nowMs - lastCheckedAt < STALE_DEFERRED_RECHECK_INTERVAL_MS) {
-          continue;
-        }
-      }
-      try {
-        // 確認途中の障害でも、次回のスキャンで再確認できるよう先に保留を保存する。
-        // 同じ内容で保留済みなら、毎分のスキャンで同じ行を更新し続けないよう保存を省く。
-        if (!storedDeferred || contentChanged) {
-          await repo.savePost(subscription.id, entry, { status: "deferred" });
-        }
-        let playable: boolean;
-        try {
-          playable = await (deps.isPlayable ?? isYouTubeVideoPubliclyPlayable)(entry.videoId, { timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS });
-        } catch (error) {
-          lastPostError = "動画の一般公開・再生状態を確認できなかったため、通知を保留しました。";
-          ctx.log.warn({ err: error, videoId: entry.videoId }, "youtube watcher availability check failed");
-          continue;
-        }
-        if (!playable) {
-          // 確認に失敗した回は記録しない。次のスキャンで再確認し、「最終エラー」を実際の状態に合わせる。
-          if (isStaleDeferred) {
-            staleDeferredLastCheckedAt.set(recheckKey, nowMs);
-          }
-          continue;
-        }
-        await repo.savePost(subscription.id, entry, { status: "pending" });
-        notification = await (deps.sendNotification ?? sendYouTubeWatcherNotification)(ctx, target, entry, {
-          cacheForPost: cacheMaintenance
-            ? (candidate, mediaResolver) => cacheYouTubeWatcherVideo(ctx, candidate, cacheRepo, {
-              maintenance: cacheMaintenance,
-              mediaResolver,
-              attachmentSizeLimitBytes: youtubeAttachmentSizeLimitForPremiumTier(target.guild?.premiumTier),
-            })
-            : undefined,
-        });
-        sentToDiscord = true;
-        const savedMedia = await saveYouTubeWatcherVideoCacheReference(ctx, cacheRepo, target, entry, notification);
-        const durableMediaUrl = savedMedia?.mediaMode === "vps" ? savedMedia.mediaUrl ?? null : null;
-        await repo.savePost(subscription.id, entry, { status: "sent", messageId: notification.message.id, durableMediaUrl });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof YouTubeVideoCacheReferenceRecoveryError && !error.messageDeleted && notification) {
-          await saveYouTubeWatcherReferenceRecoveryPending(repo, subscription.id, entry, notification);
-        } else if (shouldMarkYouTubeWatcherPostFailed(sentToDiscord, error)) {
-          await repo.savePost(subscription.id, entry, { status: "failed", error: message });
-        }
-        lastPostError = message;
-        ctx.log.warn({ err: error, subscriptionId: subscription.id, videoId: entry.videoId }, "youtube watcher post failed");
-      }
-    }
-    // 代替手段を使ったときは、投稿に失敗していなくても RSS の失敗を「最終エラー」に残す
-    await repo.setError(subscription.id, lastPostError ?? (feed.ok ? feed.notice ?? null : feed.error));
-  }
-  // 保留でなくなった動画の記録を捨て、記録が増え続けないようにする。
-  for (const key of staleDeferredLastCheckedAt.keys()) {
-    if (!activeDeferredKeys.has(key)) {
-      staleDeferredLastCheckedAt.delete(key);
-    }
-  }
+    pruneStaleDeferredChecks(activeDeferredKeys);
   } finally {
     if (locked) {
-      const released = await client.query<{ unlocked: boolean }>("SELECT pg_advisory_unlock(hashtext('youtube_watcher_scan')) AS unlocked")
-        .catch((err) => { ctx.log.warn({ err }, "youtube watcher scan lock release failed"); return null; });
-      if (released && released.rows[0]?.unlocked !== true) ctx.log.warn("youtube watcher scan lock was not held by its connection");
+      await releaseYouTubeWatcherScanLock(client, ctx.log);
     }
     client.release();
   }

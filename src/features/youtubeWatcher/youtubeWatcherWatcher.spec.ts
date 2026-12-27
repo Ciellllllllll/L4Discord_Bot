@@ -936,3 +936,216 @@ assert.deepEqual(referenceFallbackMedia, {
   mediaUrl: "https://rr.example.googlevideo.com/video.mp4",
   lastError: "reference_save_error",
 });
+
+// 1件の送信失敗後も同じ購読の後続動画と次の購読が処理され、最終エラーが購読ごとに記録される。
+{
+  const subscriptions = [
+    {
+      id: "sub-fail-first",
+      guild_id: "guild-1",
+      youtube_channel_id: "channel-fail-first",
+      source_url: "https://www.youtube.com/channel/channel-fail-first",
+      discord_channel_id: "discord-fail-first",
+      enabled: true,
+      last_error: null as string | null,
+      updated_at: new Date("2026-08-01T00:00:00Z"),
+    },
+    {
+      id: "sub-after-fail",
+      guild_id: "guild-1",
+      youtube_channel_id: "channel-after-fail",
+      source_url: "https://www.youtube.com/channel/channel-after-fail",
+      discord_channel_id: "discord-after-fail",
+      enabled: true,
+      last_error: null as string | null,
+      updated_at: new Date("2026-08-01T00:00:00Z"),
+    },
+  ];
+  const saves: Array<{ subscriptionId: string; videoId: string; status: string }> = [];
+  const lastErrors = new Map<string, string | null>();
+  const sentVideoIds: string[] = [];
+  let unlocks = 0;
+  let releases = 0;
+
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes("pg_try_advisory_lock")) {
+      return { rows: [{ locked: true }] };
+    }
+    if (sql.includes("pg_advisory_unlock")) {
+      unlocks += 1;
+      return { rows: [{ unlocked: true }] };
+    }
+    if (sql.includes("SELECT * FROM youtube_watch_subscriptions")) {
+      return { rows: subscriptions };
+    }
+    if (sql.includes("FROM youtube_watch_posts WHERE subscription_id = ANY($1::text[])")) {
+      return { rows: [] };
+    }
+    if (sql.startsWith("INSERT INTO youtube_watch_posts")) {
+      saves.push({
+        subscriptionId: params[0] as string,
+        videoId: params[1] as string,
+        status: params[8] as string,
+      });
+      return { rows: [] };
+    }
+    if (sql.startsWith("UPDATE youtube_watch_subscriptions SET last_error")) {
+      lastErrors.set(params[1] as string, params[0] as string | null);
+      return { rows: [] };
+    }
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+
+  const scanCtx = {
+    config: {
+      BOT_PROFILE: "debug",
+      GUILD_ID: "guild-1",
+      YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
+      ADHD_RSS_REQUEST_TIMEOUT_MS: 1_000,
+    },
+    mainPgPool: {
+      connect: async () => ({
+        query,
+        release: () => {
+          releases += 1;
+        },
+      }),
+    },
+    log: { warn: () => undefined },
+    client: {
+      channels: {
+        fetch: async (id: string) => ({
+          id,
+          guildId: "guild-1",
+          isTextBased: () => true,
+          isDMBased: () => false,
+          isSendable: () => true,
+          isThread: () => false,
+        }),
+      },
+    },
+    translateYouTubeWatcherPreview: async () => ({ translations: {} }),
+  } as unknown as Parameters<typeof scanYouTubeWatcher>[0];
+
+  const makeVideo = (videoId: string, publishedAt: string): YouTubeFeedEntry => ({
+    ...entry,
+    videoId,
+    publishedAt,
+    videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+  });
+
+  await scanYouTubeWatcher(scanCtx, {
+    fetchFeed: async (channelId: string) => ({
+      ok: true as const,
+      entries: channelId === "channel-fail-first"
+        ? [
+          makeVideo("video-fail", "2026-08-01T01:00:00.000Z"),
+          makeVideo("video-ok", "2026-08-01T02:00:00.000Z"),
+        ]
+        : [makeVideo("video-next-sub", "2026-08-01T03:00:00.000Z")],
+    }),
+    fetchFallback: async () => ({ ok: false as const, error: "unused" }),
+    isPlayable: async () => true,
+    sendNotification: (async (_ctx: unknown, _target: unknown, video: YouTubeFeedEntry) => {
+      if (video.videoId === "video-fail") {
+        throw new Error("Discord send failed");
+      }
+      sentVideoIds.push(video.videoId);
+      return { message: { id: `message-${video.videoId}` } };
+    }) as unknown as NonNullable<Parameters<typeof scanYouTubeWatcher>[1]>["sendNotification"],
+    now: () => Date.parse("2026-08-02T00:00:00Z"),
+  });
+
+  assert.deepEqual(sentVideoIds, ["video-ok", "video-next-sub"]);
+  assert.deepEqual(
+    saves.map((save) => `${save.subscriptionId}:${save.videoId}:${save.status}`),
+    [
+      "sub-fail-first:video-fail:deferred",
+      "sub-fail-first:video-fail:pending",
+      "sub-fail-first:video-fail:failed",
+      "sub-fail-first:video-ok:deferred",
+      "sub-fail-first:video-ok:pending",
+      "sub-fail-first:video-ok:sent",
+      "sub-after-fail:video-next-sub:deferred",
+      "sub-after-fail:video-next-sub:pending",
+      "sub-after-fail:video-next-sub:sent",
+    ],
+  );
+  assert.equal(lastErrors.get("sub-fail-first"), "Discord send failed");
+  assert.equal(lastErrors.get("sub-after-fail"), null);
+  assert.equal(unlocks, 1);
+  assert.equal(releases, 1);
+}
+
+// スキャン途中で例外が起きてもロックを解放して接続を返し、未取得時は解放しない。
+{
+  let unlocksOnError = 0;
+  let releasesOnError = 0;
+  const errorCtx = {
+    config: {
+      BOT_PROFILE: "debug",
+      GUILD_ID: "guild-1",
+      YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
+      ADHD_RSS_REQUEST_TIMEOUT_MS: 1_000,
+    },
+    mainPgPool: {
+      connect: async () => ({
+        query: async (sql: string) => {
+          if (sql.includes("pg_try_advisory_lock")) {
+            return { rows: [{ locked: true }] };
+          }
+          if (sql.includes("pg_advisory_unlock")) {
+            unlocksOnError += 1;
+            return { rows: [{ unlocked: true }] };
+          }
+          throw new Error("db query failed");
+        },
+        release: () => {
+          releasesOnError += 1;
+        },
+      }),
+    },
+    log: { warn: () => undefined },
+    client: {},
+    translateYouTubeWatcherPreview: async () => ({ translations: {} }),
+  } as unknown as Parameters<typeof scanYouTubeWatcher>[0];
+
+  await assert.rejects(() => scanYouTubeWatcher(errorCtx), /db query failed/);
+  assert.equal(unlocksOnError, 1);
+  assert.equal(releasesOnError, 1);
+
+  let unlocksWhenNotLocked = 0;
+  let releasesWhenNotLocked = 0;
+  const notLockedCtx = {
+    config: {
+      BOT_PROFILE: "debug",
+      GUILD_ID: "guild-1",
+      YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
+      ADHD_RSS_REQUEST_TIMEOUT_MS: 1_000,
+    },
+    mainPgPool: {
+      connect: async () => ({
+        query: async (sql: string) => {
+          if (sql.includes("pg_try_advisory_lock")) {
+            return { rows: [{ locked: false }] };
+          }
+          if (sql.includes("pg_advisory_unlock")) {
+            unlocksWhenNotLocked += 1;
+            return { rows: [{ unlocked: true }] };
+          }
+          throw new Error(`Unexpected query: ${sql}`);
+        },
+        release: () => {
+          releasesWhenNotLocked += 1;
+        },
+      }),
+    },
+    log: { warn: () => undefined },
+    client: {},
+    translateYouTubeWatcherPreview: async () => ({ translations: {} }),
+  } as unknown as Parameters<typeof scanYouTubeWatcher>[0];
+
+  await scanYouTubeWatcher(notLockedCtx);
+  assert.equal(unlocksWhenNotLocked, 0);
+  assert.equal(releasesWhenNotLocked, 1);
+}
