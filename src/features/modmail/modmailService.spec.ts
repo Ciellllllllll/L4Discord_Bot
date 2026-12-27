@@ -1,9 +1,30 @@
 import assert from "node:assert/strict";
+import { Writable } from "node:stream";
 import { test } from "node:test";
-import { ChannelType } from "discord.js";
+import { ChannelType, DiscordAPIError } from "discord.js";
+import pino from "pino";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import { buildModmailThreadSummaryEmbed } from "./modmailCards.js";
-import { createTicketFromIntakeForm, handleModmailDmMessage } from "./modmailService.js";
+import {
+  createStaffThread,
+  createTicketFromIntakeForm,
+  handleModmailDmMessage,
+  type ModmailThreadRow,
+} from "./modmailService.js";
+
+function createCaptureLogger() {
+  const chunks: string[] = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(String(chunk));
+      callback();
+    },
+  });
+  return {
+    log: pino({ level: "warn" }, stream),
+    output: () => chunks.join(""),
+  };
+}
 
 test("handleModmailDmMessage notifies user when !send fails to deliver to staff thread", async () => {
   const userDmPayloads: unknown[] = [];
@@ -205,4 +226,158 @@ test("createTicketFromIntakeForm preserves full 2000-char body in DB and staff t
   );
   const payload = componentCardsPayload([summaryCard]);
   assert.ok(JSON.stringify(payload).includes("末尾10文字です！"));
+});
+
+test("createTicketFromIntakeForm logs warning via pino without leaking DB detail on insert failure", async () => {
+  const secretTitle = "秘密のタイトル";
+  const secretBody = "秘密の相談本文";
+  const dbError = Object.assign(new Error("insert failed"), {
+    name: "DatabaseError",
+    code: "23505",
+    detail: `Failing row contains (${secretTitle}, ${secretBody})`,
+  });
+  const capture = createCaptureLogger();
+
+  const selectQuery = (table: string) => {
+    const q = {
+      selectAll: () => q,
+      select: () => q,
+      where: () => q,
+      orderBy: () => q,
+      executeTakeFirst: async () => {
+        if (table === "modmail_intakes") {
+          return { guild_id: "guild-1", user_id: "user-1", status: "active" };
+        }
+        return undefined;
+      },
+    };
+    return q;
+  };
+
+  const ctx = {
+    config: {
+      MOD_LOG_CHANNEL_ID: "1234567890",
+      ADMIN_ROLE_ID: "",
+    },
+    ticketDb: {
+      selectFrom: (table: string) => selectQuery(table),
+      insertInto: () => ({
+        values: () => ({
+          execute: async () => {
+            throw dbError;
+          },
+        }),
+      }),
+    },
+    log: capture.log,
+    client: {
+      guilds: {
+        fetch: async () => ({ id: "guild-1" }),
+      },
+    },
+  };
+
+  const result = await createTicketFromIntakeForm(ctx as never, {
+    guildId: "guild-1",
+    userId: "user-1",
+    title: secretTitle,
+    body: secretBody,
+    attachments: [],
+  });
+
+  assert.deepEqual(result, {
+    ok: false,
+    message: "チケット作成に失敗しました。時間をおいて再度お試しください。",
+  });
+  const rawOutput = capture.output();
+  assert.ok(rawOutput.includes("modmail ticket skeleton insert failed"));
+  assert.ok(rawOutput.includes("23505"));
+  assert.ok(rawOutput.includes("guild-1"));
+  assert.ok(rawOutput.includes("user-1"));
+  assert.ok(!rawOutput.includes(secretTitle));
+  assert.ok(!rawOutput.includes(secretBody));
+});
+
+test("createStaffThread logs stage warning via pino without leaking DiscordAPIError requestBody on summary send and forum create failures", async () => {
+  const secretBody = "秘密のスタッフスレッド本文";
+  const makeDiscordError = (message: string) =>
+    new DiscordAPIError(
+      { message, code: 50035 },
+      50035,
+      400,
+      "POST",
+      "https://discord.com/api/v10/channels/1234567890/messages",
+      { body: { content: secretBody } },
+    );
+
+  const row: ModmailThreadRow = {
+    id: "22222222-2222-4222-8222-222222222222",
+    guild_id: "guild-1",
+    user_id: "user-1",
+    channel_id: "1234567890",
+    thread_id: null,
+    status: "open",
+    data: { subject: "件名", body: secretBody },
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+  };
+
+  // テキストチャンネルのサマリー送信失敗
+  const summaryCapture = createCaptureLogger();
+  let deletedThread = false;
+  const failingThread = {
+    id: "thread-fail-1",
+    isTextBased: () => true,
+    send: async () => {
+      throw makeDiscordError("Invalid Form Body on summary");
+    },
+    delete: async () => {
+      deletedThread = true;
+    },
+  };
+  const textParent = {
+    id: "1234567890",
+    type: ChannelType.GuildText,
+    isTextBased: () => true,
+    send: async () => ({
+      startThread: async () => failingThread,
+      delete: async () => undefined,
+    }),
+  };
+  const textResult = await createStaffThread(
+    { config: { MOD_LOG_CHANNEL_ID: "1234567890", ADMIN_ROLE_ID: "" }, log: summaryCapture.log } as never,
+    { id: "guild-1", channels: { cache: new Map([["1234567890", textParent]]) } } as never,
+    row,
+  );
+  assert.equal(textResult, null);
+  assert.equal(deletedThread, true);
+  const summaryLog = summaryCapture.output();
+  assert.ok(summaryLog.includes("summary_send"));
+  assert.ok(summaryLog.includes(row.id));
+  assert.ok(summaryLog.includes("guild-1"));
+  assert.ok(summaryLog.includes("50035"));
+  assert.ok(!summaryLog.includes(secretBody));
+
+  // フォーラムのスレッド作成失敗
+  const forumCapture = createCaptureLogger();
+  const forumParent = {
+    id: "1234567890",
+    type: ChannelType.GuildForum,
+    threads: {
+      create: async () => {
+        throw makeDiscordError("Invalid Form Body on forum");
+      },
+    },
+  };
+  const forumResult = await createStaffThread(
+    { config: { MOD_LOG_CHANNEL_ID: "1234567890", ADMIN_ROLE_ID: "" }, log: forumCapture.log } as never,
+    { id: "guild-1", channels: { cache: new Map([["1234567890", forumParent]]) } } as never,
+    row,
+  );
+  assert.equal(forumResult, null);
+  const forumLog = forumCapture.output();
+  assert.ok(forumLog.includes("forum_thread_create"));
+  assert.ok(forumLog.includes(row.id));
+  assert.ok(forumLog.includes("guild-1"));
+  assert.ok(forumLog.includes("50035"));
+  assert.ok(!forumLog.includes(secretBody));
 });
