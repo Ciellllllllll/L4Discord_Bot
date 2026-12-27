@@ -559,3 +559,102 @@ test("handleReactionRoleModal create rejects dangerous roles before saving and c
   assert.match(created.replies[0] ?? "", /^リアクションロールを作成しました。entry_id=rr_/);
   assert.doesNotMatch(created.replies[0] ?? "", /付与できないロール/);
 });
+
+test("handleReactionRoleModal edit keeps channel/title/roles when blank and clears description when blank", async () => {
+  const normalRole = makeRole("111111111111111111", "Member", 5);
+  const mod = makeActor("mod-1", 20);
+  const replies: string[] = [];
+  let updatedPatch: Record<string, unknown> | null = null;
+  const roleMap = new Map([[normalRole.id, normalRole]]);
+  const memberMap = new Map([[mod.id, mod]]);
+  const channel = {
+    isTextBased: () => true,
+    isSendable: () => true,
+    messages: {
+      fetch: async () => ({
+        id: "msg-1",
+        author: { id: "bot-1" },
+        edit: async () => ({ id: "msg-1" }),
+      }),
+    },
+    send: async () => ({ id: "msg-1" }),
+  };
+  const interaction = {
+    customId: "rr_admin_edit_modal:rr_keep",
+    guild: {
+      id: "guild-1",
+      ownerId: "owner-1",
+      members: {
+        me: {
+          permissions: new PermissionsBitField([PermissionFlagsBits.ManageRoles]),
+          roles: { highest: { position: 50 } },
+        },
+        cache: memberMap,
+        fetch: async (id: string) => memberMap.get(id) ?? null,
+        fetchMe: async () => undefined,
+      },
+      roles: {
+        cache: roleMap,
+        fetch: async (id: string) => roleMap.get(id) ?? null,
+      },
+      channels: {
+        cache: new Map([["123456789012345678", channel]]),
+        fetch: async () => channel,
+      },
+      emojis: { cache: new Map(), fetch: async () => new Map() },
+    },
+    user: { id: mod.id },
+    memberPermissions: new PermissionsBitField([PermissionFlagsBits.ManageRoles]),
+    fields: {
+      getTextInputValue: () => "",
+    },
+    replied: false,
+    deferred: false,
+    reply: async (opts: { content: string }) => {
+      replies.push(opts.content);
+    },
+  };
+  const fakeDb = {
+    selectFrom: () => ({
+      select: () => ({
+        where: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({
+              entry_id: "rr_keep",
+              channel_id: "123456789012345678",
+              message_id: "msg-1",
+              title: "Original Title",
+              description: "Original Description",
+              roles_json: JSON.stringify([{ roleId: normalRole.id, label: "Member", emoji: null }]),
+            }),
+          }),
+        }),
+      }),
+    }),
+    updateTable: () => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: () => ({
+          where: () => ({
+            execute: async () => {
+              updatedPatch = patch;
+            },
+          }),
+        }),
+      }),
+    }),
+  };
+
+  await handleReactionRoleModal(
+    interaction as never,
+    { db: fakeDb, client: { user: { id: "bot-1" } }, log: { warn: () => undefined } } as never,
+  );
+  assert.equal(replies[0], "更新しました。");
+  assert.ok(updatedPatch);
+  assert.equal((updatedPatch as Record<string, unknown>).channel_id, "123456789012345678");
+  assert.equal((updatedPatch as Record<string, unknown>).title, "Original Title");
+  assert.equal((updatedPatch as Record<string, unknown>).description, "");
+  assert.equal(
+    (updatedPatch as Record<string, unknown>).roles_json,
+    JSON.stringify([{ roleId: normalRole.id, label: "Member", emoji: null }]),
+  );
+});
