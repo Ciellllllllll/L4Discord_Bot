@@ -74,6 +74,14 @@ function buildSummaryPageCard(summary: WrappedSummary, page: WrappedPageIndex): 
   return card;
 }
 
+// ページ表示と画像だけの返信で共通に使う、チャンネルへのシェアボタンを作る。
+export function buildWrappedShareButton(year: number): ButtonBuilder {
+  return new ButtonBuilder()
+    .setCustomId(`${WRAPPED_SHARE_PREFIX}${year}`)
+    .setLabel("チャンネルにシェア")
+    .setStyle(ButtonStyle.Success);
+}
+
 // ユーザー本人向けの Components v2 ページめくりまとめを生成する（deferReply(Ephemeral) 後の editReply 用）。
 export function buildWrappedPersonalReplyPayload(
   summary: WrappedSummary,
@@ -92,10 +100,7 @@ export function buildWrappedPersonalReplyPayload(
       .setCustomId(`${WRAPPED_PAGE_PREFIX}${summary.year}:${nextPage}`)
       .setLabel("次へ ▶")
       .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`${WRAPPED_SHARE_PREFIX}${summary.year}`)
-      .setLabel("チャンネルにシェア")
-      .setStyle(ButtonStyle.Success),
+    buildWrappedShareButton(summary.year),
   );
 
   const selectMenu = new StringSelectMenuBuilder()

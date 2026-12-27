@@ -534,6 +534,50 @@ describe("handleWrappedButton summary cache", () => {
   });
 });
 
+describe("handleWrappedButton open", () => {
+  it("replies with the image and a share button for 2026, and with pages otherwise", async () => {
+    const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as PgQueryable;
+    const deps = {
+      config: { GUILD_ID: "g-open" },
+      mainPgPool: pool,
+      messageLogPgPool: pool,
+      vcTimePgPool: pool,
+      log: { warn: () => undefined },
+    } as unknown as Parameters<typeof handleWrappedButton>[1];
+    const open = async (year: number, canAttachFiles: boolean) => {
+      const deferred: unknown[] = [];
+      const replies: Array<{ files?: unknown[]; components?: unknown[] }> = [];
+      await handleWrappedButton({
+        customId: `wrapped:open:${year}`,
+        guildId: "g-open",
+        guild: null,
+        user: { id: "u-open", displayName: "Open", displayAvatarURL: () => "" },
+        member: { displayName: "Open" },
+        appPermissions: { has: () => canAttachFiles },
+        deferReply: async (options: unknown) => deferred.push(options),
+        editReply: async (payload: { files?: unknown[] }) => replies.push(payload),
+      } as unknown as ButtonInteraction, deps);
+
+      // 画像でもページでも、押した本人だけに1回返す
+      assert.deepEqual(deferred, [{ flags: MessageFlags.Ephemeral }]);
+      assert.equal(replies.length, 1);
+      return replies[0]!;
+    };
+
+    const imageReply = await open(2026, true);
+    assert.deepEqual(Object.keys(imageReply), ["files", "components"]);
+    assert.equal(imageReply.files?.length, 1);
+    // ページ切替は付けず、ボタンはシェアの1つだけにする
+    const customIds = JSON.stringify(imageReply.components).match(/wrapped:[^"]+/g);
+    assert.deepEqual(customIds, ["wrapped:share:2026"]);
+
+    for (const pageReply of [await open(2026, false), await open(2027, true)]) {
+      assert.equal(pageReply.files, undefined);
+      assert.ok(pageReply.components?.length);
+    }
+  });
+});
+
 describe("handleWrappedButton share guards", () => {
   it("shares for a member without records, with or without the bot's attach permission", async () => {
     const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as PgQueryable;

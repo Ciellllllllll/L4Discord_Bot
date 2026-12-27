@@ -1,6 +1,8 @@
 import {
+  ActionRowBuilder,
   MessageFlags,
   PermissionFlagsBits,
+  type ButtonBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type GuildMember,
@@ -17,6 +19,7 @@ import {
   WRAPPED_SHARE_PREFIX,
   buildWrappedLauncherPanelPayload,
   buildWrappedPersonalReplyPayload,
+  buildWrappedShareButton,
 } from "./wrappedUi.js";
 import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WRAPPED_PAGE_COUNT, type WrappedDeps, type WrappedPageIndex, type WrappedSummary } from "./wrappedTypes.js";
@@ -26,6 +29,8 @@ const MAX_WRAPPED_YEAR = 2100;
 // 最後の操作からこの時間が過ぎるまでは、同じ集計結果を見せ続ける。
 const SUMMARY_CACHE_TTL_MS = 30 * 60 * 1000;
 const SHARE_COOLDOWN_MS = 30 * 1000;
+// 詳しい記録を年末に始めた年なので、空欄の多いページは見せず、画像とシェアボタンだけを返す。
+const IMAGE_ONLY_YEAR = 2026;
 
 const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS, () => Date.now());
 const shareCooldown = new TtlStore<true>(SHARE_COOLDOWN_MS);
@@ -127,6 +132,20 @@ export async function handleWrappedButton(
       avatarUrl,
       year,
     });
+    if (year === IMAGE_ONLY_YEAR) {
+      const { files } = await buildWrappedShareMessage(deps, {
+        guild: interaction.guild,
+        summary,
+        avatarUrl,
+        canAttachFiles: interaction.appPermissions.has(PermissionFlagsBits.AttachFiles),
+      });
+      // 画像を作れなかったときは files が無いので、下の通常のページ表示に切り替える
+      if (files) {
+        const shareRow = new ActionRowBuilder<ButtonBuilder>().addComponents(buildWrappedShareButton(year));
+        await interaction.editReply({ files, components: [shareRow] });
+        return true;
+      }
+    }
     await interaction.editReply(buildWrappedPersonalReplyPayload(summary, 0));
     return true;
   }
