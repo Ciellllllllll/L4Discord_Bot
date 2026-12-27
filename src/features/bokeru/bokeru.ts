@@ -9,9 +9,9 @@ import {
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { parseCustomId } from "../../core/parseCustomId.js";
 import { BOKETE_THREAD_ID } from "../bokete/boketeSlash.js";
@@ -182,7 +182,7 @@ export async function finalizeDueBokeruRounds(ctx: BokeruDeps): Promise<void> {
   }
 }
 
-async function handleStart(interaction: ChatInputCommandInteraction, ctx: BokeruDeps): Promise<void> {
+async function handleStart(interaction: SlashCommandInteraction, ctx: BokeruDeps): Promise<void> {
   if (interaction.channelId !== BOKETE_THREAD_ID || !interaction.guildId) {
     await interaction.reply(ephemeral("このコマンドは指定スレッドでのみ利用できます。"));
     return;
@@ -239,7 +239,7 @@ async function handleStart(interaction: ChatInputCommandInteraction, ctx: Bokeru
   roundTimers.add(timer);
 }
 
-async function handleRanking(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "mainPgPool">): Promise<void> {
+async function handleRanking(interaction: SlashCommandInteraction, ctx: Pick<CoreDeps, "mainPgPool">): Promise<void> {
   if (!interaction.guildId) {
     await interaction.reply(ephemeral("サーバー内で実行してください。"));
     return;
@@ -259,7 +259,7 @@ async function handleRanking(interaction: ChatInputCommandInteraction, ctx: Pick
   await interaction.reply({ ...componentCardsPayload([card]), allowedMentions: NO_MENTIONS });
 }
 
-export async function handleBokeruSlash(interaction: ChatInputCommandInteraction, ctx: BokeruDeps): Promise<void> {
+export async function handleBokeruSlash(interaction: SlashCommandInteraction, ctx: BokeruDeps): Promise<void> {
   if (interaction.options.getSubcommand() === "ranking") return handleRanking(interaction, ctx);
   return handleStart(interaction, ctx);
 }

@@ -1,11 +1,12 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { muteChannelForSenryuPersisted } from "./senryuFilters.js";
 
 // 実行したチャンネルの川柳検出を止めるコマンド。
 export async function handleSenryuMuteCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "db" | "log">,
   member: GuildMember | null,
 ): Promise<void> {

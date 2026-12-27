@@ -3,7 +3,6 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  type ChatInputCommandInteraction,
   type Guild,
   type GuildMember,
   type InteractionEditReplyOptions,
@@ -13,6 +12,7 @@ import {
 } from "discord.js";
 import type { AppConfig } from "../../core/config.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { VcRankingRepository } from "../../adapters/legacyDb/vcRankingRepository.js";
 import type { ChatMessage } from "./chatTypes.js";
 import type { VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
@@ -233,7 +233,7 @@ export class AiQueryService {
   }
 
   private async askR18Question(
-    interaction: ChatInputCommandInteraction,
+    interaction: SlashCommandInteraction,
     guildId: string,
     userId: string,
     userName: string,
@@ -356,7 +356,7 @@ export class AiQueryService {
     return true;
   }
 
-  async routeSlashInteraction(interaction: ChatInputCommandInteraction, options: AiQueryRouteOptions = {}): Promise<void> {
+  async routeSlashInteraction(interaction: SlashCommandInteraction, options: AiQueryRouteOptions = {}): Promise<void> {
     const guildId = interaction.guildId!;
     const rawAttachment = interaction.options.getAttachment("attachment");
     const inputText = safeStrip(interaction.options.getString("text") ?? "");

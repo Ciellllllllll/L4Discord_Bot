@@ -1,5 +1,6 @@
-import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type ModalSubmitInteraction } from "discord.js";
+import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import {
   consumeAnonymousSurveySession,
   createAnonymousSurveySession,
@@ -29,7 +30,7 @@ const SURVEY_ONLY_SLASH_COMMANDS = new Set(["survey"]);
 // commands/slashHandlers.ts の handleSlashCommand を入口層が束ねて渡す。
 // 実際の BotContext は入口層が束縛する。
 export type ReplaySlashCommand = (
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   options?: { skipSurvey?: boolean },
 ) => Promise<void>;
 

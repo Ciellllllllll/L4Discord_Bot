@@ -4,12 +4,12 @@ import {
   PermissionFlagsBits,
   StringSelectMenuOptionBuilder,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type GuildMember,
   type StringSelectMenuInteraction,
   type TextChannel,
   type ThreadChannel,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { buildLobbyRows, errorCard, lobbyCard, statusCard, truncateSelectLabel } from "./werewolfUi.js";
 import type { WerewolfPhase, WerewolfPlayer, WerewolfRole, WerewolfState } from "./werewolfState.js";
@@ -30,7 +30,7 @@ export const REQUIRED_PERMISSIONS = [
 ];
 
 export function replyError(
-  interaction: ChatInputCommandInteraction | ButtonInteraction | StringSelectMenuInteraction,
+  interaction: SlashCommandInteraction | ButtonInteraction | StringSelectMenuInteraction,
   message: string,
   suppressMentions = false,
 ) {

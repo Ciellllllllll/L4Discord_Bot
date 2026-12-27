@@ -1,11 +1,11 @@
 import {
   MessageFlags,
-  type ChatInputCommandInteraction,
   type GuildMember,
 } from "discord.js";
 import type { BotContext } from "../bot/context.js";
 import { SLASH_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
 import { isVersionAllowed, versionBlockedMessage } from "../core/semverGate.js";
+import type { SlashCommandInteraction } from "../core/slashCommandInteraction.js";
 import {
   buildAiPingReply,
   handlePingCommand,
@@ -53,7 +53,7 @@ export { buildAiPingReply, handleSwitch };
 
 const STUB = "この機能は準備中です。";
 
-async function ensureVersion(interaction: ChatInputCommandInteraction, ctx: BotContext): Promise<boolean> {
+async function ensureVersion(interaction: SlashCommandInteraction, ctx: BotContext): Promise<boolean> {
   if (ctx.config.BOT_PROFILE === "debug") return true;
   const minVersion = SLASH_COMMAND_MIN_BOT_VERSION[interaction.commandName];
   if (!minVersion) return true;
@@ -65,7 +65,7 @@ async function ensureVersion(interaction: ChatInputCommandInteraction, ctx: BotC
 }
 
 async function showModalSafely(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   openModal: () => Promise<void>,
 ): Promise<void> {
   try {
@@ -83,7 +83,7 @@ async function showModalSafely(
 }
 
 export async function handleSlashCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: BotContext,
   options: { skipSurvey?: boolean } = {},
 ): Promise<void> {

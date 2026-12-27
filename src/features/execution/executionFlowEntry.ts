@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember, type TextChannel } from "discord.js";
+import { MessageFlags, type ButtonInteraction, type GuildMember, type TextChannel } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { isAdmin } from "../../core/permission.js";
 import { EXECUTION_FLOW_KIND, EXEC_APPROVAL_PREFIX, EXEC_VOTE_PREFIX } from "./executionConstants.js";
 import type { ExecutionFlowState } from "./executionFlowTypes.js";
@@ -16,7 +17,7 @@ import { deletePollFlowQuietly, insertOpenPollFlow, replyPollFlowStartFailure } 
 // 処刑フローの入口。
 
 export async function startExecutionFlow(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: ExecutionFlowDeps,
 ): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });

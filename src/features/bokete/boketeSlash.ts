@@ -1,4 +1,5 @@
-import { AttachmentBuilder, MessageFlags, type ChatInputCommandInteraction } from "discord.js";
+import { AttachmentBuilder, MessageFlags } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import { fetchBoketePost, type FetchBoketePostOptions } from "./boketeClient.js";
@@ -8,7 +9,7 @@ export const BOKETE_THREAD_ID = "1530637445765398578";
 const RESTRICTED_CHANNEL_MESSAGE = "このコマンドは指定スレッドでのみ利用できます。";
 
 export async function handleBoketeSlash(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "log">,
   options: Pick<FetchBoketePostOptions, "fetcher"> = {},
 ): Promise<void> {

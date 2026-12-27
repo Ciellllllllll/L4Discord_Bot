@@ -3,10 +3,10 @@ import {
   type ActionRowBuilder,
   type ButtonBuilder,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type Message,
   type TextChannel,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
@@ -112,7 +112,7 @@ export async function insertOpenPollFlow(
 
 // 処刑・タイムアウト延長フロー: 開始に失敗したときに、記録を残して実行者へ知らせる。
 export async function replyPollFlowStartFailure(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "log">,
   details: { err: unknown; flowId: string; phase: string; guildId: string },
   logMessage: string,

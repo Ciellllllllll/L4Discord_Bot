@@ -1,11 +1,12 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { listTicketUsageSummaries, type TicketUsageDeps } from "./ticketUsageStats.js";
 
 // Ticket の利用状況を表示するコマンド。
 export async function handleTicketUsersCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config"> & TicketUsageDeps,
   member: GuildMember | null,
 ): Promise<void> {

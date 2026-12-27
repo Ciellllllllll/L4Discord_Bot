@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ButtonInteraction, ChatInputCommandInteraction } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { Kysely } from "kysely";
 import type { Database } from "../../core/db/types.js";
 import { storeSlashCommand } from "./surveyCommandState.js";
@@ -59,8 +60,8 @@ const interaction = {
 
 const ctx = { db: fakeDb(sessionRow), log: { error: () => undefined, info: () => undefined, warn: () => undefined } } as unknown as Pick<CoreDeps, "db" | "log">;
 
-const calls: Array<{ interaction: ChatInputCommandInteraction; options: unknown }> = [];
-const replaySlashCommand = async (replay: ChatInputCommandInteraction, options: unknown) => {
+const calls: Array<{ interaction: SlashCommandInteraction; options: unknown }> = [];
+const replaySlashCommand = async (replay: SlashCommandInteraction, options: unknown) => {
   calls.push({ interaction: replay, options });
 };
 

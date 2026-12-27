@@ -2,7 +2,6 @@ import { componentCardsPayload } from "../../core/componentCard.js";
 import {
   MessageFlags,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type GuildMember,
   type StringSelectMenuInteraction,
   type TextChannel,
@@ -10,6 +9,7 @@ import {
 } from "discord.js";
 import { randomUUID } from "node:crypto";
 import { isAdmin } from "../../core/permission.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import {
   assignRoles,
   canUseRoleThreadAction,
@@ -63,7 +63,7 @@ import {
 // 人狼ゲームの入口 (コマンド・ボタン・セレクト)。
 
 export async function handleWerewolfCreate(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: WerewolfDeps,
   member: GuildMember | null,
 ): Promise<void> {
@@ -118,7 +118,7 @@ export async function handleWerewolfCreate(
 }
 
 export async function handleWerewolfEnd(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: WerewolfDeps,
   member: GuildMember | null,
 ): Promise<void> {

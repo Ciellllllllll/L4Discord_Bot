@@ -1,4 +1,5 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import type { TranslateYouTubeWatcherPreview } from "./adhdYouTubeExpansion.js";
@@ -9,13 +10,13 @@ import { scanYouTubeWatcher, youtubeSubscriptionSummary } from "./youtubeWatcher
 type YouTubeWatcherCommandDeps = Pick<CoreDeps, "config" | "mainPgPool" | "log" | "client" | "db">
   & { translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview };
 
-async function allowed(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "config">, member: GuildMember | null): Promise<boolean> {
+async function allowed(interaction: SlashCommandInteraction, ctx: Pick<CoreDeps, "config">, member: GuildMember | null): Promise<boolean> {
   if (member && isAdmin(member, ctx.config)) return true;
   await interaction.reply({ content: "この操作には管理者権限が必要です。", flags: MessageFlags.Ephemeral });
   return false;
 }
 
-export async function handleAdhdCommand(interaction: ChatInputCommandInteraction, ctx: YouTubeWatcherCommandDeps, member: GuildMember | null): Promise<void> {
+export async function handleAdhdCommand(interaction: SlashCommandInteraction, ctx: YouTubeWatcherCommandDeps, member: GuildMember | null): Promise<void> {
   if (!(await allowed(interaction, ctx, member))) return;
   const subcommand = interaction.options.getSubcommand(true);
   const repo = new PostgresYouTubeWatcherRepository(ctx.mainPgPool);
