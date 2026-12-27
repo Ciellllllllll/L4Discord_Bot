@@ -45,132 +45,206 @@ export function selectSourcesForScan(
   return sources.filter((source) => !source.isInfrequent || dueSources.has(source));
 }
 
+type RecordFetchedModelsParams = {
+  ctx: Pick<CoreDeps, "log">;
+  repo: PostgresModelTrackerRepository;
+  sources: readonly ModelTrackerSource[];
+  results: readonly PromiseSettledResult<TrackedModel[]>[];
+  baselineStates: readonly boolean[];
+  previousLeakKeys: ReadonlySet<string>;
+  rejectedCache: RejectedCandidateCache;
+};
+
+type RecordSingleSourceParams = {
+  ctx: Pick<CoreDeps, "log">;
+  repo: PostgresModelTrackerRepository;
+  source: ModelTrackerSource;
+  result: PromiseSettledResult<TrackedModel[]>;
+  isBaselineDone: boolean;
+  failedReleaseSourceIds: readonly string[];
+  batchedModels: Map<string, TrackedModel[]> | null;
+  previousLeakKeys: ReadonlySet<string>;
+  rejectedCache: RejectedCandidateCache;
+  recorded: RecordedModels;
+};
+
+// 全情報源がベースライン済みなら記録を1回の INSERT にまとめ、失敗時は null を返して逐次記録へ戻す。
+async function tryRecordBaselinedSourcesBatch(
+  params: Pick<
+    RecordFetchedModelsParams,
+    "ctx" | "repo" | "sources" | "results" | "baselineStates" | "rejectedCache"
+  >,
+): Promise<Map<string, TrackedModel[]> | null> {
+  if (!params.baselineStates.every(Boolean)) {
+    return null;
+  }
+  const batchEntries = params.sources.flatMap((source, index) => {
+    const result = params.results[index]!;
+    const models = result.status === "rejected"
+      ? []
+      : result.value.filter((model) => !params.rejectedCache.has(source.id, model));
+    const modelsToRecord = models.filter((model) => source.stage === "leak" || !model.isOldModel);
+    return modelsToRecord.length > 0 ? [{ sourceId: source.id, models: modelsToRecord }] : [];
+  });
+  if (batchEntries.length === 0) {
+    return null;
+  }
+  return await params.repo.recordBaselinedSourceModelsBatch(batchEntries).catch((err) => {
+    params.ctx.log.warn({ err }, "model tracker batch record failed");
+    return null;
+  });
+}
+
+// 初回の LEAK 記録で公開済みの印を付けるキーを集める。
+function collectBaselineReleasedKeys(
+  source: ModelTrackerSource,
+  models: readonly TrackedModel[],
+  oldModels: readonly TrackedModel[],
+  isBaselineDone: boolean,
+): string[] {
+  if (isBaselineDone || source.stage !== "leak") {
+    return [];
+  }
+  const baselineCodenameKeys = source.id === INFERENCE_REPOSITORY_SOURCE_ID
+    ? models
+      .filter((model) => createCandidateReleaseMatcher(model.modelId) === null)
+      .map((model) => model.key)
+    : [];
+  return [...new Set([...oldModels.map((model) => model.key), ...baselineCodenameKeys])];
+}
+
+// 2回目以降の LEAK で新しく公開済みと分かった古いモデルに公開済みの印を付ける。
+async function markOldLeakModelsReleased(
+  ctx: Pick<CoreDeps, "log">,
+  repo: PostgresModelTrackerRepository,
+  sourceId: string,
+  oldModels: readonly TrackedModel[],
+  previousLeakKeys: ReadonlySet<string>,
+): Promise<void> {
+  // 以前から通知済みの LEAK（previousLeakKeys）は、正式公開の返信を待っているため印を付けない
+  const oldKeysToMark = oldModels
+    .map((model) => model.key)
+    .filter((key) => !previousLeakKeys.has(key));
+  if (oldKeysToMark.length === 0) {
+    return;
+  }
+  try {
+    await repo.markReleased(oldKeysToMark);
+  } catch (markError) {
+    ctx.log.warn(
+      { err: markError, sourceId },
+      "model tracker could not mark old LEAK models released",
+    );
+  }
+}
+
+// 情報源1件分の取得結果を記録し、recorded の各配列・集合へ反映する。
+async function recordSingleSourceResult(params: RecordSingleSourceParams): Promise<void> {
+  const {
+    ctx,
+    repo,
+    source,
+    result,
+    isBaselineDone,
+    failedReleaseSourceIds,
+    batchedModels,
+    previousLeakKeys,
+    rejectedCache,
+    recorded,
+  } = params;
+
+  if (result.status === "rejected") {
+    ctx.log.warn(
+      { err: result.reason, sourceId: source.id },
+      "model tracker source fetch failed",
+    );
+    return;
+  }
+
+  // 件数に上限のある一覧では、1件消えると、範囲の外にあった古いモデルが入ってくる。
+  // 初回のほかは、古いモデルを記録も通知もしない（公開済みの印を付けるための照合には使う）。
+  // 発表前の情報源の古いモデルは、照合用の一覧から後で外れても新着にならないよう、記録だけをする
+  const models = isBaselineDone
+    ? result.value.filter((model) => !rejectedCache.has(source.id, model))
+    : result.value;
+  for (const model of models) {
+    if (!model.decisionContext && !model.isOldModel) {
+      recorded.structuredModelKeys.add(model.key);
+    }
+  }
+  const recentModels = models.filter((model) => !model.isOldModel);
+  const oldModels = models.filter((model) => model.isOldModel);
+
+  try {
+    // 公開側の情報源が1つでも失敗した回は、LEAK の初回記録を次の回へ回し、
+    // 既存モデルが「正式公開」として誤通知されるのを防ぐ
+    if (source.stage === "leak" && !isBaselineDone && failedReleaseSourceIds.length > 0) {
+      ctx.log.warn(
+        { sourceId: source.id, failedReleaseSourceIds },
+        "model tracker leak baseline deferred because a release source failed",
+      );
+      return;
+    }
+
+    const shouldRecordOldModels = !isBaselineDone || source.stage === "leak";
+    const modelsToRecord = shouldRecordOldModels ? models : recentModels;
+    // 初回の LEAK 記録では、既に公開済みと分かっているモデルと推論ソフト由来のコードネームに
+    // 公開済みの印を付けてから初回完了を保存する（印付け失敗時は次回もう一度初回としてやり直す）
+    const releasedKeysOnBaseline = collectBaselineReleasedKeys(source, models, oldModels, isBaselineDone);
+    const addedModels = batchedModels
+      ? batchedModels.get(source.id) ?? []
+      : await repo.recordSourceModels(
+        source.id, modelsToRecord, isBaselineDone, releasedKeysOnBaseline,
+      );
+    const newModels = addedModels.filter((model) => !model.isOldModel);
+    recorded.newModels.push({ source, models: newModels });
+
+    if (isBaselineDone && source.stage === "leak" && oldModels.length > 0) {
+      await markOldLeakModelsReleased(ctx, repo, source.id, oldModels, previousLeakKeys);
+    }
+    if (source.stage === "release" && isBaselineDone) {
+      recorded.releases.push({ source, models: recentModels });
+      recorded.baselineReleases.push({ source, models: oldModels });
+    } else if (source.stage === "release") {
+      recorded.baselineReleases.push({ source, models });
+    }
+  } catch (err) {
+    ctx.log.warn({ err, sourceId: source.id }, "model tracker source record failed");
+  }
+}
+
 /**
  * 情報源ごとに取得結果を記録し、新しいモデルを集める。
  * 取得や記録に失敗した情報源は、その情報源だけを飛ばし、次の確認でやり直す。
  */
-async function recordFetchedModels(
-  ctx: Pick<CoreDeps, "log">,
-  repo: PostgresModelTrackerRepository,
-  sources: readonly ModelTrackerSource[],
-  results: readonly PromiseSettledResult<TrackedModel[]>[],
-  baselineStates: readonly boolean[],
-  previousLeakKeys: ReadonlySet<string>,
-  rejectedCache: RejectedCandidateCache,
-): Promise<RecordedModels> {
+async function recordFetchedModels(params: RecordFetchedModelsParams): Promise<RecordedModels> {
   const recorded: RecordedModels = {
     newModels: [], releases: [], baselineReleases: [], structuredModelKeys: new Set(),
   };
-  const failedReleaseSourceIds = sources
+  const failedReleaseSourceIds = params.sources
     .filter(
       (source, index) => (
         source.stage === "release"
-        && baselineStates[index]
-        && results[index]!.status === "rejected"
+        && params.baselineStates[index]
+        && params.results[index]!.status === "rejected"
       ),
     )
     .map(({ id }) => id);
-  // 全情報源がベースライン済みなら記録を1回の INSERT にまとめ、失敗時は逐次記録へ戻す
-  let batchedModels: Map<string, TrackedModel[]> | null = null;
-  if (baselineStates.every(Boolean)) {
-    const batchEntries = sources.flatMap((source, index) => {
-      const result = results[index]!;
-      const models = result.status === "rejected"
-        ? []
-        : result.value.filter((model) => !rejectedCache.has(source.id, model));
-      const modelsToRecord = models.filter((model) => source.stage === "leak" || !model.isOldModel);
-      return modelsToRecord.length > 0 ? [{ sourceId: source.id, models: modelsToRecord }] : [];
-    });
-    if (batchEntries.length > 0) {
-      batchedModels = await repo.recordBaselinedSourceModelsBatch(batchEntries).catch((err) => {
-        ctx.log.warn({ err }, "model tracker batch record failed");
-        return null;
-      });
-    }
-  }
-  for (let i = 0; i < sources.length; i += 1) {
-    const source = sources[i]!;
-    const result = results[i]!;
-    if (result.status === "rejected") {
-      ctx.log.warn(
-        { err: result.reason, sourceId: source.id },
-        "model tracker source fetch failed",
-      );
-      continue;
-    }
+  const batchedModels = await tryRecordBaselinedSourcesBatch(params);
 
-    // 件数に上限のある一覧では、1件消えると、範囲の外にあった古いモデルが入ってくる。
-    // 初回のほかは、古いモデルを記録も通知もしない（公開済みの印を付けるための照合には使う）。
-    // 発表前の情報源の古いモデルは、照合用の一覧から後で外れても新着にならないよう、記録だけをする
-    const isBaselineDone = baselineStates[i]!;
-    const models = isBaselineDone
-      ? result.value.filter((model) => !rejectedCache.has(source.id, model))
-      : result.value;
-    for (const model of models) {
-      if (!model.decisionContext && !model.isOldModel) {
-        recorded.structuredModelKeys.add(model.key);
-      }
-    }
-    const recentModels = models.filter((model) => !model.isOldModel);
-    const oldModels = models.filter((model) => model.isOldModel);
-    try {
-      // 公開側の情報源が1つでも失敗した回は、LEAK の初回記録を次の回へ回し、
-      // 既存モデルが「正式公開」として誤通知されるのを防ぐ
-      if (source.stage === "leak" && !isBaselineDone && failedReleaseSourceIds.length > 0) {
-        ctx.log.warn(
-          { sourceId: source.id, failedReleaseSourceIds },
-          "model tracker leak baseline deferred because a release source failed",
-        );
-        continue;
-      }
-      const shouldRecordOldModels = !isBaselineDone || source.stage === "leak";
-      const modelsToRecord = shouldRecordOldModels ? models : recentModels;
-      // 初回の LEAK 記録では、既に公開済みと分かっているモデルと推論ソフト由来のコードネームに
-      // 公開済みの印を付けてから初回完了を保存する（印付け失敗時は次回もう一度初回としてやり直す）
-      let releasedKeysOnBaseline: string[] = [];
-      if (!isBaselineDone && source.stage === "leak") {
-        const baselineCodenameKeys = source.id === INFERENCE_REPOSITORY_SOURCE_ID
-          ? models
-            .filter((model) => createCandidateReleaseMatcher(model.modelId) === null)
-            .map((model) => model.key)
-          : [];
-        releasedKeysOnBaseline = [
-          ...new Set([...oldModels.map((model) => model.key), ...baselineCodenameKeys]),
-        ];
-      }
-      const addedModels = batchedModels
-        ? batchedModels.get(source.id) ?? []
-        : await repo.recordSourceModels(
-          source.id, modelsToRecord, isBaselineDone, releasedKeysOnBaseline,
-        );
-      const newModels = addedModels.filter((model) => !model.isOldModel);
-      recorded.newModels.push({ source, models: newModels });
-      // 2回目以降の LEAK で新しく公開済みと分かった古いモデルには印を付ける。
-      // 以前から通知済みの LEAK（previousLeakKeys）は、正式公開の返信を待っているため印を付けない
-      if (isBaselineDone && source.stage === "leak" && oldModels.length > 0) {
-        const oldKeysToMark = oldModels
-          .map((model) => model.key)
-          .filter((key) => !previousLeakKeys.has(key));
-        if (oldKeysToMark.length > 0) {
-          try {
-            await repo.markReleased(oldKeysToMark);
-          } catch (markError) {
-            ctx.log.warn(
-              { err: markError, sourceId: source.id },
-              "model tracker could not mark old LEAK models released",
-            );
-          }
-        }
-      }
-      if (source.stage === "release" && isBaselineDone) {
-        recorded.releases.push({ source, models: recentModels });
-        recorded.baselineReleases.push({ source, models: oldModels });
-      } else if (source.stage === "release") {
-        recorded.baselineReleases.push({ source, models });
-      }
-    } catch (err) {
-      ctx.log.warn({ err, sourceId: source.id }, "model tracker source record failed");
-    }
+  for (let i = 0; i < params.sources.length; i += 1) {
+    await recordSingleSourceResult({
+      ctx: params.ctx,
+      repo: params.repo,
+      source: params.sources[i]!,
+      result: params.results[i]!,
+      isBaselineDone: params.baselineStates[i]!,
+      failedReleaseSourceIds,
+      batchedModels,
+      previousLeakKeys: params.previousLeakKeys,
+      rejectedCache: params.rejectedCache,
+      recorded,
+    });
   }
   return recorded;
 }
@@ -205,7 +279,7 @@ export async function scanModelTracker(
   const leakSourceIds = allSources.filter(({ stage }) => stage === "leak").map(({ id }) => id);
   const previousLeaks = await repo.listOpenLeaks(leakSourceIds);
   const previousLeakKeys = new Set(previousLeaks.map(({ key }) => key));
-  const recorded = await recordFetchedModels(
+  const recorded = await recordFetchedModels({
     ctx,
     repo,
     sources,
@@ -213,7 +287,7 @@ export async function scanModelTracker(
     baselineStates,
     previousLeakKeys,
     rejectedCache,
-  );
+  });
 
   // 記録したが、まだ知らせていない新着モデル。残ったものは記録を消し、次の確認で新着に戻す
   const unsentModelKeys = new Set(
