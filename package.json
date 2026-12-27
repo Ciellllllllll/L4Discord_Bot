@@ -19,6 +19,7 @@
     "node": "^22.13.0 || >=24"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "bottleneck": "^2.19.5",
     "css-select": "^7.0.0",
     "discord.js": "^14.28.1",

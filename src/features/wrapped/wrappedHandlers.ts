@@ -1,6 +1,8 @@
 import {
+  ActionRowBuilder,
   MessageFlags,
   PermissionFlagsBits,
+  type ButtonBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type GuildMember,
@@ -17,18 +19,23 @@ import {
   WRAPPED_SHARE_PREFIX,
   buildWrappedLauncherPanelPayload,
   buildWrappedPersonalReplyPayload,
-  buildWrappedSharePayload,
+  buildWrappedShareButton,
 } from "./wrappedUi.js";
+import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WRAPPED_PAGE_COUNT, type WrappedDeps, type WrappedPageIndex, type WrappedSummary } from "./wrappedTypes.js";
 
 const MIN_WRAPPED_YEAR = 2020;
 const MAX_WRAPPED_YEAR = 2100;
-const SUMMARY_CACHE_TTL_MS = 2 * 60 * 1000;
+// 最後の操作からこの時間が過ぎるまでは、同じ集計結果を見せ続ける。
+const SUMMARY_CACHE_TTL_MS = 30 * 60 * 1000;
 const SHARE_COOLDOWN_MS = 30 * 1000;
+// 詳しい記録を年末に始めた年なので、空欄の多いページは見せず、画像とシェアボタンだけを返す。
+const IMAGE_ONLY_YEAR = 2026;
 
-const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS);
+const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS, () => Date.now());
 const shareCooldown = new TtlStore<true>(SHARE_COOLDOWN_MS);
 
+// 閲覧の途中で数字が変わらないよう、最初に開いたときの集計結果をページ切替とシェアでも使う。
 async function getOrBuildWrappedSummary(
   deps: WrappedDeps,
   params: { guildId: string; userId: string; displayName: string; avatarUrl: string | null; year: number },
@@ -36,6 +43,7 @@ async function getOrBuildWrappedSummary(
   const cacheKey = `${params.guildId}:${params.userId}:${params.year}`;
   const cached = summaryCache.get(cacheKey);
   if (cached) {
+    summaryCache.touch(cacheKey);
     return { ...cached, displayName: params.displayName, avatarUrl: params.avatarUrl };
   }
   const fresh = await buildWrappedSummary(deps, params);
@@ -124,6 +132,20 @@ export async function handleWrappedButton(
       avatarUrl,
       year,
     });
+    if (year === IMAGE_ONLY_YEAR) {
+      const { files } = await buildWrappedShareMessage(deps, {
+        guild: interaction.guild,
+        summary,
+        avatarUrl,
+        canAttachFiles: interaction.appPermissions.has(PermissionFlagsBits.AttachFiles),
+      });
+      // 画像を作れなかったときは files が無いので、下の通常のページ表示に切り替える
+      if (files) {
+        const shareRow = new ActionRowBuilder<ButtonBuilder>().addComponents(buildWrappedShareButton(year));
+        await interaction.editReply({ files, components: [shareRow] });
+        return true;
+      }
+    }
     await interaction.editReply(buildWrappedPersonalReplyPayload(summary, 0));
     return true;
   }
@@ -183,8 +205,14 @@ export async function handleWrappedButton(
       await interaction.editReply({ content: "このチャンネルにはシェアできませんでした。" });
       return true;
     }
+    const shareMessage = await buildWrappedShareMessage(deps, {
+      guild: interaction.guild,
+      summary,
+      avatarUrl,
+      canAttachFiles: interaction.appPermissions.has(PermissionFlagsBits.AttachFiles),
+    });
     await channel.send({
-      ...buildWrappedSharePayload(summary),
+      ...shareMessage,
       allowedMentions: { parse: [] },
     });
     await interaction.editReply({ content: `${year}年まとめをチャンネルにシェアしました！` });

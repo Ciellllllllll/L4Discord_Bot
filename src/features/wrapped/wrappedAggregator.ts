@@ -1,12 +1,15 @@
+import { determineArchetype } from "./wrappedArchetype.js";
+import { loadArchetypeTelemetryValues } from "./wrappedArchetypeRepository.js";
 import { foldWrappedCounters, type CounterRow } from "./wrappedCounterFold.js";
 import {
   loadLegacyMessageRankCounts,
   loadLegacyMessageStats,
   loadLegacySenryuAndTimeoutCounts,
   loadLegacyStampFallback,
+  loadServerVoiceSeconds,
   loadYearlyVoiceSessionsStats,
 } from "./wrappedLegacyMerge.js";
-import { computeDateStreaks, determineArchetype, formatEmojiKey } from "./wrappedStatsMath.js";
+import { computeDateStreaks, formatEmojiKey } from "./wrappedStatsMath.js";
 import type { BuzzMessageSummary, RankedEntry, WrappedDeps, WrappedSummary } from "./wrappedTypes.js";
 
 function toNum(value: unknown): number {
@@ -120,6 +123,8 @@ export async function buildWrappedSummary(
     rankRes,
     rawCountRes,
     senryuTimeout,
+    archetypeTelemetry,
+    serverVoiceSeconds,
   ] = await Promise.all([
     loadLegacyMessageStats({ messageLogPgPool, log, guildId, userId, year, startIso, cutoffIso }),
     loadLegacyMessageRankCounts({ messageLogPgPool, log, guildId, year, startIso, cutoffIso }),
@@ -275,6 +280,8 @@ export async function buildWrappedSummary(
       [guildId, year, userId],
     ),
     loadLegacySenryuAndTimeoutCounts({ mainPgPool, log, guildId, userId, year, startIso, endIso }),
+    loadArchetypeTelemetryValues(mainPgPool, guildId, year),
+    loadServerVoiceSeconds({ vcTimePgPool, log, guildId, year, startIso, endIso }),
   ]);
 
   const folded = foldWrappedCounters(counterRows.rows, legacyMsg);
@@ -357,17 +364,13 @@ export async function buildWrappedSummary(
   const totalMessages = toNum(msgAgg?.msg_count) + legacyMsg.messagesMerged;
   const totalChars = toNum(msgAgg?.total_chars) + legacyMsg.charsMerged;
   const lateNightMessages = folded.hourlyMessages.slice(0, 5).reduce((sum, count) => sum + count, 0);
-  const streaks = computeDateStreaks([...folded.activeDateSet]);
+  const streaks = computeDateStreaks([...folded.dailyMessages.keys()]);
   const aiQueryCount = folded.commandMap.get("q") ?? 0;
-  const archetype = determineArchetype({
-    totalMessages,
-    totalVoiceSeconds,
-    lateNightMessages,
-    reactionsGiven: toNum(reactAgg?.given_count),
-    streamSeconds: vcSegMap.get("streaming")?.total ?? 0,
-    topGameSeconds: topGames[0]?.count ?? 0,
-    aiQueryCount,
-    typingAbandonedCount: folded.typingAbandonedCount,
+  const archetype = determineArchetype(userId, {
+    ...archetypeTelemetry,
+    messageCount: combinedRanks,
+    // 表示する VC 時間と同じく sessions を優先し、無い人だけ詳しい VC 記録で補う
+    voiceSeconds: new Map([...archetypeTelemetry.voiceSeconds, ...serverVoiceSeconds]),
   });
 
   return {
@@ -461,6 +464,7 @@ export async function buildWrappedSummary(
     timeoutCount: senryuTimeout.timeoutCount,
     hourlyMessages: folded.hourlyMessages,
     monthlyMessages: folded.monthlyMessages,
+    dailyMessages: folded.dailyMessages,
     distinctMetricDimensions: counterRows.rows.length,
     rawEventCount: toNum(rawCountRes.rows[0]?.cnt),
     legacyMessagesMerged: legacyMsg.messagesMerged,

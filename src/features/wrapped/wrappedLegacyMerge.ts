@@ -35,7 +35,7 @@ export type LegacyMessageMergeResult = {
   charsMerged: number;
   maxChars: number;
   channelCounts: Map<string, number>;
-  activeDates: Set<string>;
+  dailyMessages: Map<string, number>;
   hourlyMessages: number[];
   monthlyMessages: number[];
   weekdayCounts: number[];
@@ -57,7 +57,7 @@ export async function loadLegacyMessageStats(params: {
     charsMerged: 0,
     maxChars: 0,
     channelCounts: new Map<string, number>(),
-    activeDates: new Set<string>(),
+    dailyMessages: new Map<string, number>(),
     hourlyMessages: new Array<number>(24).fill(0),
     monthlyMessages: new Array<number>(12).fill(0),
     weekdayCounts: new Array<number>(7).fill(0),
@@ -125,7 +125,7 @@ export async function loadLegacyMessageStats(params: {
       result.maxChars = Math.max(result.maxChars, toNum(row.max_chars));
       result.channelCounts.set(row.channel_id, (result.channelCounts.get(row.channel_id) ?? 0) + count);
       if (row.date_jst) {
-        result.activeDates.add(row.date_jst);
+        result.dailyMessages.set(row.date_jst, (result.dailyMessages.get(row.date_jst) ?? 0) + count);
       }
       if (row.hour_jst >= 0 && row.hour_jst < 24) {
         result.hourlyMessages[row.hour_jst]! += count;
@@ -235,6 +235,67 @@ export type YearlyVoiceSessionsResult = {
   channelSeconds: Map<string, number>;
 };
 
+// VC sessions から、対象年に重なる秒数（overlap_sec）をセッションごとに求める SQL の前半部分。
+// 個人の合計と全員の比較で同じ計算を使う。$1 はギルド、$2 と $3 は対象年の開始と終了。
+const YEARLY_VOICE_SESSIONS_CTE = `
+        WITH normalized AS (
+          SELECT
+            user_id,
+            channel_id,
+            started_at::timestamptz AS s_at,
+            COALESCE(
+              NULLIF(ended_at, '')::timestamptz,
+              LEAST(CURRENT_TIMESTAMP, started_at::timestamptz + INTERVAL '24 hours')
+            ) AS e_at
+          FROM sessions
+          WHERE guild_id = $1
+        ),
+        clipped AS (
+          SELECT
+            user_id,
+            channel_id,
+            GREATEST(
+              0,
+              EXTRACT(EPOCH FROM (
+                LEAST(e_at, $3::timestamptz) - GREATEST(s_at, $2::timestamptz)
+              ))
+            )::bigint AS overlap_sec
+          FROM normalized
+          WHERE s_at < $3::timestamptz
+            AND e_at > $2::timestamptz
+        )
+`;
+
+// タイプ診断で比べるため、全メンバーの年間 VC 秒数を読み込む。記録が無い人は含めない。
+export async function loadServerVoiceSeconds(params: {
+  vcTimePgPool: PgQueryable;
+  log: pino.Logger;
+  guildId: string;
+  year: number;
+  startIso: string;
+  endIso: string;
+}): Promise<Map<string, number>> {
+  try {
+    const rows = await params.vcTimePgPool.query<{ user_id: string; total_sec: string }>(
+      `
+        ${YEARLY_VOICE_SESSIONS_CTE}
+        SELECT user_id::text AS user_id, SUM(overlap_sec)::text AS total_sec
+        FROM clipped
+        GROUP BY user_id
+        HAVING SUM(overlap_sec) > 0
+      `,
+      [params.guildId, params.startIso, params.endIso],
+    );
+    return new Map(rows.rows.map((row) => [row.user_id, toNum(row.total_sec)]));
+  } catch (err) {
+    params.log.warn(
+      { err, guildId: params.guildId, year: params.year },
+      "wrapped server vc sessions aggregation skipped",
+    );
+    return new Map<string, number>();
+  }
+}
+
 // 継続記録される VC sessions から対象年の重複時間のみを正確に算出する（二重計上・年跨ぎずれを防止）。
 export async function loadYearlyVoiceSessionsStats(params: {
   vcTimePgPool: PgQueryable;
@@ -260,40 +321,17 @@ export async function loadYearlyVoiceSessionsStats(params: {
       session_count: string;
     }>(
       `
-        WITH normalized AS (
-          SELECT
-            channel_id,
-            started_at::timestamptz AS s_at,
-            COALESCE(
-              NULLIF(ended_at, '')::timestamptz,
-              LEAST(CURRENT_TIMESTAMP, started_at::timestamptz + INTERVAL '24 hours')
-            ) AS e_at
-          FROM sessions
-          WHERE guild_id = $1
-            AND user_id = $2
-        ),
-        clipped AS (
-          SELECT
-            channel_id,
-            GREATEST(
-              0,
-              EXTRACT(EPOCH FROM (
-                LEAST(e_at, $4::timestamptz) - GREATEST(s_at, $3::timestamptz)
-              ))
-            )::bigint AS overlap_sec
-          FROM normalized
-          WHERE s_at < $4::timestamptz
-            AND e_at > $3::timestamptz
-        )
+        ${YEARLY_VOICE_SESSIONS_CTE}
         SELECT
           channel_id,
           COALESCE(SUM(overlap_sec), 0)::text AS total_sec,
           COALESCE(MAX(overlap_sec), 0)::text AS max_sec,
           COUNT(*) FILTER (WHERE overlap_sec > 0)::text AS session_count
         FROM clipped
+        WHERE user_id = $4
         GROUP BY channel_id
       `,
-      [params.guildId, params.userId, params.startIso, params.endIso],
+      [params.guildId, params.startIso, params.endIso, params.userId],
     );
 
     for (const row of vcRows.rows) {

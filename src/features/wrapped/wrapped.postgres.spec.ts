@@ -6,6 +6,7 @@ import type pino from "pino";
 import { createPgPool } from "../../core/db/postgres.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 import { buildWrappedSummary } from "./wrappedAggregator.js";
+import { loadArchetypeTelemetryValues } from "./wrappedArchetypeRepository.js";
 import {
   loadLegacyMessageRankCounts,
   loadLegacyMessageStats,
@@ -258,6 +259,116 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
       assert.equal(presRows.rows[0]?.status_or_name, "online");
       assert.equal(Number(presRows.rows[0]?.cnt), 1);
       assert.equal(Number(presRows.rows[0]?.total_sec), 900);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
+
+  it("loads archetype values for every member of the guild and year", async () => {
+    const schema = `wrapped_type_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+
+    try {
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+      await pool.query(`SET search_path TO "${schema}"`);
+      await ensurePostgresWrappedSchema(pool);
+
+      // u1 は深夜20件を含む50件、u2 は比較対象に届かない49件（すべて深夜）
+      await pool.query(`
+        INSERT INTO wrapped_message_stats (message_id, guild_id, year, user_id, channel_id, is_late_night)
+        SELECT 'a' || n, 'g-type', 2027, 'u1', 'c1', n <= 20 FROM generate_series(1, 50) AS n
+        UNION ALL
+        SELECT 'b' || n, 'g-type', 2027, 'u2', 'c1', true FROM generate_series(1, 49) AS n;
+
+        INSERT INTO wrapped_voice_segments
+          (guild_id, year, user_id, channel_id, segment_type, started_at, duration_sec)
+        VALUES
+          ('g-type', 2027, 'u1', 'v1', 'join', now(), 100),
+          ('g-type', 2027, 'u1', 'v2', 'join', now(), 200),
+          ('g-type', 2027, 'u1', 'v1', 'streaming', now(), 50),
+          ('g-type', 2027, 'u1', 'v1', 'self_mute', now(), 999),
+          ('g-type', 2026, 'u1', 'v1', 'join', now(), 999),
+          ('other', 2027, 'u1', 'v1', 'join', now(), 999);
+
+        INSERT INTO wrapped_reaction_events
+          (guild_id, year, user_id, channel_id, message_id, emoji_key, emoji_name, action)
+        VALUES
+          ('g-type', 2027, 'u2', 'c1', 'm1', 'unicode:a', 'a', 'add'),
+          ('g-type', 2027, 'u2', 'c1', 'm1', 'unicode:a', 'a', 'remove'),
+          ('g-type', 2027, 'u2', 'c1', 'm1', 'unicode:a', 'a', 'add'),
+          ('g-type', 2027, 'u2', 'c1', 'm2', 'unicode:a', 'a', 'add');
+
+        INSERT INTO wrapped_presence_sessions
+          (guild_id, year, user_id, session_kind, status_or_name, started_at, duration_sec)
+        VALUES
+          ('g-type', 2027, 'u2', 'activity_0', 'GameA', now(), 30),
+          ('g-type', 2027, 'u2', 'activity_0', 'GameA', now(), 40),
+          ('g-type', 2027, 'u2', 'activity_0', 'GameB', now(), 60),
+          ('g-type', 2027, 'u2', 'activity_2', 'YouTube Music', now(), 999),
+          ('g-type', 2027, 'u2', 'status', 'online', now(), 999),
+          ('g-type', 2027, 'u2', 'spotify', 'Spotify', now(), 999);
+
+        INSERT INTO wrapped_metric_counters (guild_id, year, user_id, metric_key, dimension_key, count)
+        VALUES
+          ('g-type', 2027, 'u1', 'cmd:name', 'q', 7),
+          ('g-type', 2027, 'u1', 'cmd:name', 'afk', 99),
+          ('g-type', 2027, 'u1', 'typing:abandoned', 'c1', 3),
+          ('g-type', 2027, 'u1', 'typing:abandoned', 'c2', 4),
+          ('g-type', 2027, 'u1', 'typing:started', 'c1', 30),
+          ('g-type', 2027, 'u1', 'typing:started', 'c2', 40),
+          ('g-type', 2027, 'u2', 'typing:abandoned', 'c1', 49),
+          ('g-type', 2027, 'u2', 'typing:started', 'c1', 49),
+          ('g-type', 2027, 'u3', 'typing:abandoned', 'c1', 5);
+      `);
+
+      const values = await loadArchetypeTelemetryValues(pool, "g-type", 2027);
+      assert.deepEqual([...values.lateNightRatio], [["u1", 0.4]]);
+      assert.deepEqual([...values.voiceSeconds], [["u1", 300]]);
+      assert.deepEqual([...values.streamSeconds], [["u1", 50]]);
+      assert.deepEqual([...values.reactionsGiven], [["u2", 2]]);
+      assert.deepEqual([...values.topGameSeconds], [["u2", 70]]);
+      assert.deepEqual([...values.aiQueryCount], [["u1", 7]]);
+      assert.deepEqual([...values.typingAbandonedRatio], [["u1", 0.1]]);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
+
+  it("picks the voice archetype from the same VC records as the displayed total", async () => {
+    const schema = `wrapped_vc_type_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+
+    try {
+      await ensurePostgresWrappedSchema(pool);
+      // 詳しい VC 記録（wrapped_voice_segments）が無かった時期に、通話だけをしていた人たち
+      await pool.query(`
+        CREATE TABLE sessions (
+          guild_id TEXT, user_id TEXT, channel_id TEXT, started_at TEXT, ended_at TEXT
+        );
+        INSERT INTO sessions VALUES
+          ('g-vc', 'top', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-01T20:00:00.000Z'),
+          ('g-vc', 'top', 'v2', '2026-06-01T00:00:00.000Z', '2026-06-01T10:00:00.000Z'),
+          ('g-vc', 'second', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-01T02:00:00.000Z'),
+          ('g-vc', 'last-year', 'v1', '2025-05-01T00:00:00.000Z', '2025-05-03T00:00:00.000Z'),
+          ('other', 'second', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-05T00:00:00.000Z');
+      `);
+      const deps = {
+        config: { GUILD_ID: "g-vc" },
+        mainPgPool: pool,
+        messageLogPgPool: pool,
+        vcTimePgPool: pool,
+        log: { warn: () => undefined },
+      } as unknown as WrappedDeps;
+      const summarize = (userId: string) =>
+        buildWrappedSummary(deps, { guildId: "g-vc", userId, displayName: userId, avatarUrl: null, year: 2026 });
+
+      const top = await summarize("top");
+      assert.equal(top.totalVoiceSeconds, 30 * 3600);
+      assert.equal(top.archetypeTitle, "VCの主");
+      assert.equal((await summarize("second")).archetypeTitle, "バランス型レギュラー");
+      assert.equal((await summarize("last-year")).archetypeTitle, "静かなる観測者");
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
       await pool.end();
@@ -528,13 +639,14 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
         [channelId, 6],
         [channelId2, 3],
       ]);
-      assert.deepEqual([...stats.activeDates].sort(), [
+      assert.deepEqual([...stats.dailyMessages.keys()].sort(), [
         "2026-01-01",
         "2026-01-10",
         "2026-01-16",
         "2026-01-25",
         "2026-02-01",
       ]);
+      assert.equal([...stats.dailyMessages.values()].reduce((sum, count) => sum + count, 0), 9);
       assert.equal(stats.hourlyMessages[0], 3);
       assert.equal(stats.hourlyMessages[2], 1);
       assert.equal(stats.hourlyMessages[8], 2);

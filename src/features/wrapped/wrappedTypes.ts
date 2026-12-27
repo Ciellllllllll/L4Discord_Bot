@@ -118,6 +118,8 @@ export type WrappedSummary = {
   // 深掘りデータ
   hourlyMessages: number[];
   monthlyMessages: number[];
+  // JST の日付（YYYY-MM-DD）→ その日の発言数。シェア画像で毎日の発言量を描くために使う。
+  dailyMessages: ReadonlyMap<string, number>;
   distinctMetricDimensions: number;
   rawEventCount: number;
   legacyMessagesMerged: number;

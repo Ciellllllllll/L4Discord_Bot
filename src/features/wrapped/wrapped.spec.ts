@@ -3,12 +3,16 @@ import { describe, it } from "node:test";
 import { ComponentType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Guild, type Message } from "discord.js";
 import type pino from "pino";
 import type { PgQueryable } from "../../core/db/postgres.js";
+import { determineArchetype, type ArchetypeMetricValues } from "./wrappedArchetype.js";
 import { handleWrappedButton } from "./wrappedHandlers.js";
 import { analyzeDiscordMessage, getJstDateParts } from "./wrappedMessageAnalyzer.js";
+import { splitTitle, toDrawableText } from "./wrappedShareCanvas.js";
+import { WRAPPED_SHARE_DESIGNS } from "./wrappedShareDesigns.js";
+import { pickWrappedShareDesign, renderWrappedShareImage } from "./wrappedShareImage.js";
+import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WrappedSessionTracker } from "./wrappedSessionTracker.js";
 import {
   computeDateStreaks,
-  determineArchetype,
   formatBytesJa,
   formatDurationJa,
   formatEmojiKey,
@@ -137,6 +141,7 @@ function createSampleSummary(): WrappedSummary {
     timeoutCount: 0,
     hourlyMessages: Array.from({ length: 24 }, (_, hour) => hour * 10),
     monthlyMessages: Array.from({ length: 12 }, (_, month) => (month + 1) * 20),
+    dailyMessages: new Map([["2026-01-01", 3], ["2026-08-16", 40]]),
     distinctMetricDimensions: 420,
     rawEventCount: 3500,
     legacyMessagesMerged: 200,
@@ -191,24 +196,12 @@ describe("wrappedStatsMath", () => {
     assert.equal(result.longestSilenceDays, 6);
   });
 
-  it("formats durations, bytes, emojis, and archetype", () => {
+  it("formats durations, bytes, and emojis", () => {
     assert.equal(formatDurationJa(3665), "1時間1分");
     assert.equal(formatDurationJa(90), "1分30秒");
     assert.equal(formatBytesJa(1024 * 1024 * 2.5), "2.5 MB");
     assert.equal(formatEmojiKey("custom:123456:kusa"), "<:kusa:123456>");
     assert.equal(formatEmojiKey("unicode:🔥"), "🔥");
-
-    const archetype = determineArchetype({
-      totalMessages: 100,
-      totalVoiceSeconds: 0,
-      lateNightMessages: 60,
-      reactionsGiven: 10,
-      streamSeconds: 0,
-      topGameSeconds: 0,
-      aiQueryCount: 0,
-      typingAbandonedCount: 0,
-    });
-    assert.equal(archetype.title, "真夜中の語り部");
   });
 
   it("splits intervals crossing JST New Year boundary accurately", () => {
@@ -248,12 +241,193 @@ describe("wrappedUi (Components v2)", () => {
     }
 
     const page6Serialized = JSON.stringify(buildWrappedPersonalReplyPayload(summary, 5).components);
-    assert.ok(page6Serialized.includes("川柳：**3句**"));
-    assert.ok(page6Serialized.includes("タイムアウト：**0回**"));
+    assert.ok(page6Serialized.includes("川柳 **3句**"));
+    assert.ok(!page6Serialized.includes("タイムアウト"));
 
     const sharePayload = buildWrappedSharePayload(summary);
     assert.equal(sharePayload.flags, MessageFlags.IsComponentsV2);
     assert.ok(JSON.stringify(sharePayload.components).includes("テストユーザー さんの 2026年まとめ"));
+    assert.ok(JSON.stringify(sharePayload.components).includes("一番絡んだ相手：<@u2>"));
+  });
+
+  it("hides low ranks and peaks based on too few messages", () => {
+    const summary = { ...createSampleSummary(), totalMessages: 99, serverRank: 40, topPercentile: 100 };
+    const overview = JSON.stringify(buildWrappedPersonalReplyPayload(summary, 0).components);
+    const chat = JSON.stringify(buildWrappedPersonalReplyPayload(summary, 1).components);
+    assert.ok(!overview.includes("サーバー内順位"));
+    assert.ok(!chat.includes("最も活発"));
+
+    const boundary = { ...summary, totalMessages: 100, topPercentile: 50 };
+    const shownOverview = JSON.stringify(buildWrappedPersonalReplyPayload(boundary, 0).components);
+    const shownChat = JSON.stringify(buildWrappedPersonalReplyPayload(boundary, 1).components);
+    assert.ok(shownOverview.includes("上位 50%"));
+    assert.ok(shownChat.includes("最も活発"));
+  });
+
+  it("shows a message instead of zeros when a page has no records", () => {
+    // 数値を 0、一覧を空、null 許容の項目を null にした「記録なし」のまとめを作る
+    const sample = createSampleSummary();
+    const emptySummary = Object.fromEntries(
+      Object.entries(sample).map(([key, value]) => {
+        if (key === "year" || typeof value === "string") {
+          return [key, value];
+        }
+        if (key === "hourlyMessages" || key === "monthlyMessages") {
+          return [key, (value as number[]).map(() => 0)];
+        }
+        if (Array.isArray(value)) {
+          return [key, []];
+        }
+        return [key, typeof value === "number" ? 0 : null];
+      }),
+    ) as unknown as WrappedSummary;
+    emptySummary.serverRank = null;
+    emptySummary.topPercentile = null;
+    emptySummary.fastestReactionSec = null;
+
+    for (let index = 1; index < WRAPPED_PAGE_COUNT; index += 1) {
+      const serialized = JSON.stringify(
+        buildWrappedPersonalReplyPayload(emptySummary, index as WrappedPageIndex).components,
+      );
+      assert.ok(serialized.includes("表示できる記録はまだありません"), `page ${index}`);
+    }
+    const overview = JSON.stringify(buildWrappedPersonalReplyPayload(emptySummary, 0).components);
+    assert.ok(overview.includes("あなたのタイプ"));
+    assert.ok(!JSON.stringify(buildWrappedSharePayload(emptySummary).components).includes("ハイライト"));
+  });
+});
+
+describe("wrapped share image", () => {
+  it("replaces styled letters and removes emoji the bundled font cannot draw", () => {
+    assert.equal(toDrawableText("𝓛𝓾𝓷𝓪🌙 ちゃん👨‍👩‍👧🇯🇵1️⃣"), "Luna ちゃん1");
+    assert.equal(toDrawableText("🔥🔥"), "");
+    // Discord で空白の名前に使われる、目に見えない文字
+    assert.equal(toDrawableText("\u3164\u2800\u200B"), "");
+  });
+
+  it("breaks archetype titles between words, never before a particle", () => {
+    assert.deepEqual(splitTitle("真夜中の語り部"), ["真夜中の", "語り部"]);
+    assert.deepEqual(splitTitle("熟考する詩人"), ["熟考する", "詩人"]);
+    assert.deepEqual(splitTitle("バランス型レギュラー"), ["バランス型", "レギュラー"]);
+    assert.deepEqual(splitTitle("VCの主"), ["VCの主"]);
+  });
+
+  it("spreads members over every design and keeps the choice stable within a year", () => {
+    const counts = new Map<string, number>();
+    for (let index = 0; index < 500; index += 1) {
+      const userId = String(100000000000000000n + BigInt(index));
+      const design = pickWrappedShareDesign(userId, 2027);
+      assert.equal(pickWrappedShareDesign(userId, 2027), design);
+      counts.set(design, (counts.get(design) ?? 0) + 1);
+    }
+    assert.deepEqual([...counts.keys()].sort(), Object.keys(WRAPPED_SHARE_DESIGNS).sort());
+    // 500人を5種類に分けるので平均100人。極端な偏りだけを検出する
+    assert.ok(Math.min(...counts.values()) > 60);
+  });
+
+  it("renders every design as a 1600x900 PNG without records, an avatar, or a drawable name", async () => {
+    const emptySummary: WrappedSummary = {
+      ...createSampleSummary(),
+      displayName: "🔥",
+      totalMessages: 0,
+      totalVoiceSeconds: 0,
+      activeDays: 0,
+      topGames: [],
+      monthlyMessages: new Array<number>(12).fill(0),
+      dailyMessages: new Map(),
+    };
+    for (const design of Object.keys(WRAPPED_SHARE_DESIGNS)) {
+      const userIds = Array.from({ length: 200 }, (_, index) => `u${index}`);
+      const userId = userIds.find((id) => pickWrappedShareDesign(id, emptySummary.year) === design)!;
+      const image = await renderWrappedShareImage(
+        { ...emptySummary, userId },
+        { partnerName: null, avatar: Buffer.from("not an image") },
+      );
+      assert.equal(image.subarray(1, 4).toString("latin1"), "PNG", design);
+      assert.equal(image.readUInt32BE(16), 1600);
+      assert.equal(image.readUInt32BE(20), 900);
+    }
+  });
+
+  it("attaches the image, and falls back to the text card when rendering fails", async (t) => {
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("offline");
+    });
+    const warnings: unknown[] = [];
+    const deps = {
+      log: { warn: (details: unknown) => warnings.push(details) },
+    } as unknown as Parameters<typeof buildWrappedShareMessage>[0];
+    const summary = createSampleSummary();
+    const params = { guild: null, avatarUrl: "https://example.com/avatar.png", canAttachFiles: true };
+
+    const imageMessage = await buildWrappedShareMessage(deps, { ...params, summary });
+    assert.equal(imageMessage.files?.[0]?.name, "wrapped-2026.png");
+    assert.ok(JSON.stringify(imageMessage.components).includes("attachment://wrapped-2026.png"));
+    assert.equal(warnings.length, 0);
+
+    // 描画に必要なデータを壊して、画像作成だけを失敗させる
+    const brokenSummary = { ...summary, monthlyMessages: null } as unknown as WrappedSummary;
+    const textMessage = await buildWrappedShareMessage(deps, { ...params, summary: brokenSummary });
+    assert.equal(textMessage.files, undefined);
+    assert.ok(JSON.stringify(textMessage.components).includes("ハイライト"));
+    assert.equal(warnings.length, 1);
+  });
+});
+
+describe("determineArchetype", () => {
+  const HOUR = 3600;
+
+  function createMetrics(overrides: Partial<ArchetypeMetricValues>): ArchetypeMetricValues {
+    return {
+      streamSeconds: new Map(),
+      lateNightRatio: new Map(),
+      reactionsGiven: new Map(),
+      aiQueryCount: new Map(),
+      typingAbandonedRatio: new Map(),
+      topGameSeconds: new Map(),
+      voiceSeconds: new Map(),
+      messageCount: new Map(Array.from({ length: 10 }, (_, index) => [`u${index + 1}`, 1000 - index])),
+      ...overrides,
+    };
+  }
+
+  it("picks the metric with the best server rank instead of a fixed order", () => {
+    // u2 は画面共有も多いが2位、リアクションは1位
+    const metrics = createMetrics({
+      streamSeconds: new Map([["u1", 100 * HOUR], ["u2", 50 * HOUR]]),
+      reactionsGiven: new Map([["u2", 500], ["u1", 100]]),
+    });
+    assert.equal(determineArchetype("u1", metrics).title, "L4の配信隊長");
+    assert.equal(determineArchetype("u2", metrics).title, "リアクション職人");
+  });
+
+  it("ignores tiny values and ranks outside the top 20 percent", () => {
+    const metrics = createMetrics({ aiQueryCount: new Map([["u3", 9]]) });
+    // 10人中2位までが対象。u3 は発言数3位で、AI 利用は1位でも下限未満
+    assert.equal(determineArchetype("u2", metrics).title, "L4のムードメーカー");
+    assert.equal(determineArchetype("u3", metrics).title, "バランス型レギュラー");
+    assert.equal(determineArchetype("unknown", metrics).title, "静かなる観測者");
+  });
+
+  it("does not let members without messages widen the chat ranking", () => {
+    const lurkers = new Map(Array.from({ length: 170 }, (_, index) => [`lurker${index}`, 60]));
+    const metrics = createMetrics({ topGameSeconds: lurkers });
+    // 発言者は10人なので、ゲームだけの人が何人いても発言数の候補は2位まで
+    assert.equal(determineArchetype("u8", metrics).title, "バランス型レギュラー");
+    assert.equal(determineArchetype("lurker1", metrics).title, "静かなる観測者");
+  });
+
+  it("does not call an ordinary late-night share a night type", () => {
+    const metrics = createMetrics({ lateNightRatio: new Map([["u9", 0.29]]) });
+    assert.equal(determineArchetype("u9", metrics).title, "バランス型レギュラー");
+  });
+
+  it("uses the night title for voice-heavy late-night members", () => {
+    const metrics = createMetrics({
+      voiceSeconds: new Map([["u5", 80 * HOUR]]),
+      lateNightRatio: new Map([["u5", 0.3], ["u1", 0.9]]),
+    });
+    assert.equal(determineArchetype("u5", metrics).title, "深夜のVC住人");
   });
 });
 
@@ -315,7 +489,130 @@ describe("WrappedSessionTracker.reconcileFromGuild", () => {
   });
 });
 
+describe("handleWrappedButton summary cache", () => {
+  it("keeps the first result while the member keeps turning pages", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-12-31T03:00:00.000Z") });
+    let queryCount = 0;
+    const pool = {
+      query: async () => {
+        queryCount += 1;
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as PgQueryable;
+    const deps = {
+      config: { GUILD_ID: "g-cache" },
+      mainPgPool: pool,
+      messageLogPgPool: pool,
+      vcTimePgPool: pool,
+      log: { warn: () => undefined },
+    } as unknown as Parameters<typeof handleWrappedButton>[1];
+    const press = (customId: string) => handleWrappedButton({
+      customId,
+      guildId: "g-cache",
+      user: { id: "u-cache", displayName: "Cache", displayAvatarURL: () => "" },
+      member: { displayName: "Cache" },
+      deferReply: async () => undefined,
+      deferUpdate: async () => undefined,
+      editReply: async () => undefined,
+    } as unknown as ButtonInteraction, deps);
+
+    await press("wrapped:open:2027");
+    const firstCount = queryCount;
+    assert.ok(firstCount > 0);
+
+    // 20分おきの操作なら、合計が保持時間の30分を超えても集計し直さない
+    t.mock.timers.tick(20 * 60 * 1000);
+    await press("wrapped:page:2027:1");
+    t.mock.timers.tick(20 * 60 * 1000);
+    await press("wrapped:page:2027:2");
+    assert.equal(queryCount, firstCount);
+
+    // 30分を超えて操作が無ければ、新しく集計する
+    t.mock.timers.tick(31 * 60 * 1000);
+    await press("wrapped:open:2027");
+    assert.ok(queryCount > firstCount);
+  });
+});
+
+describe("handleWrappedButton open", () => {
+  it("replies with the image and a share button for 2026, and with pages otherwise", async () => {
+    const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as PgQueryable;
+    const deps = {
+      config: { GUILD_ID: "g-open" },
+      mainPgPool: pool,
+      messageLogPgPool: pool,
+      vcTimePgPool: pool,
+      log: { warn: () => undefined },
+    } as unknown as Parameters<typeof handleWrappedButton>[1];
+    const open = async (year: number, canAttachFiles: boolean) => {
+      const deferred: unknown[] = [];
+      const replies: Array<{ files?: unknown[]; components?: unknown[] }> = [];
+      await handleWrappedButton({
+        customId: `wrapped:open:${year}`,
+        guildId: "g-open",
+        guild: null,
+        user: { id: "u-open", displayName: "Open", displayAvatarURL: () => "" },
+        member: { displayName: "Open" },
+        appPermissions: { has: () => canAttachFiles },
+        deferReply: async (options: unknown) => deferred.push(options),
+        editReply: async (payload: { files?: unknown[] }) => replies.push(payload),
+      } as unknown as ButtonInteraction, deps);
+
+      // 画像でもページでも、押した本人だけに1回返す
+      assert.deepEqual(deferred, [{ flags: MessageFlags.Ephemeral }]);
+      assert.equal(replies.length, 1);
+      return replies[0]!;
+    };
+
+    const imageReply = await open(2026, true);
+    assert.deepEqual(Object.keys(imageReply), ["files", "components"]);
+    assert.equal(imageReply.files?.length, 1);
+    // ページ切替は付けず、ボタンはシェアの1つだけにする
+    const customIds = JSON.stringify(imageReply.components).match(/wrapped:[^"]+/g);
+    assert.deepEqual(customIds, ["wrapped:share:2026"]);
+
+    for (const pageReply of [await open(2026, false), await open(2027, true)]) {
+      assert.equal(pageReply.files, undefined);
+      assert.ok(pageReply.components?.length);
+    }
+  });
+});
+
 describe("handleWrappedButton share guards", () => {
+  it("shares for a member without records, with or without the bot's attach permission", async () => {
+    const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as PgQueryable;
+    const warnings: unknown[] = [];
+    const deps = {
+      config: { GUILD_ID: "g-share" },
+      mainPgPool: pool,
+      messageLogPgPool: pool,
+      vcTimePgPool: pool,
+      log: { warn: (details: unknown) => warnings.push(details) },
+    } as unknown as Parameters<typeof handleWrappedButton>[1];
+
+    for (const canAttachFiles of [true, false]) {
+      const sent: Array<{ files?: unknown[] }> = [];
+      const replies: unknown[] = [];
+      await handleWrappedButton({
+        customId: "wrapped:share:2027",
+        guildId: "g-share",
+        guild: null,
+        user: { id: `u-share-${canAttachFiles}`, displayName: "Share", displayAvatarURL: () => "" },
+        member: { displayName: "Share" },
+        channel: { isThread: () => false, send: async (payload: { files?: unknown[] }) => sent.push(payload) },
+        memberPermissions: { has: () => true },
+        appPermissions: { has: () => canAttachFiles },
+        deferReply: async () => undefined,
+        editReply: async (payload: unknown) => replies.push(payload),
+      } as unknown as ButtonInteraction, deps);
+
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.files?.length, canAttachFiles ? 1 : undefined);
+      assert.ok(JSON.stringify(replies).includes("シェアしました"));
+    }
+    assert.equal(warnings.length, 0);
+  });
+
   it("blocks share when member lacks SendMessages permission", async () => {
     const replies: unknown[] = [];
     const interaction = {

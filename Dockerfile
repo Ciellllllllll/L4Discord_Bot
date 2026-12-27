@@ -43,6 +43,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY --from=app-build --chown=node:node /app/dist ./dist
 COPY --from=app-build --chown=node:node /app/prompt.txt ./prompt.txt
 COPY --from=app-build --chown=node:node /app/Bokete.json ./Bokete.json
+COPY --chown=node:node assets ./assets
 COPY --from=japanese-worker-build --chown=node:node /out/japanese-worker ./workers/japanese-worker/japanese-worker
 RUN mkdir -p /app/data/production && chown -R node:node /app/data
 
