@@ -21,11 +21,7 @@ import { buildTranslatedPreview, type PreviewPipelineState } from "../linkPrevie
 import { buildPreviewComponents } from "../linkPreviews/shared/previewRenderer.js";
 import { replacePreviewMedia } from "../../core/previewMedia.js";
 import { savePreviewTranslationState } from "../linkPreviews/shared/previewStateRepository.js";
-import {
-  translatePreviewDocument,
-  type PreviewDocumentTranslations,
-  type PreviewTranslationDeps,
-} from "../linkPreviews/shared/previewTranslationGate.js";
+import type { PreviewDocumentTranslations } from "../linkPreviews/shared/previewTranslationGate.js";
 import {
   fetchYouTubePreview,
   nativeYouTubeEmbedToDocument,
@@ -64,10 +60,15 @@ export type PreparedAdhdYouTubeNotification = {
   retryPayload: YouTubeWatcherNotificationPayload;
 };
 
-// 通知の翻訳で使う router の型は linkPreviews 側の依存型から取り出す (youtubeWatcher → ai は許可リストにないため)。
-type WatcherAiRouter = NonNullable<PreviewTranslationDeps["router"]>;
+// YouTube 監視通知のプレビュー文書を翻訳する関数の型。
+export type TranslateYouTubeWatcherPreview = (
+  document: PreviewDocument,
+  guildId?: string,
+) => Promise<PreviewDocumentTranslations>;
 
-type PrepareContext = Pick<CoreDeps, "client" | "config" | "log"> & Partial<{ aiRouter: WatcherAiRouter }>;
+type PrepareContext = Pick<CoreDeps, "client" | "config" | "log"> & {
+  translateYouTubeWatcherPreview?: TranslateYouTubeWatcherPreview;
+};
 type PrepareDeps = {
   cacheForPost?: (entry: YouTubeFeedEntry, mediaResolver: typeof resolveYouTubeVideoMedia) => Promise<YouTubeWatcherPostMedia>;
   probeNative?: (target: GuildTextBasedChannel, entry: YouTubeFeedEntry, client: Client) => Promise<APIEmbed | null>;
@@ -287,13 +288,25 @@ export async function prepareAdhdYouTubeNotification(
     }
   }
   const document = watcherDocument(entry, source, useSourceTitle);
+  const guildId = target.guildId ?? ctx.config.GUILD_ID;
+  const translate = deps.translate
+    ?? (ctx.translateYouTubeWatcherPreview
+      ? (candidate: PreviewDocument) => ctx.translateYouTubeWatcherPreview!(candidate, guildId)
+      : undefined);
+
+  // 翻訳に失敗しても通知自体は原文のまま送れるよう、空の翻訳結果へフォールバックする。
   const built = await buildTranslatedPreview(document, {
-    translate: deps.translate ?? ((candidate) => translatePreviewDocument(candidate, {
-      config: ctx.config,
-      log: ctx.log,
-      router: ctx.aiRouter,
-      guildId: target.guildId ?? ctx.config.GUILD_ID,
-    })),
+    translate: async (candidate) => {
+      if (!translate) {
+        return { translations: {} };
+      }
+      try {
+        return await translate(candidate);
+      } catch (error) {
+        ctx.log.warn({ err: error, videoId: entry.videoId }, "youtube watcher preview translation failed");
+        return { translations: {} };
+      }
+    },
   });
   const translations = built.state?.translations ?? { translations: {} };
   const renderedMedia = await mediaRendering(media, { ...deps, attachmentSizeLimitBytes });
@@ -307,7 +320,7 @@ export async function prepareAdhdYouTubeNotification(
   };
 }
 
-type SendContext = Pick<CoreDeps, "client" | "config" | "log"> & Partial<Pick<CoreDeps, "db">>;
+type SendContext = PrepareContext & Partial<Pick<CoreDeps, "db">>;
 type SendDeps = {
   prepare?: typeof prepareAdhdYouTubeNotification;
   cacheForPost?: PrepareDeps["cacheForPost"];
