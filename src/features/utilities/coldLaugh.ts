@@ -5,6 +5,7 @@ import type { Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { looksLikePrefixCommandLine } from "../../core/commandLike.js";
+import { hasBareUrlBoundary } from "../linkPreviews/shared/urlUtils.js";
 
 // ColdLaugh が使う依存。
 type ColdLaughDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
@@ -15,13 +16,6 @@ export const COLD_LAUGH_KEYWORD =
 const COLD_LAUGH_SAVE_DEBOUNCE_MS = 1_000;
 const LINK_IN_CONTENT_PATTERN =
   /(?:https?:\/\/|www\.)[^\s<>\u3000]+|(?:discord\.gg|discord(?:app)?\.com\/channels|x\.com|twitter\.com|mobile\.twitter\.com|vxtwitter\.com|fxtwitter\.com|fixupx\.com|youtube\.com|m\.youtube\.com|music\.youtube\.com|youtu\.be)\/[^\s<>\u3000]+/gi;
-const BARE_URL_BOUNDARY_CHARS = new Set(["<", "(", "[", "{", "\"", "'"]);
-
-function hasUrlCandidateBoundary(content: string, index: number, urlText: string): boolean {
-  if (/^https?:\/\//i.test(urlText) || index <= 0) return true;
-  const previous = content[index - 1] ?? "";
-  return /\s/u.test(previous) || previous === "\u3000" || BARE_URL_BOUNDARY_CHARS.has(previous);
-}
 
 function countKeywordOccurrences(text: string, keyword: string): number {
   return text ? String(text).split(keyword).length - 1 : 0;
@@ -37,7 +31,7 @@ export function totalColdLaughHits(content: string): number {
 export function stripLinksForColdLaughContent(content: string): string {
   const text = String(content || "");
   return text.replace(LINK_IN_CONTENT_PATTERN, (match, offset: number) => (
-    hasUrlCandidateBoundary(text, offset, match) ? " " : match
+    hasBareUrlBoundary(text, offset, match) ? " " : match
   ));
 }
 

@@ -61,6 +61,17 @@ test("coldLaugh keyword detection ignores links", () => {
   assert.equal(stripLinksForColdLaughContent("see youtu.be/落ち着けw now").trim(), "see   now");
 });
 
+test("coldLaugh strips bare links only when preceded by a boundary", () => {
+  // 直前が通常の文字のときは裸URLとして扱わず残す。
+  assert.equal(coldLaughHitsForMessageContent("abcyoutu.be/落ち着けw"), 2);
+
+  // 直前が空白（半角・全角）や括弧のときはリンクとして除外する。
+  assert.equal(coldLaughHitsForMessageContent("見て　youtu.be/落ち着けw"), 0);
+  assert.equal(coldLaughHitsForMessageContent("(youtu.be/落ち着けw)"), 0);
+  assert.equal(coldLaughHitsForMessageContent("<x.com/user/status/1/落ち着けw>"), 0);
+  assert.equal(coldLaughHitsForMessageContent("abcHTTPS://example.com/落ち着けw"), 0);
+});
+
 test("coldLaugh replies with the updated count and saves the same JSON format on flush", async () => {
   const directory = await createTempDirectory();
   const storePath = path.join(directory, "cold_laugh_counts.json");
