@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ComponentType, EmbedType, type APIEmbed } from "discord.js";
+import { AttachmentBuilder, ComponentType, EmbedType, MessageFlags, type APIEmbed } from "discord.js";
 import type { PreviewDocumentTranslations } from "../shared/previewTranslationGate.js";
 import {
   buildYouTubeComponentsOnlyFallbackPayload,
@@ -635,6 +635,223 @@ for (const media of [undefined, { mediaMode: "none" as const, lastError: "cache_
   assert.equal(finalCalls.length, 1);
   assert.equal(JSON.stringify(finalCalls[0]!.payload).includes("訳題"), true);
   assert.equal(JSON.stringify(finalCalls[0]!.payload).includes(vpsUrl), true);
+}
+
+// non-native の送信失敗は再送せず、1件目の Steam リンクを保持したまま2件目を続行する
+{
+  const sentKeys: string[] = [];
+  const warnings: string[] = [];
+  const firstTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: "https://www.youtube.com/watch?v=non-native-fail",
+    id: "non-native-fail",
+  };
+  const secondTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: "https://www.youtube.com/watch?v=non-native-ok",
+    id: "non-native-ok",
+  };
+  const steamLinks = await sendYouTubeLinkExpansion(
+    { guildId: "guild-1", channelId: "channel-1" } as never,
+    { items: [{ target: firstTarget, nativeEmbed: null }, { target: secondTarget, nativeEmbed: null }] },
+    {
+      db: {} as never,
+      config: { YOUTUBE_DATA_API_KEY: "", YOUTUBE_REQUEST_TIMEOUT_MS: 10 } as never,
+      log: { warn: (_meta: unknown, msg?: unknown) => { warnings.push(String(msg)); } },
+      buildReplyPayloads: async ([current]: readonly YouTubeReplyTarget[]) => [{
+        embeds: [],
+        flags: MessageFlags.IsComponentsV2,
+        components: [{ type: ComponentType.TextDisplay, content: current!.id ?? "" }],
+        allowedMentions: { parse: [], repliedUser: false },
+        resolvedMedia: { mediaUrl: "https://media.example/ok.mp4" },
+        detectedSteamLinks: [
+          current!.id === "non-native-fail"
+            ? "https://store.steampowered.com/app/10/"
+            : "https://store.steampowered.com/app/20/",
+        ],
+      }],
+      replyExpansion: async (_message: unknown, key: string) => {
+        sentKeys.push(key);
+        if (key === "youtube:0") {
+          throw new Error("discord failed");
+        }
+        return { id: "reply-second" } as never;
+      },
+    } as never,
+  );
+  assert.deepEqual(sentKeys, ["youtube:0", "youtube:1"]);
+  assert.deepEqual(warnings, ["youtube preview reply error"]);
+  assert.deepEqual(steamLinks, [
+    "https://store.steampowered.com/app/10/",
+    "https://store.steampowered.com/app/20/",
+  ]);
+}
+
+// DB 保存の失敗は警告にとどめ、送信 -> 翻訳状態保存 -> 動画参照保存の順で後続を止めない
+{
+  const order: string[] = [];
+  const warnings: Array<{ messageId?: string; msg: string }> = [];
+  const secondTarget: YouTubeReplyTarget = {
+    ...target,
+    canonicalUrl: "https://www.youtube.com/watch?v=db-warn-2",
+    id: "db-warn-2",
+  };
+  await sendYouTubeLinkExpansion(
+    { guildId: "guild-1", channelId: "channel-1" } as never,
+    {
+      items: [
+        {
+          target,
+          nativeEmbed: native,
+          media: { mediaMode: "vps", mediaUrl: "https://media.example/video.mp4", lastError: null },
+        },
+        { target: secondTarget, nativeEmbed: native },
+      ],
+    },
+    {
+      db: {} as never,
+      config: { YOUTUBE_DATA_API_KEY: "", YOUTUBE_REQUEST_TIMEOUT_MS: 10 } as never,
+      log: {
+        warn: (meta: { messageId?: string }, msg?: unknown) => {
+          warnings.push({ messageId: meta.messageId, msg: String(msg) });
+        },
+      },
+      translate: async () => translated,
+      replyExpansion: async (_message: unknown, key: string) => {
+        order.push(`send:${key}`);
+        return { id: `reply-${key}` } as never;
+      },
+      saveState: async (_db: unknown, state: { messageId: string }) => {
+        order.push(`saveState:${state.messageId}`);
+        if (state.messageId === "reply-youtube:0") {
+          throw new Error("state db down");
+        }
+      },
+      saveReference: async (
+        _ctx: never,
+        _repo: never,
+        _target: never,
+        _input: never,
+        notification: { message: { id: string } },
+      ) => {
+        order.push(`saveReference:${notification.message.id}`);
+        throw new Error("ref db down");
+      },
+      cacheReferenceRepo: {} as never,
+    } as never,
+  );
+  assert.deepEqual(order, [
+    "send:youtube:0",
+    "saveState:reply-youtube:0",
+    "saveReference:reply-youtube:0",
+    "send:youtube:1",
+    "saveState:reply-youtube:1",
+  ]);
+  assert.deepEqual(warnings, [
+    { messageId: "reply-youtube:0", msg: "youtube preview state save failed" },
+    { messageId: "reply-youtube:0", msg: "youtube video cache reference save failed" },
+  ]);
+}
+
+// pendingMedia があるときは添付を外し、mediaResolutionError を失敗理由として保存する
+{
+  let resolverCalls = 0;
+  let savedMedia: unknown;
+  const sentPayloads: Array<{ files?: unknown[] }> = [];
+  await sendYouTubeLinkExpansion(
+    { guildId: "guild-1", channelId: "channel-1" } as never,
+    { items: [{ target, nativeEmbed: null }] },
+    {
+      db: {} as never,
+      config: { YOUTUBE_DATA_API_KEY: "", YOUTUBE_REQUEST_TIMEOUT_MS: 10 } as never,
+      log: { warn() {} },
+      buildReplyPayloads: async () => [{
+        embeds: [],
+        flags: MessageFlags.IsComponentsV2,
+        components: [{ type: ComponentType.TextDisplay, content: "card" }],
+        allowedMentions: { parse: [], repliedUser: false },
+        files: [new AttachmentBuilder(Buffer.from("mp4"), { name: "youtube-preview.mp4" })],
+        mediaResolutionError: "upstream_failed",
+      }],
+      mediaResolver: async () => {
+        resolverCalls += 1;
+        return { status: "fallback", reason: "fallback_failed" };
+      },
+      replyExpansion: async (_message: unknown, _key: string, payload: { files?: unknown[] }) => {
+        sentPayloads.push(payload);
+        return { id: "reply-pending-strip" } as never;
+      },
+      saveReference: async (
+        _ctx: never,
+        _repo: never,
+        _target: never,
+        _input: never,
+        notification: { media: unknown },
+      ) => {
+        savedMedia = notification.media;
+        return notification.media as never;
+      },
+      cacheReferenceRepo: {} as never,
+    } as never,
+  );
+  assert.equal(resolverCalls, 2);
+  assert.deepEqual(sentPayloads[0]?.files, []);
+  assert.deepEqual(savedMedia, {
+    mediaMode: "none",
+    lastError: "googlevideo_pending:upstream_failed",
+  });
+}
+
+// VPS キャッシュありの公式 Embed 送信失敗時は代替取得を呼ばず discord_send_error として保存する
+{
+  let resolverCalls = 0;
+  let sendAttempts = 0;
+  let savedMedia: unknown;
+  await sendYouTubeLinkExpansion(
+    { guildId: "guild-1", channelId: "channel-1" } as never,
+    {
+      items: [{
+        target,
+        nativeEmbed: native,
+        media: { mediaMode: "vps", mediaUrl: "https://media.example/video.mp4", lastError: null },
+      }],
+    },
+    {
+      db: {} as never,
+      config: { YOUTUBE_DATA_API_KEY: "", YOUTUBE_REQUEST_TIMEOUT_MS: 10 } as never,
+      log: { warn() {} },
+      translate: async () => translated,
+      mediaResolver: async () => {
+        resolverCalls += 1;
+        return { status: "ok", mediaUrl: googleVideoUrl };
+      },
+      replyExpansion: async () => {
+        sendAttempts += 1;
+        if (sendAttempts === 1) {
+          throw new Error("discord send failed");
+        }
+        return { id: "reply-vps-retry" } as never;
+      },
+      saveState: async () => undefined,
+      saveReference: async (
+        _ctx: never,
+        _repo: never,
+        _target: never,
+        _input: never,
+        notification: { media: unknown },
+      ) => {
+        savedMedia = notification.media;
+        return notification.media as never;
+      },
+      cacheReferenceRepo: {} as never,
+    } as never,
+  );
+  assert.equal(sendAttempts, 2);
+  assert.equal(resolverCalls, 0);
+  assert.deepEqual(savedMedia, {
+    mediaMode: "none",
+    lastError: "googlevideo_pending:discord_send_error",
+  });
 }
 
 console.log("youtubeLinkExpansion.spec.ts: all assertions passed");
