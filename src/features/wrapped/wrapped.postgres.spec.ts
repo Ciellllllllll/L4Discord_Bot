@@ -336,6 +336,45 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
     }
   });
 
+  it("picks the voice archetype from the same VC records as the displayed total", async () => {
+    const schema = `wrapped_vc_type_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+
+    try {
+      await ensurePostgresWrappedSchema(pool);
+      // 詳しい VC 記録（wrapped_voice_segments）が無かった時期に、通話だけをしていた人たち
+      await pool.query(`
+        CREATE TABLE sessions (
+          guild_id TEXT, user_id TEXT, channel_id TEXT, started_at TEXT, ended_at TEXT
+        );
+        INSERT INTO sessions VALUES
+          ('g-vc', 'top', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-01T20:00:00.000Z'),
+          ('g-vc', 'top', 'v2', '2026-06-01T00:00:00.000Z', '2026-06-01T10:00:00.000Z'),
+          ('g-vc', 'second', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-01T02:00:00.000Z'),
+          ('g-vc', 'last-year', 'v1', '2025-05-01T00:00:00.000Z', '2025-05-03T00:00:00.000Z'),
+          ('other', 'second', 'v1', '2026-05-01T00:00:00.000Z', '2026-05-05T00:00:00.000Z');
+      `);
+      const deps = {
+        config: { GUILD_ID: "g-vc" },
+        mainPgPool: pool,
+        messageLogPgPool: pool,
+        vcTimePgPool: pool,
+        log: { warn: () => undefined },
+      } as unknown as WrappedDeps;
+      const summarize = (userId: string) =>
+        buildWrappedSummary(deps, { guildId: "g-vc", userId, displayName: userId, avatarUrl: null, year: 2026 });
+
+      const top = await summarize("top");
+      assert.equal(top.totalVoiceSeconds, 30 * 3600);
+      assert.equal(top.archetypeTitle, "VCの主");
+      assert.equal((await summarize("second")).archetypeTitle, "バランス型レギュラー");
+      assert.equal((await summarize("last-year")).archetypeTitle, "静かなる観測者");
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
+
   it("aggregates legacy rows when IDs and timestamps are stored as text", async () => {
     const schema = `wrapped_text_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
     const pool = await createPgPool(connectionString!, schema);

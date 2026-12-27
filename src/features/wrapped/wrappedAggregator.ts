@@ -6,6 +6,7 @@ import {
   loadLegacyMessageStats,
   loadLegacySenryuAndTimeoutCounts,
   loadLegacyStampFallback,
+  loadServerVoiceSeconds,
   loadYearlyVoiceSessionsStats,
 } from "./wrappedLegacyMerge.js";
 import { computeDateStreaks, formatEmojiKey } from "./wrappedStatsMath.js";
@@ -123,6 +124,7 @@ export async function buildWrappedSummary(
     rawCountRes,
     senryuTimeout,
     archetypeTelemetry,
+    serverVoiceSeconds,
   ] = await Promise.all([
     loadLegacyMessageStats({ messageLogPgPool, log, guildId, userId, year, startIso, cutoffIso }),
     loadLegacyMessageRankCounts({ messageLogPgPool, log, guildId, year, startIso, cutoffIso }),
@@ -279,6 +281,7 @@ export async function buildWrappedSummary(
     ),
     loadLegacySenryuAndTimeoutCounts({ mainPgPool, log, guildId, userId, year, startIso, endIso }),
     loadArchetypeTelemetryValues(mainPgPool, guildId, year),
+    loadServerVoiceSeconds({ vcTimePgPool, log, guildId, year, startIso, endIso }),
   ]);
 
   const folded = foldWrappedCounters(counterRows.rows, legacyMsg);
@@ -363,7 +366,12 @@ export async function buildWrappedSummary(
   const lateNightMessages = folded.hourlyMessages.slice(0, 5).reduce((sum, count) => sum + count, 0);
   const streaks = computeDateStreaks([...folded.dailyMessages.keys()]);
   const aiQueryCount = folded.commandMap.get("q") ?? 0;
-  const archetype = determineArchetype(userId, { ...archetypeTelemetry, messageCount: combinedRanks });
+  const archetype = determineArchetype(userId, {
+    ...archetypeTelemetry,
+    messageCount: combinedRanks,
+    // 表示する VC 時間と同じく sessions を優先し、無い人だけ詳しい VC 記録で補う
+    voiceSeconds: new Map([...archetypeTelemetry.voiceSeconds, ...serverVoiceSeconds]),
+  });
 
   return {
     guildId,
