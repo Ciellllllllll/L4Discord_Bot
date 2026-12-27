@@ -191,91 +191,83 @@ async function fetchRangeChunk(
   return { body, contentType };
 }
 
-// メモリ・ファイル共通のパイプライン並列ダウンロード核。
-// 最初の1チャンクの検証が通るまで sink.prepare() を呼ばず、拒否時は書き込みを一切行わない。
-export async function runParallelGoogleVideoDownload(
-  url: string,
-  sink: ChunkSink,
-  options: GoogleVideoFileDownloadOptions,
+type ParallelDownloadParams = {
+  url: string;
+  sink: ChunkSink;
+  options: GoogleVideoFileDownloadOptions;
+  fetcher: GoogleVideoFetcher;
+  abort: AbortController;
+  signal: AbortSignal;
+  pooledInit: RequestInit;
+};
+
+// サイズが分かっている動画を全範囲並列に取得し、最初のチャンク検証通過後に sink を準備して書き込む。
+async function downloadKnownSizeParallel(
+  params: ParallelDownloadParams & { knownBytes: number },
 ): Promise<ParallelCoreResult> {
-  if (options.signal?.aborted) {
-    throw new Error("download aborted");
-  }
-  const fetcher = options.fetcher ?? fetch;
-  const baseInit = makeGoogleVideoRequestInit(options);
-  const knownBytes = options.knownTotalBytes ?? googleVideoContentLength(url);
+  const { url, sink, options, fetcher, abort, signal, pooledInit, knownBytes } = params;
+  const ranges = buildRanges(0, knownBytes, DEFAULT_CHUNK_BYTES);
+  let contentType: string | null = null;
+  let preparePromise: Promise<void> | undefined;
+  let rejectionReason: string | null = null;
+  let writtenBytes = 0;
 
-  if (knownBytes !== null && knownBytes > options.maxBytes) {
-    return { status: "rejected", reason: "video_too_large" };
-  }
-  if (knownBytes !== null && knownBytes <= MIN_CHUNK_BYTES) {
-    return { status: "small_single" };
-  }
-
-  const abort = new AbortController();
-  const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
-  const pooledInit: RequestInit = { ...baseInit, signal };
-
-  // サイズ既知: 全範囲を並列取得し、最初のチャンク検証通過後に sink を準備して書き込む
-  if (knownBytes !== null) {
-    const ranges = buildRanges(0, knownBytes, DEFAULT_CHUNK_BYTES);
-    let contentType: string | null = null;
-    let preparePromise: Promise<void> | undefined;
-    let rejectionReason: string | null = null;
-    let writtenBytes = 0;
-    try {
-      await runRangePool(ranges, MAX_PARALLEL_REQUESTS, abort, signal, async (range) => {
-        const chunk = await fetchRangeChunk(fetcher, url, range, knownBytes, pooledInit);
-        if (rejectionReason) {
-          throw new DownloadRejectionError(rejectionReason);
-        }
-        if (signal.aborted) {
-          throw abortErrorFromSignal(signal);
-        }
-        if (!preparePromise) {
-          contentType = chunk.contentType;
-          const reason = options.beforeWrite?.({ totalBytes: knownBytes, contentType }) ?? null;
-          if (reason) {
-            rejectionReason = reason;
-            throw new DownloadRejectionError(reason);
-          }
-          preparePromise = sink.prepare(knownBytes, contentType);
-        }
-        await preparePromise;
-        if (rejectionReason) {
-          throw new DownloadRejectionError(rejectionReason);
-        }
-        if (signal.aborted) {
-          throw abortErrorFromSignal(signal);
-        }
-        await sink.write(chunk.body, range.start);
-        writtenBytes += chunk.body.byteLength;
-      });
-      if (signal.aborted || writtenBytes !== knownBytes) {
+  try {
+    await runRangePool(ranges, MAX_PARALLEL_REQUESTS, abort, signal, async (range) => {
+      const chunk = await fetchRangeChunk(fetcher, url, range, knownBytes, pooledInit);
+      if (rejectionReason) {
+        throw new DownloadRejectionError(rejectionReason);
+      }
+      if (signal.aborted) {
         throw abortErrorFromSignal(signal);
       }
-      return { status: "ok", totalBytes: knownBytes, contentType };
-    } catch (error) {
-      if (error instanceof DownloadRejectionError) {
-        return { status: "rejected", reason: error.reason };
+      if (!preparePromise) {
+        contentType = chunk.contentType;
+        const reason = options.beforeWrite?.({ totalBytes: knownBytes, contentType }) ?? null;
+        if (reason) {
+          rejectionReason = reason;
+          throw new DownloadRejectionError(reason);
+        }
+        preparePromise = sink.prepare(knownBytes, contentType);
       }
+      await preparePromise;
       if (rejectionReason) {
-        return { status: "rejected", reason: rejectionReason };
+        throw new DownloadRejectionError(rejectionReason);
       }
-      if (options.signal?.aborted) {
-        throw error;
+      if (signal.aborted) {
+        throw abortErrorFromSignal(signal);
       }
-      return { status: "fallback" };
-    } finally {
-      await sink.close().catch(() => undefined);
+      await sink.write(chunk.body, range.start);
+      writtenBytes += chunk.body.byteLength;
+    });
+    if (signal.aborted || writtenBytes !== knownBytes) {
+      throw abortErrorFromSignal(signal);
     }
+    return { status: "ok", totalBytes: knownBytes, contentType };
+  } catch (error) {
+    if (error instanceof DownloadRejectionError) {
+      return { status: "rejected", reason: error.reason };
+    }
+    if (rejectionReason) {
+      return { status: "rejected", reason: rejectionReason };
+    }
+    if (options.signal?.aborted) {
+      throw error;
+    }
+    return { status: "fallback" };
+  } finally {
+    await sink.close().catch(() => undefined);
   }
+}
 
-  // サイズ不明: 先頭チャンクを Range で取り、Content-Range から全体サイズを知って残りを並列取得する
+// サイズ不明の動画は先頭チャンクを Range で取得し、Content-Range から全体サイズを得て残りを並列取得する。
+async function downloadUnknownSizeParallel(params: ParallelDownloadParams): Promise<ParallelCoreResult> {
+  const { url, sink, options, fetcher, abort, signal, pooledInit } = params;
   const firstEnd = Math.min(DEFAULT_CHUNK_BYTES, options.maxBytes) - 1;
   if (firstEnd < 0) {
     return { status: "rejected", reason: "video_too_large" };
   }
+
   let firstResponse: Response;
   try {
     firstResponse = await fetcher(url, {
@@ -322,6 +314,7 @@ export async function runParallelGoogleVideoDownload(
   let rejectionReason: string | null = null;
   let writtenBytes = 0;
   let failed = false;
+
   try {
     await sink.prepare(parsedRange.totalBytes, contentType);
     const firstWritePromise = readResponseArrayBufferWithLimit(firstResponse, firstExpected)
@@ -378,6 +371,38 @@ export async function runParallelGoogleVideoDownload(
     throw abortErrorFromSignal(options.signal);
   }
   return { status: "fallback" };
+}
+
+// メモリ・ファイル共通のパイプライン並列ダウンロード核。
+// 最初の1チャンクの検証が通るまで sink.prepare() を呼ばず、拒否時は書き込みを一切行わない。
+export async function runParallelGoogleVideoDownload(
+  url: string,
+  sink: ChunkSink,
+  options: GoogleVideoFileDownloadOptions,
+): Promise<ParallelCoreResult> {
+  if (options.signal?.aborted) {
+    throw new Error("download aborted");
+  }
+  const fetcher = options.fetcher ?? fetch;
+  const baseInit = makeGoogleVideoRequestInit(options);
+  const knownBytes = options.knownTotalBytes ?? googleVideoContentLength(url);
+
+  if (knownBytes !== null && knownBytes > options.maxBytes) {
+    return { status: "rejected", reason: "video_too_large" };
+  }
+  if (knownBytes !== null && knownBytes <= MIN_CHUNK_BYTES) {
+    return { status: "small_single" };
+  }
+
+  const abort = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
+  const pooledInit: RequestInit = { ...baseInit, signal };
+  const params: ParallelDownloadParams = { url, sink, options, fetcher, abort, signal, pooledInit };
+
+  if (knownBytes !== null) {
+    return await downloadKnownSizeParallel({ ...params, knownBytes });
+  }
+  return await downloadUnknownSizeParallel(params);
 }
 
 /**
