@@ -461,4 +461,138 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
     assert.deepEqual(counts, { senryuCount: 0, timeoutCount: 1 });
     assert.deepEqual(warnedMessages, ["wrapped senryu_records count skipped"]);
   });
+
+  it("computes server rank, percentile, presence, buzz message, voice fallback, and stamp fallback via buildWrappedSummary", async () => {
+    const schema = `wrapped_rank_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+    const fakeLog = { warn: () => undefined, info: () => undefined, debug: () => undefined } as unknown as pino.Logger;
+
+    try {
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+      await pool.query(`SET search_path TO "${schema}"`);
+      await ensurePostgresWrappedSchema(pool);
+
+      const guildId = "g-rank";
+      const targetUserId = "u-target";
+      const topUserId = "u-top";
+      const thirdUserId = "u-third";
+
+      // 新規メッセージ: u-top 3件、u-target 2件（うち1件にバズ用リアクション）、u-third 1件
+      await pool.query(`
+        INSERT INTO wrapped_message_stats
+          (message_id, guild_id, year, user_id, channel_id, char_count, reaction_received_count, content_snippet, created_at)
+        VALUES
+          ('top-1', 'g-rank', 2026, 'u-top', 'c1', 10, 0, 'top1', '2026-06-01T00:00:00.000Z'),
+          ('top-2', 'g-rank', 2026, 'u-top', 'c1', 10, 0, 'top2', '2026-06-02T00:00:00.000Z'),
+          ('top-3', 'g-rank', 2026, 'u-top', 'c1', 10, 0, 'top3', '2026-06-03T00:00:00.000Z'),
+          ('tgt-1', 'g-rank', 2026, 'u-target', 'c1', 15, 7, '一番ウケた投稿', '2026-06-04T00:00:00.000Z'),
+          ('tgt-2', 'g-rank', 2026, 'u-target', 'c1', 25, 2, '普通の投稿', '2026-06-05T00:00:00.000Z'),
+          ('thd-1', 'g-rank', 2026, 'u-third', 'c1', 10, 0, 'thd1', '2026-06-06T00:00:00.000Z');
+
+        INSERT INTO wrapped_voice_segments
+          (guild_id, year, user_id, channel_id, segment_type, started_at, duration_sec)
+        VALUES
+          ('g-rank', 2026, 'u-target', 'vc-1', 'join', '2026-06-01T00:00:00.000Z', 600),
+          ('g-rank', 2026, 'u-target', 'vc-2', 'join', '2026-06-02T00:00:00.000Z', 300),
+          ('g-rank', 2026, 'u-target', 'vc-1', 'self_mute', '2026-06-01T00:00:00.000Z', 120);
+
+        INSERT INTO wrapped_voice_co_presence
+          (guild_id, year, user_id, partner_user_id, channel_id, started_at, duration_sec)
+        VALUES
+          ('g-rank', 2026, 'u-target', 'u-top', 'vc-1', '2026-06-01T00:00:00.000Z', 500),
+          ('g-rank', 2026, 'u-target', 'u-third', 'vc-1', '2026-06-02T00:00:00.000Z', 200);
+
+        INSERT INTO wrapped_presence_sessions
+          (guild_id, year, user_id, session_kind, status_or_name, started_at, duration_sec)
+        VALUES
+          ('g-rank', 2026, 'u-target', 'status', 'online', '2026-06-01T00:00:00.000Z', 1000),
+          ('g-rank', 2026, 'u-target', 'status', 'idle', '2026-06-01T01:00:00.000Z', 400),
+          ('g-rank', 2026, 'u-target', 'status', 'dnd', '2026-06-01T02:00:00.000Z', 200),
+          ('g-rank', 2026, 'u-target', 'activity_0', 'GameAlpha', '2026-06-01T00:00:00.000Z', 800),
+          ('g-rank', 2026, 'u-target', 'activity_0', 'GameBeta', '2026-06-02T00:00:00.000Z', 300),
+          ('g-rank', 2026, 'u-target', 'spotify', 'Spotify', '2026-06-02T00:00:00.000Z', 999);
+      `);
+
+      // 過去ログ合算後: u-top=5, u-target=4, u-third=1 → u-target は 3人中2位（上位67%）
+      // emojiMap が空のため stamp_usage フォールバックが呼ばれることも検証する
+      let stampFallbackCalls = 0;
+      const wrappedLegacyQueries = createStubLegacyQueries({
+        queryLegacyMessageStatsRows: async () => [
+          {
+            channel_id: "c1",
+            msg_count: "2",
+            total_chars: "60",
+            max_chars: "40",
+            hour_jst: 12,
+            month_jst: 1,
+            weekday_jst: 1,
+            date_jst: "2026-01-10",
+          },
+        ],
+        queryLegacyMessageRankCountRows: async () => [
+          { user_id: topUserId, cnt: "2" },
+          { user_id: targetUserId, cnt: "2" },
+        ],
+        queryTopUserStampUsageRows: async () => {
+          stampFallbackCalls += 1;
+          return [{ emoji_id: "111", emoji_name: "fallback_emoji", usage_count: "9" }];
+        },
+      });
+
+      const deps = {
+        config: { GUILD_ID: guildId },
+        mainPgPool: pool,
+        messageLogPgPool: pool,
+        vcTimePgPool: pool,
+        wrappedLegacyQueries,
+        log: fakeLog,
+      } as unknown as WrappedDeps;
+
+      const summary = await buildWrappedSummary(deps, {
+        guildId,
+        userId: targetUserId,
+        displayName: "順位テスト",
+        avatarUrl: null,
+        year: 2026,
+      });
+
+      assert.equal(summary.totalMessages, 4);
+      assert.equal(summary.totalChars, 100);
+      assert.equal(summary.avgChars, 25);
+      assert.equal(summary.maxChars, 40);
+      assert.equal(summary.serverRank, 2);
+      assert.equal(summary.totalActiveMembers, 3);
+      assert.equal(summary.topPercentile, 67);
+      assert.equal(summary.buzzMessage?.messageId, "tgt-1");
+      assert.equal(summary.buzzMessage?.reactionCount, 7);
+      assert.equal(summary.buzzMessage?.snippet, "一番ウケた投稿");
+      assert.equal(summary.totalVoiceSeconds, 900);
+      assert.equal(summary.voiceSessionCount, 2);
+      assert.equal(summary.longestVoiceSeconds, 600);
+      assert.equal(summary.selfMuteSeconds, 120);
+      assert.deepEqual(
+        summary.topVoiceChannels.map((c) => [c.key, c.count]),
+        [["vc-1", 600], ["vc-2", 300]],
+      );
+      assert.deepEqual(
+        summary.topVoicePartners.map((p) => [p.key, p.count]),
+        [[topUserId, 500], [thirdUserId, 200]],
+      );
+      assert.equal(summary.onlineSeconds, 1000);
+      assert.equal(summary.idleSeconds, 400);
+      assert.equal(summary.dndSeconds, 200);
+      assert.deepEqual(
+        summary.topGames.map((g) => [g.key, g.count]),
+        [["GameAlpha", 800], ["GameBeta", 300]],
+      );
+      assert.equal(stampFallbackCalls, 1);
+      assert.deepEqual(
+        summary.topEmojis.map((e) => [e.key, e.count]),
+        [["custom:111:fallback_emoji", 9]],
+      );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
 });
