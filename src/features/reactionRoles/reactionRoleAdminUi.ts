@@ -5,6 +5,7 @@ import {
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
+  type Guild,
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from "discord.js";
@@ -203,167 +204,200 @@ export async function handleReactionRoleStringSelect(
   return true;
 }
 
-export async function handleReactionRoleModal(interaction: ModalSubmitInteraction, ctx: Pick<CoreDeps, "config" | "db" | "log" | "client">): Promise<boolean> {
-  if (interaction.customId === ADMIN_CREATE_MODAL_ID) {
-    if (!interaction.guild || !canManageRoles(interaction)) {
-      await replyEphemeral(interaction, "ロールの管理権限がありません。");
-      return true;
-    }
-    const channelRaw = interaction.fields.getTextInputValue(RR_MODAL_CHANNEL);
-    const titleRaw = interaction.fields.getTextInputValue(RR_MODAL_TITLE);
-    const descriptionRaw = interaction.fields.getTextInputValue(RR_MODAL_DESCRIPTION);
-    const rolesRaw = interaction.fields.getTextInputValue(RR_MODAL_ROLES);
+type ReactionRoleAdminDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
+
+// ロール行の入力を解析し、ギルド内で有効な絵文字表現へ正規化する。
+async function parseAndNormalizeRoleLines(
+  guild: Guild,
+  rolesRaw: string,
+): Promise<{ ok: true; roles: ReactionRoleEntry["roles"] } | { ok: false; error: string }> {
+  const roles = parseRoleLines(rolesRaw);
+  if (!roles.length) {
+    return {
+      ok: false,
+      error: "roles の形式が不正です。 roleId|label|emoji を行単位で指定してください。",
+    };
+  }
+  const normalized = await normalizeRoleLineEmojis(guild, roles);
+  if (normalized.error) {
+    return { ok: false, error: normalized.error };
+  }
+  return { ok: true, roles: normalized.roles };
+}
+
+// 操作者のメンバー情報を取得し、指定されたロール群を割り当て可能か検証する。
+async function validateActorAssignableRoles(
+  guild: Guild,
+  userId: string,
+  roleIds: string[],
+): Promise<string | null> {
+  const actor =
+    guild.members.cache.get(userId) ??
+    (await guild.members.fetch(userId).catch(() => null));
+  if (!actor) {
+    return "メンバー情報の取得に失敗しました。";
+  }
+  return await validateAssignableReactionRoles(guild, actor, roleIds);
+}
+
+// リアクションロール新規作成モーダルの送信内容を検証して登録する。
+async function handleCreateReactionRoleModal(
+  interaction: ModalSubmitInteraction,
+  ctx: ReactionRoleAdminDeps,
+): Promise<void> {
+  if (!interaction.guild || !canManageRoles(interaction)) {
+    await replyEphemeral(interaction, "ロールの管理権限がありません。");
+    return;
+  }
+
+  const channelRaw = interaction.fields.getTextInputValue(RR_MODAL_CHANNEL);
+  const titleRaw = interaction.fields.getTextInputValue(RR_MODAL_TITLE);
+  const descriptionRaw = interaction.fields.getTextInputValue(RR_MODAL_DESCRIPTION);
+  const rolesRaw = interaction.fields.getTextInputValue(RR_MODAL_ROLES);
+
+  const channelId = extractChannelId(channelRaw);
+  if (!channelId) {
+    await replyEphemeral(interaction, "送信先チャンネルIDの形式が不正です。");
+    return;
+  }
+  const title = String(titleRaw || "").trim().slice(0, 256);
+  if (!title) {
+    await replyEphemeral(interaction, "タイトルを入力してください。");
+    return;
+  }
+
+  const parsedRoles = await parseAndNormalizeRoleLines(interaction.guild, rolesRaw);
+  if (!parsedRoles.ok) {
+    await replyEphemeral(interaction, parsedRoles.error);
+    return;
+  }
+
+  const roleValidationError = await validateActorAssignableRoles(
+    interaction.guild,
+    interaction.user.id,
+    parsedRoles.roles.map((item) => item.roleId),
+  );
+  if (roleValidationError) {
+    await replyEphemeral(interaction, roleValidationError);
+    return;
+  }
+
+  const entry: ReactionRoleEntry = {
+    entryId: makeEntryId(),
+    channelId,
+    messageId: null,
+    title,
+    description: String(descriptionRaw || "").slice(0, 1000),
+    roles: parsedRoles.roles,
+  };
+  try {
+    const messageId = await sendOrUpdateEntryMessage(ctx, interaction.guild, entry);
+    entry.messageId = messageId;
+    await insertEntry(ctx.db, interaction.guild.id, entry);
+    await replyEphemeral(
+      interaction,
+      `リアクションロールを作成しました。entry_id=${entry.entryId}`,
+    );
+  } catch (err) {
+    ctx.log.warn(
+      { err, guildId: interaction.guild.id, userId: interaction.user.id },
+      "reaction role create failed",
+    );
+    await replyEphemeral(interaction, "作成に失敗しました。対象チャンネル、Bot の権限、ロール階層を確認してください。");
+  }
+}
+
+// リアクションロール編集モーダルの送信内容を検証し、既存エントリを更新する。
+async function handleEditReactionRoleModal(
+  interaction: ModalSubmitInteraction,
+  ctx: ReactionRoleAdminDeps,
+): Promise<void> {
+  if (!interaction.guild || !canManageRoles(interaction)) {
+    await replyEphemeral(interaction, "ロールの管理権限がありません。");
+    return;
+  }
+  const entryId = parseEntryIdFromEditModal(interaction.customId);
+  if (!entryId) {
+    await replyEphemeral(interaction, "entry_id が不正です。");
+    return;
+  }
+  const entry = await getEntryByEntryId(ctx.db, interaction.guild.id, entryId);
+  if (!entry) {
+    await replyEphemeral(interaction, "entry_id が見つかりません。");
+    return;
+  }
+
+  const existingRoleIds = new Set(entry.roles.map((item) => item.roleId));
+  const channelRaw = String(interaction.fields.getTextInputValue(RR_MODAL_CHANNEL) || "").trim();
+  const titleRaw = String(interaction.fields.getTextInputValue(RR_MODAL_TITLE) || "").trim();
+  const descriptionRaw = String(interaction.fields.getTextInputValue(RR_MODAL_DESCRIPTION) || "");
+  const rolesRaw = String(interaction.fields.getTextInputValue(RR_MODAL_ROLES) || "").trim();
+
+  if (channelRaw) {
     const channelId = extractChannelId(channelRaw);
     if (!channelId) {
       await replyEphemeral(interaction, "送信先チャンネルIDの形式が不正です。");
-      return true;
+      return;
     }
-    const title = String(titleRaw || "").trim().slice(0, 256);
-    if (!title) {
-      await replyEphemeral(interaction, "タイトルを入力してください。");
-      return true;
+    entry.channelId = channelId;
+  }
+  if (titleRaw) {
+    entry.title = titleRaw.slice(0, 256);
+  }
+  entry.description = descriptionRaw.slice(0, 1000);
+  if (rolesRaw) {
+    const parsedRoles = await parseAndNormalizeRoleLines(interaction.guild, rolesRaw);
+    if (!parsedRoles.ok) {
+      await replyEphemeral(interaction, parsedRoles.error);
+      return;
     }
-    const roles = parseRoleLines(rolesRaw);
-    if (!roles.length) {
-      await replyEphemeral(
-        interaction,
-        "roles の形式が不正です。 roleId|label|emoji を行単位で指定してください。",
-      );
-      return true;
-    }
-    const normalized = await normalizeRoleLineEmojis(interaction.guild, roles);
-    if (normalized.error) {
-      await replyEphemeral(interaction, normalized.error);
-      return true;
-    }
-    const actor =
-      interaction.guild.members.cache.get(interaction.user.id) ??
-      (await interaction.guild.members.fetch(interaction.user.id).catch(() => null));
-    if (!actor) {
-      await replyEphemeral(interaction, "メンバー情報の取得に失敗しました。");
-      return true;
-    }
-    const roleValidationError = await validateAssignableReactionRoles(
+    entry.roles = parsedRoles.roles;
+  }
+
+  const addedRoleIds = entry.roles
+    .map((item) => item.roleId)
+    .filter((roleId) => !existingRoleIds.has(roleId));
+  if (addedRoleIds.length > 0) {
+    const roleValidationError = await validateActorAssignableRoles(
       interaction.guild,
-      actor,
-      normalized.roles.map((item) => item.roleId),
+      interaction.user.id,
+      addedRoleIds,
     );
     if (roleValidationError) {
       await replyEphemeral(interaction, roleValidationError);
-      return true;
+      return;
     }
-    const entry: ReactionRoleEntry = {
-      entryId: makeEntryId(),
-      channelId,
-      messageId: null,
-      title,
-      description: String(descriptionRaw || "").slice(0, 1000),
-      roles: normalized.roles,
-    };
-    try {
-      const messageId = await sendOrUpdateEntryMessage(ctx, interaction.guild, entry);
-      entry.messageId = messageId;
-      await insertEntry(ctx.db, interaction.guild.id, entry);
-      await replyEphemeral(
-        interaction,
-        `リアクションロールを作成しました。entry_id=${entry.entryId}`,
-      );
-    } catch (err) {
-      ctx.log.warn(
-        { err, guildId: interaction.guild.id, userId: interaction.user.id },
-        "reaction role create failed",
-      );
-      await replyEphemeral(interaction, "作成に失敗しました。対象チャンネル、Bot の権限、ロール階層を確認してください。");
-    }
-    return true;
   }
 
+  try {
+    const messageId = await sendOrUpdateEntryMessage(ctx, interaction.guild, entry);
+    entry.messageId = messageId;
+    await updateEntryRow(ctx.db, interaction.guild.id, entry);
+    const dangerousNotice = await findDangerousRolesNotice(
+      interaction.guild,
+      entry.roles.map((item) => item.roleId),
+    );
+    await replyEphemeral(interaction, `更新しました。${dangerousNotice ?? ""}`);
+  } catch (err) {
+    ctx.log.warn(
+      { err, guildId: interaction.guild.id, userId: interaction.user.id, entryId },
+      "reaction role update failed",
+    );
+    await replyEphemeral(interaction, "更新に失敗しました。対象チャンネル、Bot の権限、ロール階層を確認してください。");
+  }
+}
+
+export async function handleReactionRoleModal(
+  interaction: ModalSubmitInteraction,
+  ctx: ReactionRoleAdminDeps,
+): Promise<boolean> {
+  if (interaction.customId === ADMIN_CREATE_MODAL_ID) {
+    await handleCreateReactionRoleModal(interaction, ctx);
+    return true;
+  }
   if (interaction.customId.startsWith(ADMIN_EDIT_MODAL_PREFIX)) {
-    if (!interaction.guild || !canManageRoles(interaction)) {
-      await replyEphemeral(interaction, "ロールの管理権限がありません。");
-      return true;
-    }
-    const entryId = parseEntryIdFromEditModal(interaction.customId);
-    if (!entryId) {
-      await replyEphemeral(interaction, "entry_id が不正です。");
-      return true;
-    }
-    const entry = await getEntryByEntryId(ctx.db, interaction.guild.id, entryId);
-    if (!entry) {
-      await replyEphemeral(interaction, "entry_id が見つかりません。");
-      return true;
-    }
-    const existingRoleIds = new Set(entry.roles.map((item) => item.roleId));
-    const channelRaw = String(interaction.fields.getTextInputValue(RR_MODAL_CHANNEL) || "").trim();
-    const titleRaw = String(interaction.fields.getTextInputValue(RR_MODAL_TITLE) || "").trim();
-    const descriptionRaw = String(interaction.fields.getTextInputValue(RR_MODAL_DESCRIPTION) || "");
-    const rolesRaw = String(interaction.fields.getTextInputValue(RR_MODAL_ROLES) || "").trim();
-
-    if (channelRaw) {
-      const channelId = extractChannelId(channelRaw);
-      if (!channelId) {
-        await replyEphemeral(interaction, "送信先チャンネルIDの形式が不正です。");
-        return true;
-      }
-      entry.channelId = channelId;
-    }
-    if (titleRaw) entry.title = titleRaw.slice(0, 256);
-    entry.description = descriptionRaw.slice(0, 1000);
-    if (rolesRaw) {
-      const roles = parseRoleLines(rolesRaw);
-      if (!roles.length) {
-        await replyEphemeral(
-          interaction,
-          "roles の形式が不正です。 roleId|label|emoji を行単位で指定してください。",
-        );
-        return true;
-      }
-      const normalized = await normalizeRoleLineEmojis(interaction.guild, roles);
-      if (normalized.error) {
-        await replyEphemeral(interaction, normalized.error);
-        return true;
-      }
-      entry.roles = normalized.roles;
-    }
-    const addedRoleIds = entry.roles
-      .map((item) => item.roleId)
-      .filter((roleId) => !existingRoleIds.has(roleId));
-    if (addedRoleIds.length > 0) {
-      const actor =
-        interaction.guild.members.cache.get(interaction.user.id) ??
-        (await interaction.guild.members.fetch(interaction.user.id).catch(() => null));
-      if (!actor) {
-        await replyEphemeral(interaction, "メンバー情報の取得に失敗しました。");
-        return true;
-      }
-      const roleValidationError = await validateAssignableReactionRoles(
-        interaction.guild,
-        actor,
-        addedRoleIds,
-      );
-      if (roleValidationError) {
-        await replyEphemeral(interaction, roleValidationError);
-        return true;
-      }
-    }
-    try {
-      const messageId = await sendOrUpdateEntryMessage(ctx, interaction.guild, entry);
-      entry.messageId = messageId;
-      await updateEntryRow(ctx.db, interaction.guild.id, entry);
-      const dangerousNotice = await findDangerousRolesNotice(
-        interaction.guild,
-        entry.roles.map((item) => item.roleId),
-      );
-      await replyEphemeral(interaction, `更新しました。${dangerousNotice ?? ""}`);
-    } catch (err) {
-      ctx.log.warn(
-        { err, guildId: interaction.guild.id, userId: interaction.user.id, entryId },
-        "reaction role update failed",
-      );
-      await replyEphemeral(interaction, "更新に失敗しました。対象チャンネル、Bot の権限、ロール階層を確認してください。");
-    }
+    await handleEditReactionRoleModal(interaction, ctx);
     return true;
   }
-
   return false;
 }
