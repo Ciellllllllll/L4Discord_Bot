@@ -1,4 +1,9 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import {
+  MessageFlags,
+  type ChatInputCommandInteraction,
+  type GuildMember,
+  type Message,
+} from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { createLolWatcherRepository } from "./lolWatcherRepository.js";
@@ -168,4 +173,47 @@ export async function handleLolAdminRemoveCommand(
     content: changes > 0 ? `監視対象を無効化しました: ${accountKeyNorm}` : `監視対象が見つかりません: ${accountKeyNorm}`,
     flags: MessageFlags.Ephemeral,
   });
+}
+
+// !lol プレフィックスコマンドで LoL 通知先チャンネルを設定する。
+export async function handleLolPrefixCommand(
+  message: Message,
+  ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
+): Promise<boolean> {
+  // 機能の有効状態・実行権限・送信先チャンネルを順に確認する。
+  if (!ctx.config.DEEPLOL_WATCHER_ENABLED) {
+    await message.reply("lol watcher は無効です。");
+    return true;
+  }
+  if (!message.member) {
+    await message.reply("メンバー情報を取得できませんでした。");
+    return true;
+  }
+  if (!isAdmin(message.member, ctx.config)) {
+    await message.reply("このコマンドは管理者のみ使用できます。");
+    ctx.log.info(
+      { command: "lol", userId: message.author.id, outcome: "not_admin" },
+      "prefix command",
+    );
+    return true;
+  }
+  if (!message.channelId || !message.channel.isSendable()) {
+    await message.reply("このチャンネルはLoL通知先に設定できません。").catch(() => undefined);
+    return true;
+  }
+
+  // 通知先チャンネルを更新して結果を返信する。
+  const repo = createLolWatcherRepository(ctx);
+  const previousChannelId = await repo.getNotificationChannelId();
+  await repo.setNotificationChannelId(message.channelId);
+  await message.reply(
+    previousChannelId && previousChannelId !== message.channelId
+      ? `LoL通知先を <#${previousChannelId}> からこのチャンネルに変更しました。`
+      : "LoL通知先をこのチャンネルに設定しました。",
+  );
+  ctx.log.info(
+    { command: "lol", userId: message.author.id, channelId: message.channelId },
+    "prefix command",
+  );
+  return true;
 }

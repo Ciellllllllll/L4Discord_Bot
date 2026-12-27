@@ -8,7 +8,7 @@ import { buildSetupEntryButtonRow } from "../features/panelHub/setupWizard.js";
 import { reloadPanelsFromGuildSettings } from "../features/panelHub/panelService.js";
 import { runNologToggleAndBuildEmbed } from "../features/messageLog/messageLogNolog.js";
 import { handlePacchiPrefixMessage } from "../features/pacchi/pacchiPrefix.js";
-import { createLolWatcherRepository } from "../features/lolWatcher/lolWatcherRepository.js";
+import { handleLolPrefixCommand } from "../features/lolWatcher/lolWatcherCommands.js";
 
 const PREFIX = "!";
 
@@ -98,36 +98,7 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
 
   if (lower === "lol") {
     if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "lol"))) return true;
-    if (!ctx.config.DEEPLOL_WATCHER_ENABLED) {
-      await message.reply("lol watcher は無効です。");
-      return true;
-    }
-    if (!message.member) {
-      await message.reply("メンバー情報を取得できませんでした。");
-      return true;
-    }
-    if (!isAdmin(message.member, ctx.config)) {
-      await message.reply("このコマンドは管理者のみ使用できます。");
-      ctx.log.info({ command: "lol", userId: message.author.id, outcome: "not_admin" }, "prefix command");
-      return true;
-    }
-    if (!message.channelId || !message.channel.isSendable()) {
-      await message.reply("このチャンネルはLoL通知先に設定できません。").catch(() => undefined);
-      return true;
-    }
-    const repo = createLolWatcherRepository(ctx);
-    const previousChannelId = await repo.getNotificationChannelId();
-    await repo.setNotificationChannelId(message.channelId);
-    await message.reply(
-      previousChannelId && previousChannelId !== message.channelId
-        ? `LoL通知先を <#${previousChannelId}> からこのチャンネルに変更しました。`
-        : "LoL通知先をこのチャンネルに設定しました。",
-    );
-    ctx.log.info(
-      { command: "lol", userId: message.author.id, channelId: message.channelId },
-      "prefix command",
-    );
-    return true;
+    return await handleLolPrefixCommand(message, ctx);
   }
 
   if (lower === "reload") {
