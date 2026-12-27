@@ -41,7 +41,7 @@ export async function buildWrappedSummary(
   deps: WrappedDeps,
   params: { guildId: string; userId: string; displayName: string; avatarUrl: string | null; year: number },
 ): Promise<WrappedSummary> {
-  const { mainPgPool, messageLogPgPool, vcTimePgPool, log } = deps;
+  const { mainPgPool, messageLogPgPool, vcTimePgPool, log, wrappedLegacyQueries } = deps;
   const { guildId, userId, year } = params;
   const { startIso, endIso } = yearRangeIso(year);
 
@@ -126,9 +126,9 @@ export async function buildWrappedSummary(
     archetypeTelemetry,
     serverVoiceSeconds,
   ] = await Promise.all([
-    loadLegacyMessageStats({ messageLogPgPool, log, guildId, userId, year, startIso, cutoffIso }),
-    loadLegacyMessageRankCounts({ messageLogPgPool, log, guildId, year, startIso, cutoffIso }),
-    loadYearlyVoiceSessionsStats({ vcTimePgPool, log, guildId, userId, year, startIso, endIso }),
+    loadLegacyMessageStats({ messageLogPgPool, queries: wrappedLegacyQueries, log, guildId, userId, year, startIso, cutoffIso }),
+    loadLegacyMessageRankCounts({ messageLogPgPool, queries: wrappedLegacyQueries, log, guildId, year, startIso, cutoffIso }),
+    loadYearlyVoiceSessionsStats({ vcTimePgPool, queries: wrappedLegacyQueries, log, guildId, userId, year, startIso, endIso }),
     mainPgPool.query<CounterRow>(
       `
         SELECT metric_key, dimension_key, count::text AS count
@@ -279,9 +279,9 @@ export async function buildWrappedSummary(
       `,
       [guildId, year, userId],
     ),
-    loadLegacySenryuAndTimeoutCounts({ mainPgPool, log, guildId, userId, year, startIso, endIso }),
+    loadLegacySenryuAndTimeoutCounts({ mainPgPool, queries: wrappedLegacyQueries, log, guildId, userId, year, startIso, endIso }),
     loadArchetypeTelemetryValues(mainPgPool, guildId, year),
-    loadServerVoiceSeconds({ vcTimePgPool, log, guildId, year, startIso, endIso }),
+    loadServerVoiceSeconds({ vcTimePgPool, queries: wrappedLegacyQueries, log, guildId, year, startIso, endIso }),
   ]);
 
   const folded = foldWrappedCounters(counterRows.rows, legacyMsg);
@@ -295,7 +295,7 @@ export async function buildWrappedSummary(
     folded.wordMap.set(row.token, toNum(row.cnt));
   }
   if (folded.emojiMap.size === 0) {
-    const fallbackStamps = await loadLegacyStampFallback(mainPgPool, guildId, userId);
+    const fallbackStamps = await loadLegacyStampFallback(mainPgPool, wrappedLegacyQueries, guildId, userId);
     for (const [key, count] of fallbackStamps.entries()) {
       folded.emojiMap.set(key, count);
     }

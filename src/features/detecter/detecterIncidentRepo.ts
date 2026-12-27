@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PgQueryable } from "../../core/db/postgres.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 
@@ -42,4 +43,25 @@ export async function linkAppealToDetecterIncident(
     .set({ appeal_ticket_id: appealId })
     .where("id", "=", incidentId)
     .execute();
+}
+
+// 対象期間内のユーザーへのタイムアウト処罰件数を取得する。
+// created_at は環境により text と timestamptz の両方があるため、timestamptz へ揃えて比較する。
+export async function queryUserTimeoutIncidentCountInRange(
+  mainPgPool: PgQueryable,
+  params: { guildId: string; userId: string; startIso: string; endIso: string },
+): Promise<string | undefined> {
+  const timeoutRes = await mainPgPool.query<{ cnt: string }>(
+    `
+      SELECT COUNT(*)::text AS cnt
+      FROM detecter_incidents
+      WHERE guild_id = $1
+        AND target_id = $2
+        AND action_type = 'timeout'
+        AND created_at::timestamptz >= $3::timestamptz
+        AND created_at::timestamptz < $4::timestamptz
+    `,
+    [params.guildId, params.userId, params.startIso, params.endIso],
+  );
+  return timeoutRes.rows[0]?.cnt;
 }

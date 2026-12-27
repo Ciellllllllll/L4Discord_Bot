@@ -1,9 +1,12 @@
 import type { CoreDeps } from "../../core/deps.js";
+import type { WrappedLegacyQueries } from "./wrappedLegacyMerge.js";
 
 export type WrappedDeps = Pick<
   CoreDeps,
   "config" | "db" | "mainPgPool" | "messageLogPgPool" | "vcTimePgPool" | "log" | "client"
->;
+> & {
+  wrappedLegacyQueries: WrappedLegacyQueries;
+};
 
 export type WrappedPageIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
