@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PermissionFlagsBits } from "discord.js";
+import type { Selectable } from "kysely";
 import type { RemindersRow } from "../../core/db/types.js";
 import { withReminderDispatchLock } from "./reminderDispatchLock.js";
 import {
@@ -27,12 +28,14 @@ import {
 import { sendReminderHubMessage, StructuralReminderDeliveryError } from "./reminderHubSend.js";
 import { startReminderScheduler, stopReminderScheduler } from "./reminderScheduler.js";
 
+type ReminderRow = Selectable<RemindersRow>;
+
 function makeReminderRow(
   id: string,
   channelId = "ch-1",
   recurrence: { interval_sec: number } | null = null,
   fireAt = "2026-01-01T00:00:00.000Z",
-): RemindersRow {
+): ReminderRow {
   return {
     id,
     guild_id: "guild-1",
@@ -115,7 +118,7 @@ test("startReminderScheduler sends before updating DB, handles permanent failure
   const rowTransient = makeReminderRow("rem-transient", "ch-flaky");
   const rowOk = makeReminderRow("rem-ok", "ch-ok");
 
-  const rowsById = new Map<string, RemindersRow>([
+  const rowsById = new Map<string, ReminderRow>([
     [rowPermSingle.id, rowPermSingle],
     [rowPermRecurring.id, rowPermRecurring],
     [rowTransient.id, rowTransient],
@@ -224,7 +227,7 @@ test("startReminderScheduler sends before updating DB, handles permanent failure
 test("startReminderScheduler retries single reminders for 24h with capped backoff before cancelling, and skips recurring after 5 consecutive failures", async () => {
   const rowSingle = makeReminderRow("rem-24h-single", "ch-flaky");
   const rowRec = makeReminderRow("rem-5fail-rec", "ch-flaky", { interval_sec: 3600 });
-  const rowsById = new Map<string, RemindersRow>([
+  const rowsById = new Map<string, ReminderRow>([
     [rowSingle.id, rowSingle],
     [rowRec.id, rowRec],
   ]);
@@ -1232,7 +1235,7 @@ test("sendReminderHubMessage skips DM fallback on transient channel errors (5xx,
 });
 
 test("isRecurringReminder and applyDispatchResult treat negative, zero, non-finite, and non-numeric interval_sec as single reminder", async () => {
-  const makeRowWithRawRecurrence = (id: string, recurrence: unknown): RemindersRow => ({
+  const makeRowWithRawRecurrence = (id: string, recurrence: unknown): ReminderRow => ({
     id,
     guild_id: "guild-1",
     channel_id: "ch-1",
@@ -2508,7 +2511,7 @@ test("rem_manage_post skips sending as already_processed when recurring fire_at 
     { interval_sec: 3600 },
     "2026-01-01T00:00:00.000Z",
   );
-  const advancedRow: RemindersRow = {
+  const advancedRow: ReminderRow = {
     ...initialRow,
     fire_at: "2026-01-01T01:00:00.000Z",
   };

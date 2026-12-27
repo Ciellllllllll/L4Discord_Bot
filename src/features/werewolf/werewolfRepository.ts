@@ -28,7 +28,7 @@ export async function insertWerewolfGame(
   db: Kysely<Database>,
   input: { id: string; guildId: string; channelId: string; hostId: string; state: WerewolfState },
 ): Promise<void> {
-  const now = nowIso() as unknown as Date;
+  const now = nowIso();
   await db
     .insertInto("werewolf_games")
     .values({
@@ -95,7 +95,7 @@ export async function saveWerewolfState(
     .set({
       phase: state.phase,
       state: JSON.stringify(state) as unknown as Record<string, unknown>,
-      updated_at: nowIso() as unknown as Date,
+      updated_at: nowIso(),
     })
     .where("id", "=", sessionId)
     .execute();

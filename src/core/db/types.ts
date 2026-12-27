@@ -1,9 +1,13 @@
 import type { ColumnType, Generated } from "kysely";
 
+// 読み取り時は Date、書き込み（INSERT / UPDATE）時は Date または ISO 文字列を受け付ける日時列。
+export type TimestampColumn = ColumnType<Date, Date | string, Date | string>;
+export type NullableTimestampColumn = ColumnType<Date | null, Date | string | null, Date | string | null>;
+
 export interface GuildSettingsRow {
   guild_id: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  updated_at: Date;
+  updated_at: TimestampColumn;
   revision: number;
 }
 
@@ -14,8 +18,8 @@ export interface InteractionSessionsRow {
   action: string;
   payload: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   executor_user_id: string | null;
-  expires_at: Date;
-  created_at: Date;
+  expires_at: TimestampColumn;
+  created_at: TimestampColumn;
 }
 
 export interface DetecterIncidentsRow {
@@ -27,7 +31,7 @@ export interface DetecterIncidentsRow {
   action_type: string;
   reason: string | null;
   appeal_ticket_id: string | null;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export type TimeoutRecordStatus = "active" | "released" | "expired" | "banned";
@@ -39,8 +43,8 @@ export interface DetecterTimeoutRecordsRow {
   actor_id: string;
   reason: string | null;
   status: TimeoutRecordStatus;
-  timeout_end: Date;
-  ended_at: Date | null;
+  timeout_end: TimestampColumn;
+  ended_at: NullableTimestampColumn;
   log_channel_id: string | null;
   log_message_id: string | null;
   dm_message_id: string | null;
@@ -61,8 +65,8 @@ export interface TicketsRow {
   opener_id: string | null;
   assignee_id: string | null;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
-  updated_at: Date;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface AppealsRow {
@@ -77,8 +81,8 @@ export interface AppealsRow {
   status: string;
   appeal_reason: string | null;
   detecter_incident_id: string | null;
-  created_at: Date;
-  updated_at: Date;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
   reviewer_id: string | null;
   review_note: string | null;
   review_message_id: string | null;
@@ -93,7 +97,7 @@ export interface ModmailThreadsRow {
   thread_id: string | null;
   status: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 // Modmail スタッフ返信キュー（!reply → 承認後にユーザーへ DM）
@@ -113,13 +117,13 @@ export interface ModmailRepliesRow {
   content: string | null;
   fixed_reply_body: string;
   attachment_metadata: string;
-  created_at: Date;
-  updated_at: Date;
-  approved_at: Date | null;
-  rejected_at: Date | null;
-  sent_at: Date | null;
-  failed_at: Date | null;
-  cancelled_at: Date | null;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
+  approved_at: NullableTimestampColumn;
+  rejected_at: NullableTimestampColumn;
+  sent_at: NullableTimestampColumn;
+  failed_at: NullableTimestampColumn;
+  cancelled_at: NullableTimestampColumn;
   cancel_reason: string | null;
   failure_reason: string | null;
   close_reason: string | null;
@@ -129,7 +133,7 @@ export interface ModmailEventsRow {
   id: Generated<number>;
   event_type: string;
   payload: string;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 // DiscordBOTv2 modmail_intakes 相当（DM 前の受付状態）
@@ -138,9 +142,9 @@ export interface ModmailIntakesRow {
   guild_id: string;
   user_id: string;
   status: string;
-  requested_at: Date;
-  dm_sent_at: Date | null;
-  updated_at: Date;
+  requested_at: TimestampColumn;
+  dm_sent_at: NullableTimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface WerewolfGamesRow {
@@ -150,8 +154,8 @@ export interface WerewolfGamesRow {
   host_id: string;
   phase: string;
   state: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
-  updated_at: Date;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface EconomyAccountsRow {
@@ -159,7 +163,7 @@ export interface EconomyAccountsRow {
   user_id: string;
   balance: bigint;
   xp: bigint;
-  updated_at: Date;
+  updated_at: TimestampColumn;
 }
 
 export interface EconomyLedgerRow {
@@ -169,7 +173,7 @@ export interface EconomyLedgerRow {
   delta: bigint;
   reason: string;
   meta: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface KeywordStatsRow {
@@ -177,7 +181,7 @@ export interface KeywordStatsRow {
   user_id: string;
   keyword_key: string;
   count: bigint;
-  updated_at: Date;
+  updated_at: TimestampColumn;
 }
 
 export interface ReactionRoleMessagesRow {
@@ -186,7 +190,7 @@ export interface ReactionRoleMessagesRow {
   channel_id: string;
   message_id: string;
   config: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 // ボタン式リアクションロール（1エントリ = 1公開メッセージ、最大5ロール）
@@ -200,7 +204,7 @@ export interface ReactionRoleEntriesRow {
   title: string;
   description: string;
   roles_json: string;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface PanelMessagesRow {
@@ -210,7 +214,7 @@ export interface PanelMessagesRow {
   channel_id: string;
   message_id: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface StampUsageRow {
@@ -219,7 +223,7 @@ export interface StampUsageRow {
   emoji_id: string;
   emoji_name: string;
   count: bigint;
-  updated_at: Date;
+  updated_at: TimestampColumn;
 }
 
 export interface RemindersRow {
@@ -231,7 +235,7 @@ export interface RemindersRow {
   fire_at: string;
   status: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface TodosRow {
@@ -243,7 +247,7 @@ export interface TodosRow {
   body: string | null;
   status: string;
   due_at: string | null;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface AnnouncementsRow {
@@ -256,7 +260,7 @@ export interface AnnouncementsRow {
   scheduled_at: string | null;
   posted_at: string | null;
   status: string;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface VcPanelConfigsRow {
@@ -265,7 +269,7 @@ export interface VcPanelConfigsRow {
   category_id: string;
   name: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface AiHistoryRow {
@@ -275,7 +279,7 @@ export interface AiHistoryRow {
   role: string;
   content: string;
   meta: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface AiR18UserSettingsRow {
@@ -291,15 +295,15 @@ export interface AnonymousSurveyResponsesRow {
   rating: number | null;
   improvement: string | null;
   bug_report: string | null;
-  created_at: Date;
+  created_at: TimestampColumn;
 }
 
 export interface AnonymousSurveyUserStateRow {
   guild_id: string;
   user_id: string;
   last_action: string;
-  next_prompt_at: Date;
-  updated_at: Date;
+  next_prompt_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface VxTwitterPreviewStatesRow {
@@ -309,9 +313,9 @@ export interface VxTwitterPreviewStatesRow {
   tweet_url: string;
   tweet: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   translations: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  expires_at: Date;
-  created_at: Date;
-  updated_at: Date;
+  expires_at: TimestampColumn;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface PreviewTranslationStatesRow {
@@ -322,9 +326,9 @@ export interface PreviewTranslationStatesRow {
   source_url: string;
   document: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   translations: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  expires_at: Date;
-  created_at: Date;
-  updated_at: Date;
+  expires_at: TimestampColumn;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface PreviewSummariesRow {
@@ -332,17 +336,17 @@ export interface PreviewSummariesRow {
   should_summarize: boolean;
   summary: string;
   model: string | null;
-  expires_at: Date;
-  created_at: Date;
-  updated_at: Date;
+  expires_at: TimestampColumn;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 export interface SteamExchangeRatesRow {
   rate_date: string;
   rate: string | null;
   status: "pending" | "succeeded" | "failed";
-  attempted_at: Date;
-  fetched_at: Date | null;
+  attempted_at: TimestampColumn;
+  fetched_at: NullableTimestampColumn;
   error_message: string | null;
 }
 
@@ -357,8 +361,8 @@ export interface PollsRow {
   /** 楽観的ロック用。polls.state の更新ごとに単調増加する。 */
   state_revision: Generated<number>;
   ends_at: string | null;
-  created_at: Date;
-  updated_at: Date;
+  created_at: TimestampColumn;
+  updated_at: TimestampColumn;
 }
 
 // /q 会話履歴（data/AI_History.db）
@@ -372,7 +376,7 @@ export interface AiHistoryDatabase {
 export interface AutomodGuildSettingsRow {
   guild_id: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  updated_at: Date;
+  updated_at: TimestampColumn;
 }
 
 export type RaidSessionPhase = "active" | "restoring";
@@ -380,7 +384,7 @@ export type RaidSessionPhase = "active" | "restoring";
 export interface RaidSessionsRow {
   guild_id: string;
   phase: RaidSessionPhase;
-  started_at: Date;
+  started_at: TimestampColumn;
   started_by: string | null;
   invites_were_paused: boolean;
   permission_snapshot: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;

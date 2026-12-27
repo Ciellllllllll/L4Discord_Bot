@@ -12,7 +12,7 @@ export async function logModmailEvent(
       .values({
         event_type: eventType,
         payload: JSON.stringify(payload),
-        created_at: nowIso() as unknown as Date,
+        created_at: nowIso(),
       })
       .execute();
   } catch (e) {

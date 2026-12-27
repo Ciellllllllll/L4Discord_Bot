@@ -151,7 +151,7 @@ export async function upsertGuildSettingsData(
       .where("guild_id", "=", guildId)
       .executeTakeFirst();
     const next = { ...parseSettingsObject(existing?.data), ...patch };
-    const now = nowIso() as unknown as Date;
+    const now = nowIso();
     if (!existing) {
       const inserted = await db
         .insertInto("guild_settings")

@@ -111,7 +111,7 @@ export class PollFlowStateStore {
       .set({
         state: JSON.stringify(input.nextState) as unknown as Record<string, unknown>,
         state_revision: nextRevision,
-        updated_at: nowIso() as unknown as Date,
+        updated_at: nowIso(),
         ...(input.messageId === undefined ? {} : { message_id: input.messageId }),
         ...(input.status === undefined ? {} : { status: input.status }),
       })

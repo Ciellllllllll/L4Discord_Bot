@@ -23,7 +23,7 @@ export async function copyAutomodFromGuildSettingsIfMissing(ctx: Pick<CoreDeps, 
     .values({
       guild_id: guildId,
       data: JSON.stringify(raw) as unknown as Record<string, unknown>,
-      updated_at: nowIso() as unknown as Date,
+      updated_at: nowIso(),
     })
     .execute();
 

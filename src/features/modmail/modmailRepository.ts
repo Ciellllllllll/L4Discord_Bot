@@ -41,7 +41,7 @@ export async function upsertModmailIntakeRow(
   guildId: string,
   userId: string,
 ): Promise<void> {
-  const ts = nowIso() as unknown as Date;
+  const ts = nowIso();
   await ticketDb
     .insertInto("modmail_intakes")
     .values({
@@ -68,7 +68,7 @@ export async function consumeModmailIntakeRow(
   guildId: string,
   userId: string,
 ): Promise<void> {
-  const ts = nowIso() as unknown as Date;
+  const ts = nowIso();
   await ticketDb
     .updateTable("modmail_intakes")
     .set({ status: INTAKE_CONSUMED, updated_at: ts })
@@ -82,7 +82,7 @@ export async function cancelModmailIntakeRow(
   guildId: string,
   userId: string,
 ): Promise<boolean> {
-  const ts = nowIso() as unknown as Date;
+  const ts = nowIso();
   const result = await ticketDb
     .updateTable("modmail_intakes")
     .set({ status: INTAKE_CANCELLED, updated_at: ts })
@@ -178,7 +178,7 @@ export async function insertModmailSkeleton(
   },
 ): Promise<string> {
   const id = randomUUID();
-  const ts = nowIso() as unknown as Date;
+  const ts = nowIso();
   const data = {
     body: trimMax(input.body, 2000),
     subject: input.subject ? trimMax(input.subject, 120) : null,

@@ -20,7 +20,7 @@ import type { TwoStagePollTasks } from "./twoStagePollTasks.js";
 async function closeStoredRow(ctx: TwoStagePollContext, flowId: string, status: "completed" | "cancelled"): Promise<void> {
   await ctx.db.updateTable("polls").set({
     status,
-    updated_at: nowIso() as unknown as Date,
+    updated_at: nowIso(),
   }).where("id", "=", flowId).where("status", "=", "open").execute();
 }
 

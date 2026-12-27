@@ -8,6 +8,7 @@ import {
 } from "discord.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
 import {
   attachmentMetaToJson,
@@ -43,7 +44,7 @@ export async function clearAppealStartButton(ctx: Pick<CoreDeps, "client">, pend
 
 export async function sendAppealReviewMessage(
   ctx: Pick<CoreDeps, "config" | "log" | "client">,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   requester: { tag: string; displayName: string; userId: string; guildId: string },
 ): Promise<Message | null> {
   const chId = resolveAppealReviewChannelId(ctx.config);
@@ -69,7 +70,7 @@ export async function sendAppealReviewMessage(
 
 export async function notifyAppealUserResult(
   ctx: Pick<CoreDeps, "client">,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   result: string,
   note: string,
 ): Promise<void> {
@@ -90,7 +91,7 @@ async function forceAddRoleMembersToThread(guild: Guild, thread: ThreadChannel, 
 
 export async function applyAppealApproveRemoveTimeout(
   ctx: Pick<CoreDeps, "log" | "client">,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   guildId: string,
   userId: string,
 ): Promise<boolean> {
@@ -116,7 +117,7 @@ export async function applyAppealApproveRemoveTimeout(
 export async function createAppealHoldThread(
   interaction: ButtonInteraction,
   ctx: Pick<CoreDeps, "config" | "log">,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   reviewContext: { userId: string; guildId: string },
 ): Promise<{ thread: ThreadChannel; panel: Message } | null> {
   const parent = interaction.channel;
@@ -184,7 +185,7 @@ export async function closeAppealReviewThread(channel: ThreadChannel, reason: st
 /** 保留スレッドへユーザー返信を転送（Modmail の relay と同様） */
 export async function relayUserPayloadToAppealHoldThread(
   ctx: Pick<CoreDeps, "log" | "client">,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   kind: "User Reply" | "User Reply Attachment",
   body: string,
   attach: AttachmentMeta[],

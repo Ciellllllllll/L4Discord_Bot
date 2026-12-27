@@ -101,8 +101,8 @@ export async function createReplyRow(ctx: Pick<CoreDeps, "ticketDb">, input: {
       content: input.content,
       fixed_reply_body: input.fixed_reply_body,
       attachment_metadata: input.attachment_metadata,
-      created_at: ts as unknown as Date,
-      updated_at: ts as unknown as Date,
+      created_at: ts,
+      updated_at: ts,
       approved_at: null,
       rejected_at: null,
       sent_at: null,
@@ -121,7 +121,7 @@ export async function setReplyConfirmMessageId(ctx: Pick<CoreDeps, "ticketDb">, 
     .updateTable("modmail_replies")
     .set({
       confirm_message_id: confirmId,
-      updated_at: ts as unknown as Date,
+      updated_at: ts,
     })
     .where("id", "=", replyId)
     .execute();
@@ -149,7 +149,7 @@ export async function updateReplyStatus(
     .updateTable("modmail_replies")
     .set({
       status: toStatus,
-      updated_at: ts as unknown as Date,
+      updated_at: ts,
       ...(patch as Record<string, unknown>),
     } as never)
     .where("id", "=", replyId)
@@ -172,7 +172,7 @@ export async function appendReplyAttachmentsMeta(
     .updateTable("modmail_replies")
     .set({
       attachment_metadata: attachmentMetaToJson(merged),
-      updated_at: ts as unknown as Date,
+      updated_at: ts,
     })
     .where("id", "=", replyId)
     .execute();

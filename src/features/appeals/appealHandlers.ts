@@ -8,6 +8,7 @@ import {
   type ModalSubmitInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import { isAdmin } from "../../core/permission.js";
@@ -237,7 +238,7 @@ export async function handleAppealSubmitModal(interaction: ModalSubmitInteractio
 }
 
 // 異議申し立ての審査: 申請者の表示情報を用意する。ユーザーを取得できないときは ID で代用する。
-async function resolveAppealRequester(interaction: ButtonInteraction, appeal: AppealsRow) {
+async function resolveAppealRequester(interaction: ButtonInteraction, appeal: Selectable<AppealsRow>) {
   const applicant = await interaction.client.users.fetch(appeal.user_id).catch(() => null);
   if (applicant) {
     return formatUserRequesterInfo(applicant, appeal.guild_id);
@@ -254,7 +255,7 @@ async function resolveAppealRequester(interaction: ButtonInteraction, appeal: Ap
 async function holdAppeal(
   interaction: ButtonInteraction,
   ctx: AppealHandlerDeps,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   reviewContext: { userId: string; guildId: string },
   note: string,
 ): Promise<void> {
@@ -303,7 +304,7 @@ async function holdAppeal(
 async function resolveAppeal(
   interaction: ButtonInteraction,
   ctx: AppealHandlerDeps,
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   reviewContext: { userId: string; guildId: string },
   nextStatus: "approved" | "rejected",
   isThreadPanel: boolean,

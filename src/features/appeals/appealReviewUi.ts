@@ -6,6 +6,7 @@ import {
   type User,
 } from "discord.js";
 import { ComponentCardBuilder } from "../../core/componentCard.js";
+import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
 import { APPEAL_REVIEW_PREFIX, APPEAL_REVIEW_THREAD_PREFIX } from "./appealConstants.js";
 import { safeText } from "./appealText.js";
@@ -22,7 +23,7 @@ export function appealStatusLabel(status: string): string {
 }
 
 export function buildAppealReviewEmbed(
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   requester: { tag: string; displayName: string; userId: string; guildId: string },
 ): ComponentCardBuilder {
   return new ComponentCardBuilder()
@@ -128,7 +129,7 @@ export function buildThreadJumpRows(guildId: string, threadId: string): ActionRo
 
 // 異議申し立て: 保留審査スレッドに置くカードを作る。
 export function buildAppealHoldCard(
-  appeal: AppealsRow,
+  appeal: Selectable<AppealsRow>,
   reviewContext: { userId: string; guildId: string },
   fallbackGuildId: string,
 ): ComponentCardBuilder {
@@ -162,7 +163,7 @@ export function buildAppealHoldCard(
 }
 
 // 異議申し立て: 申請者へ DM で送る審査結果のカードを作る。
-export function buildAppealResultCard(appeal: AppealsRow, result: string, note: string): ComponentCardBuilder {
+export function buildAppealResultCard(appeal: Selectable<AppealsRow>, result: string, note: string): ComponentCardBuilder {
   return new ComponentCardBuilder()
     .setTitle(`異議申し立て ${appeal.code}`)
     .addFields(
