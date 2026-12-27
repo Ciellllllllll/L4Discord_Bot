@@ -600,13 +600,14 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
         [channelId, 6],
         [channelId2, 3],
       ]);
-      assert.deepEqual([...stats.activeDates].sort(), [
+      assert.deepEqual([...stats.dailyMessages.keys()].sort(), [
         "2026-01-01",
         "2026-01-10",
         "2026-01-16",
         "2026-01-25",
         "2026-02-01",
       ]);
+      assert.equal([...stats.dailyMessages.values()].reduce((sum, count) => sum + count, 0), 9);
       assert.equal(stats.hourlyMessages[0], 3);
       assert.equal(stats.hourlyMessages[2], 1);
       assert.equal(stats.hourlyMessages[8], 2);

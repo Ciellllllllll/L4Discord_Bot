@@ -17,8 +17,8 @@ import {
   WRAPPED_SHARE_PREFIX,
   buildWrappedLauncherPanelPayload,
   buildWrappedPersonalReplyPayload,
-  buildWrappedSharePayload,
 } from "./wrappedUi.js";
+import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WRAPPED_PAGE_COUNT, type WrappedDeps, type WrappedPageIndex, type WrappedSummary } from "./wrappedTypes.js";
 
 const MIN_WRAPPED_YEAR = 2020;
@@ -186,8 +186,14 @@ export async function handleWrappedButton(
       await interaction.editReply({ content: "このチャンネルにはシェアできませんでした。" });
       return true;
     }
+    const shareMessage = await buildWrappedShareMessage(deps, {
+      guild: interaction.guild,
+      summary,
+      avatarUrl,
+      canAttachFiles: interaction.appPermissions.has(PermissionFlagsBits.AttachFiles),
+    });
     await channel.send({
-      ...buildWrappedSharePayload(summary),
+      ...shareMessage,
       allowedMentions: { parse: [] },
     });
     await interaction.editReply({ content: `${year}年まとめをチャンネルにシェアしました！` });

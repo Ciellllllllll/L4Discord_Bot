@@ -6,6 +6,10 @@ import type { PgQueryable } from "../../core/db/postgres.js";
 import { determineArchetype, type ArchetypeMetricValues } from "./wrappedArchetype.js";
 import { handleWrappedButton } from "./wrappedHandlers.js";
 import { analyzeDiscordMessage, getJstDateParts } from "./wrappedMessageAnalyzer.js";
+import { splitTitle, toDrawableText } from "./wrappedShareCanvas.js";
+import { WRAPPED_SHARE_DESIGNS } from "./wrappedShareDesigns.js";
+import { pickWrappedShareDesign, renderWrappedShareImage } from "./wrappedShareImage.js";
+import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WrappedSessionTracker } from "./wrappedSessionTracker.js";
 import {
   computeDateStreaks,
@@ -137,6 +141,7 @@ function createSampleSummary(): WrappedSummary {
     timeoutCount: 0,
     hourlyMessages: Array.from({ length: 24 }, (_, hour) => hour * 10),
     monthlyMessages: Array.from({ length: 12 }, (_, month) => (month + 1) * 20),
+    dailyMessages: new Map([["2026-01-01", 3], ["2026-08-16", 40]]),
     distinctMetricDimensions: 420,
     rawEventCount: 3500,
     legacyMessagesMerged: 200,
@@ -289,6 +294,83 @@ describe("wrappedUi (Components v2)", () => {
     const overview = JSON.stringify(buildWrappedPersonalReplyPayload(emptySummary, 0).components);
     assert.ok(overview.includes("あなたのタイプ"));
     assert.ok(!JSON.stringify(buildWrappedSharePayload(emptySummary).components).includes("ハイライト"));
+  });
+});
+
+describe("wrapped share image", () => {
+  it("replaces styled letters and removes emoji the bundled font cannot draw", () => {
+    assert.equal(toDrawableText("𝓛𝓾𝓷𝓪🌙 ちゃん👨‍👩‍👧🇯🇵1️⃣"), "Luna ちゃん1");
+    assert.equal(toDrawableText("🔥🔥"), "");
+    // Discord で空白の名前に使われる、目に見えない文字
+    assert.equal(toDrawableText("\u3164\u2800\u200B"), "");
+  });
+
+  it("breaks archetype titles between words, never before a particle", () => {
+    assert.deepEqual(splitTitle("真夜中の語り部"), ["真夜中の", "語り部"]);
+    assert.deepEqual(splitTitle("熟考する詩人"), ["熟考する", "詩人"]);
+    assert.deepEqual(splitTitle("バランス型レギュラー"), ["バランス型", "レギュラー"]);
+    assert.deepEqual(splitTitle("VCの主"), ["VCの主"]);
+  });
+
+  it("spreads members over every design and keeps the choice stable within a year", () => {
+    const counts = new Map<string, number>();
+    for (let index = 0; index < 500; index += 1) {
+      const userId = String(100000000000000000n + BigInt(index));
+      const design = pickWrappedShareDesign(userId, 2027);
+      assert.equal(pickWrappedShareDesign(userId, 2027), design);
+      counts.set(design, (counts.get(design) ?? 0) + 1);
+    }
+    assert.deepEqual([...counts.keys()].sort(), Object.keys(WRAPPED_SHARE_DESIGNS).sort());
+    // 500人を5種類に分けるので平均100人。極端な偏りだけを検出する
+    assert.ok(Math.min(...counts.values()) > 60);
+  });
+
+  it("renders every design as a 1600x900 PNG without records, an avatar, or a drawable name", async () => {
+    const emptySummary: WrappedSummary = {
+      ...createSampleSummary(),
+      displayName: "🔥",
+      totalMessages: 0,
+      totalVoiceSeconds: 0,
+      activeDays: 0,
+      topGames: [],
+      monthlyMessages: new Array<number>(12).fill(0),
+      dailyMessages: new Map(),
+    };
+    for (const design of Object.keys(WRAPPED_SHARE_DESIGNS)) {
+      const userIds = Array.from({ length: 200 }, (_, index) => `u${index}`);
+      const userId = userIds.find((id) => pickWrappedShareDesign(id, emptySummary.year) === design)!;
+      const image = await renderWrappedShareImage(
+        { ...emptySummary, userId },
+        { partnerName: null, avatar: Buffer.from("not an image") },
+      );
+      assert.equal(image.subarray(1, 4).toString("latin1"), "PNG", design);
+      assert.equal(image.readUInt32BE(16), 1600);
+      assert.equal(image.readUInt32BE(20), 900);
+    }
+  });
+
+  it("attaches the image, and falls back to the text card when rendering fails", async (t) => {
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("offline");
+    });
+    const warnings: unknown[] = [];
+    const deps = {
+      log: { warn: (details: unknown) => warnings.push(details) },
+    } as unknown as Parameters<typeof buildWrappedShareMessage>[0];
+    const summary = createSampleSummary();
+    const params = { guild: null, avatarUrl: "https://example.com/avatar.png", canAttachFiles: true };
+
+    const imageMessage = await buildWrappedShareMessage(deps, { ...params, summary });
+    assert.equal(imageMessage.files?.[0]?.name, "wrapped-2026.png");
+    assert.ok(JSON.stringify(imageMessage.components).includes("attachment://wrapped-2026.png"));
+    assert.equal(warnings.length, 0);
+
+    // 描画に必要なデータを壊して、画像作成だけを失敗させる
+    const brokenSummary = { ...summary, monthlyMessages: null } as unknown as WrappedSummary;
+    const textMessage = await buildWrappedShareMessage(deps, { ...params, summary: brokenSummary });
+    assert.equal(textMessage.files, undefined);
+    assert.ok(JSON.stringify(textMessage.components).includes("ハイライト"));
+    assert.equal(warnings.length, 1);
   });
 });
 
@@ -453,6 +535,40 @@ describe("handleWrappedButton summary cache", () => {
 });
 
 describe("handleWrappedButton share guards", () => {
+  it("shares for a member without records, with or without the bot's attach permission", async () => {
+    const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as PgQueryable;
+    const warnings: unknown[] = [];
+    const deps = {
+      config: { GUILD_ID: "g-share" },
+      mainPgPool: pool,
+      messageLogPgPool: pool,
+      vcTimePgPool: pool,
+      log: { warn: (details: unknown) => warnings.push(details) },
+    } as unknown as Parameters<typeof handleWrappedButton>[1];
+
+    for (const canAttachFiles of [true, false]) {
+      const sent: Array<{ files?: unknown[] }> = [];
+      const replies: unknown[] = [];
+      await handleWrappedButton({
+        customId: "wrapped:share:2027",
+        guildId: "g-share",
+        guild: null,
+        user: { id: `u-share-${canAttachFiles}`, displayName: "Share", displayAvatarURL: () => "" },
+        member: { displayName: "Share" },
+        channel: { isThread: () => false, send: async (payload: { files?: unknown[] }) => sent.push(payload) },
+        memberPermissions: { has: () => true },
+        appPermissions: { has: () => canAttachFiles },
+        deferReply: async () => undefined,
+        editReply: async (payload: unknown) => replies.push(payload),
+      } as unknown as ButtonInteraction, deps);
+
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.files?.length, canAttachFiles ? 1 : undefined);
+      assert.ok(JSON.stringify(replies).includes("シェアしました"));
+    }
+    assert.equal(warnings.length, 0);
+  });
+
   it("blocks share when member lacks SendMessages permission", async () => {
     const replies: unknown[] = [];
     const interaction = {

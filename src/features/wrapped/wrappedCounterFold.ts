@@ -8,7 +8,7 @@ export type CounterRow = {
 
 export type FoldedWrappedCounters = {
   channelMap: Map<string, number>;
-  activeDateSet: Set<string>;
+  dailyMessages: Map<string, number>;
   hourlyMessages: number[];
   monthlyMessages: number[];
   weekdayCounts: number[];
@@ -50,7 +50,7 @@ export function foldWrappedCounters(
 ): FoldedWrappedCounters {
   const folded: FoldedWrappedCounters = {
     channelMap: new Map<string, number>(legacyMsg.channelCounts),
-    activeDateSet: new Set<string>(legacyMsg.activeDates),
+    dailyMessages: new Map<string, number>(legacyMsg.dailyMessages),
     hourlyMessages: [...legacyMsg.hourlyMessages],
     monthlyMessages: [...legacyMsg.monthlyMessages],
     weekdayCounts: [...legacyMsg.weekdayCounts],
@@ -109,7 +109,7 @@ export function foldWrappedCounters(
         break;
       }
       case "msg:date":
-        folded.activeDateSet.add(dim);
+        folded.dailyMessages.set(dim, (folded.dailyMessages.get(dim) ?? 0) + count);
         break;
       case "msg:domain":
         folded.domainMap.set(dim, (folded.domainMap.get(dim) ?? 0) + count);

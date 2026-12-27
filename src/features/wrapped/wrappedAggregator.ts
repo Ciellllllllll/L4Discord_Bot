@@ -361,7 +361,7 @@ export async function buildWrappedSummary(
   const totalMessages = toNum(msgAgg?.msg_count) + legacyMsg.messagesMerged;
   const totalChars = toNum(msgAgg?.total_chars) + legacyMsg.charsMerged;
   const lateNightMessages = folded.hourlyMessages.slice(0, 5).reduce((sum, count) => sum + count, 0);
-  const streaks = computeDateStreaks([...folded.activeDateSet]);
+  const streaks = computeDateStreaks([...folded.dailyMessages.keys()]);
   const aiQueryCount = folded.commandMap.get("q") ?? 0;
   const archetype = determineArchetype(userId, { ...archetypeTelemetry, messageCount: combinedRanks });
 
@@ -456,6 +456,7 @@ export async function buildWrappedSummary(
     timeoutCount: senryuTimeout.timeoutCount,
     hourlyMessages: folded.hourlyMessages,
     monthlyMessages: folded.monthlyMessages,
+    dailyMessages: folded.dailyMessages,
     distinctMetricDimensions: counterRows.rows.length,
     rawEventCount: toNum(rawCountRes.rows[0]?.cnt),
     legacyMessagesMerged: legacyMsg.messagesMerged,

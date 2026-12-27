@@ -114,7 +114,20 @@ export function buildWrappedPersonalReplyPayload(
   return componentCardsPayload([card], [navRow, selectRow]);
 }
 
-// チャンネルに公開シェアするハイライトカード（Components v2）を生成する。
+// チャンネルに公開シェアする画像カードを生成する。数字は画像の中にあるため、文字は題名とタイプだけにする。
+export function buildWrappedImageSharePayload(
+  summary: WrappedSummary,
+  imageUrl: string,
+): ComponentCardsPayload {
+  const safeDisplayName = escapeMarkdown(summary.displayName, { maskedLink: true });
+  const card = new ComponentCardBuilder()
+    .setTitle(`${safeDisplayName} さんの ${summary.year}年まとめ`)
+    .setDescription(`タイプ：「${summary.archetypeTitle}」`)
+    .setImage(imageUrl);
+  return componentCardsPayload([card]);
+}
+
+// 画像を作れなかったときに公開シェアする、文字だけのハイライトカード（Components v2）を生成する。
 export function buildWrappedSharePayload(summary: WrappedSummary): ComponentCardsPayload {
   const safeDisplayName = escapeMarkdown(summary.displayName, { maskedLink: true });
   const topChannel = summary.topChannels[0]?.label;

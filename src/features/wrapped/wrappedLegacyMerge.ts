@@ -35,7 +35,7 @@ export type LegacyMessageMergeResult = {
   charsMerged: number;
   maxChars: number;
   channelCounts: Map<string, number>;
-  activeDates: Set<string>;
+  dailyMessages: Map<string, number>;
   hourlyMessages: number[];
   monthlyMessages: number[];
   weekdayCounts: number[];
@@ -57,7 +57,7 @@ export async function loadLegacyMessageStats(params: {
     charsMerged: 0,
     maxChars: 0,
     channelCounts: new Map<string, number>(),
-    activeDates: new Set<string>(),
+    dailyMessages: new Map<string, number>(),
     hourlyMessages: new Array<number>(24).fill(0),
     monthlyMessages: new Array<number>(12).fill(0),
     weekdayCounts: new Array<number>(7).fill(0),
@@ -125,7 +125,7 @@ export async function loadLegacyMessageStats(params: {
       result.maxChars = Math.max(result.maxChars, toNum(row.max_chars));
       result.channelCounts.set(row.channel_id, (result.channelCounts.get(row.channel_id) ?? 0) + count);
       if (row.date_jst) {
-        result.activeDates.add(row.date_jst);
+        result.dailyMessages.set(row.date_jst, (result.dailyMessages.get(row.date_jst) ?? 0) + count);
       }
       if (row.hour_jst >= 0 && row.hour_jst < 24) {
         result.hourlyMessages[row.hour_jst]! += count;
