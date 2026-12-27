@@ -23,12 +23,14 @@ import { WRAPPED_PAGE_COUNT, type WrappedDeps, type WrappedPageIndex, type Wrapp
 
 const MIN_WRAPPED_YEAR = 2020;
 const MAX_WRAPPED_YEAR = 2100;
-const SUMMARY_CACHE_TTL_MS = 2 * 60 * 1000;
+// 最後の操作からこの時間が過ぎるまでは、同じ集計結果を見せ続ける。
+const SUMMARY_CACHE_TTL_MS = 30 * 60 * 1000;
 const SHARE_COOLDOWN_MS = 30 * 1000;
 
-const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS);
+const summaryCache = new TtlStore<WrappedSummary>(SUMMARY_CACHE_TTL_MS, () => Date.now());
 const shareCooldown = new TtlStore<true>(SHARE_COOLDOWN_MS);
 
+// 閲覧の途中で数字が変わらないよう、最初に開いたときの集計結果をページ切替とシェアでも使う。
 async function getOrBuildWrappedSummary(
   deps: WrappedDeps,
   params: { guildId: string; userId: string; displayName: string; avatarUrl: string | null; year: number },
@@ -36,6 +38,7 @@ async function getOrBuildWrappedSummary(
   const cacheKey = `${params.guildId}:${params.userId}:${params.year}`;
   const cached = summaryCache.get(cacheKey);
   if (cached) {
+    summaryCache.touch(cacheKey);
     return { ...cached, displayName: params.displayName, avatarUrl: params.avatarUrl };
   }
   const fresh = await buildWrappedSummary(deps, params);

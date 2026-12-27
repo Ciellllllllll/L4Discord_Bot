@@ -1,3 +1,5 @@
+import { determineArchetype } from "./wrappedArchetype.js";
+import { loadArchetypeTelemetryValues } from "./wrappedArchetypeRepository.js";
 import { foldWrappedCounters, type CounterRow } from "./wrappedCounterFold.js";
 import {
   loadLegacyMessageRankCounts,
@@ -6,7 +8,7 @@ import {
   loadLegacyStampFallback,
   loadYearlyVoiceSessionsStats,
 } from "./wrappedLegacyMerge.js";
-import { computeDateStreaks, determineArchetype, formatEmojiKey } from "./wrappedStatsMath.js";
+import { computeDateStreaks, formatEmojiKey } from "./wrappedStatsMath.js";
 import type { BuzzMessageSummary, RankedEntry, WrappedDeps, WrappedSummary } from "./wrappedTypes.js";
 
 function toNum(value: unknown): number {
@@ -120,6 +122,7 @@ export async function buildWrappedSummary(
     rankRes,
     rawCountRes,
     senryuTimeout,
+    archetypeTelemetry,
   ] = await Promise.all([
     loadLegacyMessageStats({ messageLogPgPool, log, guildId, userId, year, startIso, cutoffIso }),
     loadLegacyMessageRankCounts({ messageLogPgPool, log, guildId, year, startIso, cutoffIso }),
@@ -275,6 +278,7 @@ export async function buildWrappedSummary(
       [guildId, year, userId],
     ),
     loadLegacySenryuAndTimeoutCounts({ mainPgPool, log, guildId, userId, year, startIso, endIso }),
+    loadArchetypeTelemetryValues(mainPgPool, guildId, year),
   ]);
 
   const folded = foldWrappedCounters(counterRows.rows, legacyMsg);
@@ -359,16 +363,7 @@ export async function buildWrappedSummary(
   const lateNightMessages = folded.hourlyMessages.slice(0, 5).reduce((sum, count) => sum + count, 0);
   const streaks = computeDateStreaks([...folded.activeDateSet]);
   const aiQueryCount = folded.commandMap.get("q") ?? 0;
-  const archetype = determineArchetype({
-    totalMessages,
-    totalVoiceSeconds,
-    lateNightMessages,
-    reactionsGiven: toNum(reactAgg?.given_count),
-    streamSeconds: vcSegMap.get("streaming")?.total ?? 0,
-    topGameSeconds: topGames[0]?.count ?? 0,
-    aiQueryCount,
-    typingAbandonedCount: folded.typingAbandonedCount,
-  });
+  const archetype = determineArchetype(userId, { ...archetypeTelemetry, messageCount: combinedRanks });
 
   return {
     guildId,
