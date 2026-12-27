@@ -5,6 +5,7 @@ import {
   type ModalSubmitInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { summarizeErrorForLog } from "../../core/logSafeError.js";
 import { componentCardsPayload, ephemeralComponentPayload } from "../../core/componentCard.js";
 import { isAdmin } from "../../core/permission.js";
 import { TtlStore } from "../../core/ttlStore.js";
@@ -73,7 +74,7 @@ async function requireSession(
   return session;
 }
 
-export type MessageLogsViewDeps = Pick<CoreDeps, "config" | "client" | "messageLogPgPool" | "messageAttachmentPgPool">;
+export type MessageLogsViewDeps = Pick<CoreDeps, "config" | "client" | "log" | "messageLogPgPool" | "messageAttachmentPgPool">;
 
 export async function routeMessageLogButton(interaction: ButtonInteraction, ctx: MessageLogsViewDeps): Promise<boolean> {
   const id = interaction.customId;
@@ -130,7 +131,11 @@ export async function routeMessageLogButton(interaction: ButtonInteraction, ctx:
         });
         const suffix = total > rows.length ? `（${rows.length}/${total}件を出力）` : "";
         await interaction.editReply({ content: `テキスト出力が完了しました。${suffix}`, files: [file] });
-      } catch {
+      } catch (err) {
+        ctx.log.warn(
+          { err: summarizeErrorForLog(err), guildId: session.guildId, userId: interaction.user.id, sessionId: session.id },
+          "message log export failed",
+        );
         await interaction.editReply({ content: "ログのエクスポートに失敗しました。" }).catch(() => undefined);
       }
       return true;
@@ -149,7 +154,11 @@ export async function routeMessageLogButton(interaction: ButtonInteraction, ctx:
       ctx.client.user?.id ?? "",
     );
     const payload = buildListCardsPayload(session, rows, total, totalPages);
-    await interaction.update(payload).catch(async () => {
+    await interaction.update(payload).catch(async (err) => {
+      ctx.log.warn(
+        { err: summarizeErrorForLog(err), guildId: session.guildId, userId: interaction.user.id, sessionId: session.id, action },
+        "message log list update failed",
+      );
       await interaction.reply({ content: "検索UIの更新に失敗しました。", flags: MessageFlags.Ephemeral }).catch(() => undefined);
     });
     return true;
@@ -200,7 +209,11 @@ export async function routeMessageLogButton(interaction: ButtonInteraction, ctx:
           flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
         });
       }
-    } catch {
+    } catch (err) {
+      ctx.log.warn(
+        { err: summarizeErrorForLog(err), guildId: session.guildId, userId: interaction.user.id, sessionId: session.id, logId, action },
+        "message log detail render failed",
+      );
       await interaction.reply({ content: "詳細の表示に失敗しました。", flags: MessageFlags.Ephemeral }).catch(() => undefined);
     }
     return true;
