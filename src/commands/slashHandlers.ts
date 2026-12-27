@@ -1,12 +1,9 @@
 import {
-  ChannelType,
   MessageFlags,
   type ChatInputCommandInteraction,
   type GuildMember,
-  PermissionFlagsBits,
 } from "discord.js";
 import type { BotContext } from "../bot/context.js";
-import { isAdmin } from "../core/permission.js";
 import { SLASH_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
 import { isVersionAllowed, versionBlockedMessage } from "../core/semverGate.js";
 import {
@@ -45,6 +42,7 @@ import { handleSenryuMuteCommand } from "../features/senryu/senryuMuteCommand.js
 import { handleStampRankCommand } from "../features/stamps/stampRankCommand.js";
 import { handleTicketUsersCommand } from "../features/tickets/ticketUsersCommand.js";
 import { handleGifCommand } from "../features/utilities/gifCommand.js";
+import { handleMemberCountSetup } from "../features/utilities/memberCountSetupCommand.js";
 import { startAfkDisconnectCommand } from "../features/vc/afkDisconnect.js";
 import { handleVcRankCommand } from "../features/vc/vcRankCommand.js";
 import { handleWerewolfCreate, handleWerewolfEnd } from "../features/werewolf/werewolfGame.js";
@@ -191,24 +189,4 @@ export async function handleSlashCommand(
       ctx.log.warn({ command: interaction.commandName }, "slash command not implemented (stub reply)");
       await interaction.reply({ content: STUB, flags: MessageFlags.Ephemeral });
   }
-}
-
-async function handleMemberCountSetup(
-  interaction: ChatInputCommandInteraction,
-  ctx: BotContext,
-  member: GuildMember | null,
-): Promise<void> {
-  if (!member || !isAdmin(member, ctx.config)) {
-    await interaction.reply({ content: "権限がありません。", flags: MessageFlags.Ephemeral });
-    return;
-  }
-  const guild = interaction.guild;
-  if (!guild?.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
-    await interaction.reply({ content: "BOTにチャンネル管理権限が必要です。", flags: MessageFlags.Ephemeral });
-    return;
-  }
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const cat = await guild.channels.create({ name: "Member Count", type: ChannelType.GuildCategory, reason: "member_count_setup" });
-  await guild.channels.create({ name: "総メンバー数", type: ChannelType.GuildVoice, parent: cat.id, reason: "member_count_setup" });
-  await interaction.editReply(`カテゴリとボイスチャンネルを作成しました: ${cat.name}`);
 }
