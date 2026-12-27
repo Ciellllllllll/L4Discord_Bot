@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ensurePostgresMainSchema } from "../../../core/db/postgresMainSchema.js";
 import { createPgPool, quotePgIdent } from "../../../core/db/postgres.js";
 import { getOptionalPostgresTestUrl } from "../../../test/postgresTestEnv.js";
 import type { PreviewDocument } from "./previewDocument.js";
@@ -275,11 +274,13 @@ test("v15 migration creates the constrained state table and idempotently wraps u
   assert.doesNotMatch(sql, /CURRENT_TIMESTAMP \+ interval '30 days'/i);
 });
 
-test("a newly created PostgreSQL main schema includes the common preview state table", async () => {
+test("preview state migrations create the common preview state table with GitHub support", async () => {
   const queries: string[] = [];
-  await ensurePostgresMainSchema({
+  const pool = {
     query: async (sql: string) => { queries.push(sql); return { rows: [], rowCount: 0 }; },
-  } as never);
+  } as never;
+  await migratePostgresPreviewTranslationStates(pool);
+  await migratePostgresGithubPreviewSupport(pool);
   const sql = queries.join("\n");
   assert.match(sql, /CREATE TABLE IF NOT EXISTS preview_translation_states/i);
   assert.match(sql, /CHECK \(source_kind IN \('x', 'youtube', 'steam', 'github'\)\)/i);

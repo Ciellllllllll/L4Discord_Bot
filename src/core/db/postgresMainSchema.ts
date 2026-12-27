@@ -1,5 +1,7 @@
 import type { PgQueryable } from "./postgres.js";
 
+// migration version 1（main_core_initial）は既存環境に適用済みのため、
+// 新しいテーブルや索引はこの関数に追記せず、新しい version で追加する。
 export async function ensurePostgresMainSchema(pool: PgQueryable): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS guild_settings (
@@ -200,46 +202,6 @@ export async function ensurePostgresMainSchema(pool: PgQueryable): Promise<void>
       updated_at timestamptz NOT NULL,
       PRIMARY KEY (guild_id, user_id)
     );
-
-    CREATE TABLE IF NOT EXISTS vx_twitter_preview_states (
-      message_id text PRIMARY KEY,
-      guild_id text NOT NULL,
-      channel_id text NOT NULL,
-      tweet_url text NOT NULL,
-      tweet jsonb NOT NULL,
-      translations jsonb NOT NULL,
-      expires_at timestamptz NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE INDEX IF NOT EXISTS idx_vx_twitter_preview_states_expires ON vx_twitter_preview_states (expires_at);
-
-    CREATE TABLE IF NOT EXISTS preview_translation_states (
-      message_id text PRIMARY KEY,
-      guild_id text NOT NULL,
-      channel_id text NOT NULL,
-      source_kind text NOT NULL CHECK (source_kind IN ('x', 'youtube', 'steam', 'github')),
-      source_url text NOT NULL,
-      document jsonb NOT NULL,
-      translations jsonb NOT NULL,
-      expires_at timestamptz NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE INDEX IF NOT EXISTS idx_preview_translation_states_expires ON preview_translation_states (expires_at);
-
-    CREATE TABLE IF NOT EXISTS steam_exchange_rates (
-      rate_date date NOT NULL,
-      rate numeric(12, 6),
-      status text NOT NULL CHECK (status IN ('pending', 'succeeded', 'failed')),
-      attempted_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      fetched_at timestamptz,
-      error_message text,
-      PRIMARY KEY (rate_date)
-    );
-    CREATE INDEX IF NOT EXISTS idx_steam_exchange_rates_latest
-      ON steam_exchange_rates (rate_date DESC)
-      WHERE status = 'succeeded' AND rate IS NOT NULL;
   `);
 }
 

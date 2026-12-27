@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ensurePostgresMainSchema } from "../../core/db/postgresMainSchema.js";
 import {
   STEAM_EXCHANGE_SYMBOL,
   SteamExchangeRateRepository,
+  ensurePostgresSteamExchangeRateSchema,
   parseYahooUsdJpyRate,
 } from "./steamExchangeRateRepository.js";
 
@@ -17,9 +17,9 @@ test("Yahoo Chart APIのJPY=Xから最新の有効な終値を取り出す", () 
   assert.equal(parseYahooUsdJpyRate({ chart: { result: [] } }), null);
 });
 
-test("新規 main schema の steam_exchange_rates は rate_date 単独キーで作られる", async () => {
+test("ensurePostgresSteamExchangeRateSchema の steam_exchange_rates は rate_date 単独キーで作られる", async () => {
   const queries: string[] = [];
-  await ensurePostgresMainSchema({
+  await ensurePostgresSteamExchangeRateSchema({
     query: async (sql: string) => {
       queries.push(sql);
       return { rows: [], rowCount: 0 };
