@@ -1,10 +1,12 @@
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
-import type { Channel } from "discord.js";
+import type { Channel, Message } from "discord.js";
 
 import type { Kysely } from "kysely";
 import type pino from "pino";
 import type { Database } from "../../core/db/types.js";
+import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
+import { isAdmin } from "../../core/permission.js";
 
 // タイトルは「ログ対象切り替え」（Embed 見出しとして大きく表示）。チャンネル・実行者は <#…> / <@…> でリンク表示。括弧は使わない
 
@@ -70,4 +72,58 @@ export async function trySendNologEmbedInChannel(
   } catch (e) {
     log.warn({ err: String(e) }, "nolog embed channel.send failed");
   }
+}
+
+// !nolog プレフィックスコマンドでチャンネルのログ除外設定を切り替える。
+export async function handleNologPrefixCommand(
+  message: Message,
+  ctx: Pick<CoreDeps, "config" | "db" | "log">,
+): Promise<boolean> {
+  // 実行場所と管理者権限を確認する。
+  if (!message.guildId || !message.channelId) {
+    await message.reply("ギルド内のチャンネルでのみ使用できます。");
+    return true;
+  }
+  if (!message.member) {
+    await message.reply("メンバー情報を取得できませんでした。");
+    return true;
+  }
+  if (!isAdmin(message.member, ctx.config)) {
+    await message.reply("このコマンドは管理者のみ使用できます。");
+    ctx.log.info(
+      { command: "nolog", userId: message.author.id, outcome: "not_admin" },
+      "prefix command",
+    );
+    return true;
+  }
+
+  // ログ除外設定を切り替え、結果カードを送信して元メッセージを削除する。
+  const embed = await runNologToggleAndBuildEmbed(
+    ctx.db,
+    message.guildId,
+    message.channelId,
+    message.author.id,
+  );
+  const channel = message.channel;
+  try {
+    if (channel.isTextBased() && !channel.isDMBased()) {
+      await channel.send({
+        ...componentCardsPayload([embed]),
+        allowedMentions: { users: [message.author.id] },
+      });
+    }
+    await message.delete().catch((err) => {
+      ctx.log.warn({ err: String(err) }, "nolog command message delete failed");
+    });
+  } catch (e) {
+    ctx.log.warn({ err: String(e) }, "nolog embed send failed");
+    await message
+      .reply("埋め込みの送信に失敗しました。設定は反映済みの場合があります。")
+      .catch(() => undefined);
+  }
+  ctx.log.info(
+    { command: "nolog", userId: message.author.id, channelId: message.channelId },
+    "prefix command",
+  );
+  return true;
 }
