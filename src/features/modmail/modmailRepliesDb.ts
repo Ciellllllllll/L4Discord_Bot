@@ -1,3 +1,5 @@
+import type { Selectable } from "kysely";
+import type { ModmailRepliesRow } from "../../core/db/types.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import {
@@ -16,91 +18,56 @@ export const REPLY_STATUS = {
   CANCELLED_TICKET_CLOSE: "CancelledByTicketClose",
 } as const;
 
-export type ModmailReplyRow = {
-  id: string;
-  ticket_id: string;
-  appeal_id: string | null;
-  guild_id: string;
-  user_id: string;
-  thread_id: string;
-  status: string;
-  source_message_id: string;
-  confirm_message_id: string | null;
-  author_staff_id: string;
-  approver_staff_id: string | null;
-  content: string | null;
-  fixed_reply_body: string;
-  attachment_metadata: string;
-  created_at: Date;
-  updated_at: Date;
-  approved_at: Date | null;
-  rejected_at: Date | null;
-  sent_at: Date | null;
-  failed_at: Date | null;
-  cancelled_at: Date | null;
-  cancel_reason: string | null;
-  failure_reason: string | null;
-  close_reason: string | null;
-};
-
-function asReplyRow(r: Record<string, unknown>): ModmailReplyRow {
-  return r as unknown as ModmailReplyRow;
-}
+export type ModmailReplyRow = Selectable<ModmailRepliesRow>;
 
 export async function replyById(ctx: Pick<CoreDeps, "ticketDb">, id: string): Promise<ModmailReplyRow | undefined> {
-  const row = await ctx.ticketDb.selectFrom("modmail_replies").selectAll().where("id", "=", id).executeTakeFirst();
-  return row ? asReplyRow(row as Record<string, unknown>) : undefined;
+  return await ctx.ticketDb.selectFrom("modmail_replies").selectAll().where("id", "=", id).executeTakeFirst();
 }
 
 export async function pendingReplyByTicket(ctx: Pick<CoreDeps, "ticketDb">, ticketId: string): Promise<ModmailReplyRow | undefined> {
-  const row = await ctx.ticketDb
+  return await ctx.ticketDb
     .selectFrom("modmail_replies")
     .selectAll()
     .where("ticket_id", "=", ticketId)
     .where("status", "=", REPLY_STATUS.PENDING)
     .orderBy("created_at", "desc")
     .executeTakeFirst();
-  return row ? asReplyRow(row as Record<string, unknown>) : undefined;
 }
 
 export async function allPendingReplies(ctx: Pick<CoreDeps, "ticketDb">): Promise<ModmailReplyRow[]> {
-  const rows = await ctx.ticketDb
+  return await ctx.ticketDb
     .selectFrom("modmail_replies")
     .selectAll()
     .where("status", "=", REPLY_STATUS.PENDING)
     .orderBy("created_at", "asc")
     .execute();
-  return rows.map((r) => asReplyRow(r as Record<string, unknown>));
 }
 
 export async function pendingRepliesBySource(ctx: Pick<CoreDeps, "ticketDb">, sourceMessageId: string): Promise<ModmailReplyRow[]> {
-  const rows = await ctx.ticketDb
+  return await ctx.ticketDb
     .selectFrom("modmail_replies")
     .selectAll()
     .where("source_message_id", "=", sourceMessageId)
     .where("status", "=", REPLY_STATUS.PENDING)
     .execute();
-  return rows.map((r) => asReplyRow(r as Record<string, unknown>));
 }
 
 export async function pendingRepliesByTicket(ctx: Pick<CoreDeps, "ticketDb">, ticketId: string): Promise<ModmailReplyRow[]> {
-  const rows = await ctx.ticketDb
+  return await ctx.ticketDb
     .selectFrom("modmail_replies")
     .selectAll()
     .where("ticket_id", "=", ticketId)
     .where("status", "=", REPLY_STATUS.PENDING)
     .execute();
-  return rows.map((r) => asReplyRow(r as Record<string, unknown>));
 }
 
 export async function pendingRepliesByAppealId(ctx: Pick<CoreDeps, "ticketDb">, appealId: string): Promise<ModmailReplyRow[]> {
-  const rows = await ctx.ticketDb
+  return await ctx.ticketDb
     .selectFrom("modmail_replies")
     .selectAll()
     .where("appeal_id", "=", appealId)
     .where("status", "=", REPLY_STATUS.PENDING)
     .execute();
-  return rows.map((r) => asReplyRow(r as Record<string, unknown>));
 }
 
 export async function createReplyRow(ctx: Pick<CoreDeps, "ticketDb">, input: {
