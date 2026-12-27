@@ -85,7 +85,7 @@ type YouTubeWatchPostRow = {
   created_at: Date | string;
 };
 
-type YouTubeWatcherSubscriptionPostState = {
+export type YouTubeWatcherSubscriptionPostState = {
   history: { sent: Set<string>; failed: Set<string> };
   retryablePosts: YouTubeWatcherRetryablePost[];
 };
