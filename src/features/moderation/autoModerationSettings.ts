@@ -174,12 +174,12 @@ export async function updateAutoModSettings(
     .values({
       guild_id: guildId,
       data: JSON.stringify(next) as unknown as Record<string, unknown>,
-      updated_at: nowIso() as unknown as Date,
+      updated_at: nowIso(),
     })
     .onConflict((oc) =>
       oc.column("guild_id").doUpdateSet({
         data: JSON.stringify(next) as unknown as Record<string, unknown>,
-        updated_at: nowIso() as unknown as Date,
+        updated_at: nowIso(),
       }),
     )
     .execute();

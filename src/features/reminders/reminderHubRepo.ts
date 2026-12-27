@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
+import type { Selectable } from "kysely";
 import type { RemindersRow } from "../../core/db/types.js";
 import { getReminderDb } from "./reminderDb.js";
 import { normalizeEventType, type ReminderEvType, type ReminderStoredData } from "./reminderHubTypes.js";
+
+export type ReminderRow = Selectable<RemindersRow>;
 
 // ReminderHubRepo が使う依存。
 type ReminderHubRepoDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
@@ -22,7 +25,7 @@ function getValidRecurrenceIntervalSec(recurrence: unknown): number | null {
   return Number.isFinite(sec) && sec > 0 ? sec : null;
 }
 
-function rowData(row: RemindersRow): ReminderStoredData {
+function rowData(row: ReminderRow): ReminderStoredData {
   const raw = row.data;
   let d: Record<string, unknown>;
   if (typeof raw === "string") {
@@ -41,7 +44,7 @@ function rowData(row: RemindersRow): ReminderStoredData {
   return { ev_type: ev, title, recurrence };
 }
 
-export function isRecurringReminder(row: RemindersRow): boolean {
+export function isRecurringReminder(row: ReminderRow): boolean {
   return getValidRecurrenceIntervalSec(rowData(row).recurrence) !== null;
 }
 
@@ -63,7 +66,7 @@ export type ReminderHubRowView = {
   recurrence_json: string | null;
 };
 
-function toView(row: RemindersRow): ReminderHubRowView {
+function toView(row: ReminderRow): ReminderHubRowView {
   const data = rowData(row);
   return {
     id: row.id,
@@ -112,7 +115,7 @@ export async function createReminderHubEntry(
       fire_at: input.fireAt.toISOString(),
       status: "pending",
       data: dataJson as unknown as Record<string, unknown>,
-      created_at: nowIso() as unknown as Date,
+      created_at: nowIso(),
     })
     .execute();
   return id;
@@ -136,9 +139,9 @@ export async function listActiveByType(
     .limit(200)
     .execute();
   const filtered = rows
-    .filter((row) => rowData(row as RemindersRow).ev_type === t)
+    .filter((row) => rowData(row).ev_type === t)
     .slice(0, limit);
-  return filtered.map((row) => toView(row as RemindersRow));
+  return filtered.map((row) => toView(row));
 }
 
 export async function getActiveForAuthor(
@@ -155,19 +158,19 @@ export async function getActiveForAuthor(
     .where("id", "=", id)
     .where("status", "=", "pending")
     .executeTakeFirst();
-  return row ? toView(row as RemindersRow) : null;
+  return row ? toView(row) : null;
 }
 
 export async function getReminderRowById(
   ctx: ReminderHubRepoDeps,
   id: string,
-): Promise<RemindersRow | null> {
+): Promise<ReminderRow | null> {
   const row = await rdb(ctx)
     .selectFrom("reminders")
     .selectAll()
     .where("id", "=", id)
     .executeTakeFirst();
-  return row ? (row as RemindersRow) : null;
+  return row ?? null;
 }
 
 export async function getReminderRowForAuthor(
@@ -175,7 +178,7 @@ export async function getReminderRowForAuthor(
   guildId: string,
   authorId: string,
   id: string,
-): Promise<RemindersRow | null> {
+): Promise<ReminderRow | null> {
   const row = await rdb(ctx)
     .selectFrom("reminders")
     .selectAll()
@@ -184,7 +187,7 @@ export async function getReminderRowForAuthor(
     .where("id", "=", id)
     .where("status", "=", "pending")
     .executeTakeFirst();
-  return row ? (row as RemindersRow) : null;
+  return row ?? null;
 }
 
 export async function updateReminderHubChannel(
@@ -228,7 +231,7 @@ export async function updateReminderHubContentAndChannel(
     .where("status", "=", "pending")
     .executeTakeFirst();
   if (!cur) return 0;
-  const prev = rowData(cur as RemindersRow);
+  const prev = rowData(cur);
   const nextData: ReminderStoredData = {
     ev_type: prev.ev_type,
     title: input.title,
@@ -273,7 +276,7 @@ export async function fetchDuePending(
   nowIsoStr: string,
   limit: number,
   excludeIds: readonly string[] = [],
-): Promise<RemindersRow[]> {
+): Promise<ReminderRow[]> {
   let query = rdb(ctx)
     .selectFrom("reminders")
     .selectAll()
@@ -286,7 +289,7 @@ export async function fetchDuePending(
     .orderBy("fire_at", "asc")
     .limit(limit)
     .execute();
-  return rows as RemindersRow[];
+  return rows;
 }
 
 // 即時投稿後の更新（繰り返しは基準を「今」に）
@@ -311,7 +314,7 @@ export function computeNextRecurringFireAt(
 }
 
 export function computeNextFireAtForRow(
-  row: RemindersRow,
+  row: ReminderRow,
   forceNow: boolean,
   nowMs = Date.now(),
 ): string | null {
@@ -328,7 +331,7 @@ export type ReminderDispatchUpdateResult = {
 
 export async function applyDispatchResult(
   ctx: ReminderHubRepoDeps,
-  row: RemindersRow,
+  row: ReminderRow,
   forceNow: boolean,
   db = rdb(ctx),
   fixedNextFireAt?: string | null,
@@ -367,7 +370,7 @@ export async function applyDispatchResult(
 
 export async function cancelUndeliverableReminder(
   ctx: ReminderHubRepoDeps,
-  row: RemindersRow,
+  row: ReminderRow,
   db = rdb(ctx),
 ): Promise<number> {
   const result = await db
@@ -380,7 +383,7 @@ export async function cancelUndeliverableReminder(
   return Number(result.numUpdatedRows ?? 0);
 }
 
-export function reminderRowStoredData(row: RemindersRow): ReminderStoredData {
+export function reminderRowStoredData(row: ReminderRow): ReminderStoredData {
   return rowData(row);
 }
 

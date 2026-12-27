@@ -44,7 +44,7 @@ export async function incrementStampUsages(
   }
 
   // 大量の絵文字でもパラメータ数が PostgreSQL の上限を超えないよう、件数ごとに分けて送る
-  const now = nowIso() as unknown as Date;
+  const now = nowIso();
   const entries = [...byId.values()];
   for (let start = 0; start < entries.length; start += STAMP_USAGE_UPSERT_CHUNK_SIZE) {
     const chunk = entries.slice(start, start + STAMP_USAGE_UPSERT_CHUNK_SIZE);

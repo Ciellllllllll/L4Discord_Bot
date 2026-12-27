@@ -29,8 +29,8 @@ export async function createSession(
       action: input.action,
       payload: JSON.stringify(input.payload) as unknown as Record<string, unknown>,
       executor_user_id: input.executorUserId ?? null,
-      expires_at: expiresIso as unknown as Date,
-      created_at: createdIso as unknown as Date,
+      expires_at: expiresIso,
+      created_at: createdIso,
     })
     .execute();
 }
@@ -45,12 +45,12 @@ export async function getSession(
   action: string;
   executor_user_id: string | null;
 } | null> {
-  const currentIso = nowIso();
+  const currentTime = new Date();
   const row = await db
     .selectFrom("interaction_sessions")
     .selectAll()
     .where("id", "=", id)
-    .where("expires_at", ">", currentIso as unknown as Date)
+    .where("expires_at", ">", currentTime)
     .executeTakeFirst();
   if (!row) return null;
   const p = row.payload;

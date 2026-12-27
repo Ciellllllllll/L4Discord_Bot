@@ -6,6 +6,7 @@
  * DB 更新完了前にプロセスが再起動すると状態が失われ、再起動後に最大1回の重複送信が発生しうる。
  * シャットダウン時は未反映の更新が残っていれば件数と ID を warn ログへ出力する。
  */
+import type { Selectable } from "kysely";
 import type { RemindersRow } from "../../core/db/types.js";
 
 export type ReminderRetryState = {
@@ -17,7 +18,7 @@ export type ReminderRetryState = {
 export type PendingDispatchAction = "delivered" | "skip" | "cancel";
 
 export type PendingDispatchUpdate = {
-  row: RemindersRow;
+  row: Selectable<RemindersRow>;
   fireAt: string;
   forceNow: boolean;
   action: PendingDispatchAction;
@@ -72,7 +73,7 @@ export function getBackoffExcludedReminderIds(nowMs: number): string[] {
 }
 
 export function recordPendingDispatchUpdate(
-  row: RemindersRow,
+  row: Selectable<RemindersRow>,
   forceNow: boolean,
   action: PendingDispatchAction = "delivered",
   nextFireAt: string | null = null,

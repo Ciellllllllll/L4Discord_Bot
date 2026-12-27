@@ -26,7 +26,7 @@ export async function insertDetecterIncident(
       action_type: incident.actionType,
       reason: incident.reason,
       appeal_ticket_id: null,
-      created_at: nowIso() as unknown as Date,
+      created_at: nowIso(),
     })
     .returning("id")
     .executeTakeFirst();

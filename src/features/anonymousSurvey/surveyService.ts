@@ -128,14 +128,14 @@ async function upsertUserState(
       guild_id: guildId,
       user_id: userId,
       last_action: action,
-      next_prompt_at: iso(nextPromptAt) as unknown as Date,
-      updated_at: iso(now) as unknown as Date,
+      next_prompt_at: iso(nextPromptAt),
+      updated_at: iso(now),
     })
     .onConflict((oc) =>
       oc.columns(["guild_id", "user_id"]).doUpdateSet({
         last_action: action,
-        next_prompt_at: iso(nextPromptAt) as unknown as Date,
-        updated_at: iso(now) as unknown as Date,
+        next_prompt_at: iso(nextPromptAt),
+        updated_at: iso(now),
       }),
     )
     .execute();
@@ -217,7 +217,7 @@ export async function recordAnonymousSurveyAnswer(
         rating: answer.rating,
         improvement,
         bug_report: bugReport,
-        created_at: iso(now) as unknown as Date,
+        created_at: iso(now),
       })
       .execute();
     await upsertUserState(trx, guildId, userId, "answer", nextPromptAfterAnswer(now), now);
@@ -300,14 +300,14 @@ export async function consumeAnonymousSurveySession(
   userId: string,
   action: AnonymousSurveySessionAction = "slashGate",
 ): Promise<AnonymousSurveySessionPayload & { guildId: string; executorUserId: string | null } | null> {
-  const nowIso = iso(new Date());
+  const now = new Date();
   const row = await db
     .deleteFrom("interaction_sessions")
     .where("id", "=", sessionId)
     .where("domain", "=", "anonymousSurvey")
     .where("action", "=", action)
     .where("executor_user_id", "=", userId)
-    .where("expires_at", ">", nowIso as unknown as Date)
+    .where("expires_at", ">", now)
     .returning(["payload", "guild_id", "executor_user_id"])
     .executeTakeFirst();
   if (!row) return null;

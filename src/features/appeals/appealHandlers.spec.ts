@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ButtonInteraction, ModalSubmitInteraction } from "discord.js";
+import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
 import { APPEAL_REVIEW_PREFIX, APPEAL_REVIEW_THREAD_PREFIX, APPEAL_SUBMIT_PREFIX } from "./appealConstants.js";
 import { handleAppealReviewButton, handleAppealSubmitModal } from "./appealHandlers.js";
@@ -11,7 +12,7 @@ import { createPendingAppealStartContext, getPendingAppealStartContext } from ".
 type Deps = Parameters<typeof handleAppealSubmitModal>[1];
 
 // 操作の順番を events に記録する、申請1件分の作り物の依存を組み立てる。
-function createHarness(initialRow?: Partial<AppealsRow>) {
+function createHarness(initialRow?: Partial<Selectable<AppealsRow>>) {
   const events: string[] = [];
   const replies: string[] = [];
   const row = {
@@ -21,11 +22,11 @@ function createHarness(initialRow?: Partial<AppealsRow>) {
     created_at: new Date(0), updated_at: new Date(0),
     reviewer_id: null, review_note: null, review_message_id: null, hold_thread_id: null,
     ...initialRow,
-  } as AppealsRow;
+  } as Selectable<AppealsRow>;
 
   const ticketDb = {
     insertInto: () => ({
-      values: (values: Partial<AppealsRow>) => ({
+      values: (values: Partial<Selectable<AppealsRow>>) => ({
         execute: async () => {
           events.push("insert");
           Object.assign(row, values);
@@ -36,7 +37,7 @@ function createHarness(initialRow?: Partial<AppealsRow>) {
       selectAll: () => ({ where: () => ({ executeTakeFirst: async () => ({ ...row }) }) }),
     }),
     updateTable: () => ({
-      set: (patch: Partial<AppealsRow>) => ({
+      set: (patch: Partial<Selectable<AppealsRow>>) => ({
         where: () => ({
           execute: async () => {
             events.push(`update:${Object.keys(patch).filter((key) => key !== "updated_at").join(",")}`);

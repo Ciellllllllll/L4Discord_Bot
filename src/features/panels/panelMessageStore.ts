@@ -73,7 +73,7 @@ export async function insertPanelMessageRow(
       channel_id: channelId,
       message_id: "",
       data: JSON.stringify(serializePanelState(data)) as unknown as Record<string, unknown>,
-      created_at: nowIso() as unknown as Date,
+      created_at: nowIso(),
     })
     .execute();
   return id;

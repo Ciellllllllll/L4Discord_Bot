@@ -103,8 +103,8 @@ export async function insertOpenPollFlow(
       status: "open",
       state: JSON.stringify(flow.state) as unknown as Record<string, unknown>,
       ends_at: null,
-      created_at: nowIso() as unknown as Date,
-      updated_at: nowIso() as unknown as Date,
+      created_at: nowIso(),
+      updated_at: nowIso(),
       state_revision: 0,
     })
     .execute();

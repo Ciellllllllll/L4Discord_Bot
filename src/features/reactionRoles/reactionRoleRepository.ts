@@ -45,7 +45,7 @@ export async function insertEntry(
       title: entry.title,
       description: entry.description,
       roles_json: JSON.stringify(entry.roles),
-      created_at: nowIso() as unknown as Date,
+      created_at: nowIso(),
     })
     .execute();
 }

@@ -12,6 +12,7 @@ import {
 } from "../../core/discordErrors.js";
 
 import type { CoreDeps } from "../../core/deps.js";
+import type { Selectable } from "kysely";
 import type { RemindersRow } from "../../core/db/types.js";
 import { EVENT_META, normalizeEventType, type ReminderEvType } from "./reminderHubTypes.js";
 import { reminderRowStoredData } from "./reminderHubRepo.js";
@@ -94,7 +95,7 @@ function shouldFallbackToDmOnChannelError(error: unknown): boolean {
   return isNonTransientDiscordApi4xx(error);
 }
 
-export async function sendReminderHubMessage(ctx: ReminderHubSendDeps, row: RemindersRow): Promise<ReminderSendResult> {
+export async function sendReminderHubMessage(ctx: ReminderHubSendDeps, row: Selectable<RemindersRow>): Promise<ReminderSendResult> {
   const data = reminderRowStoredData(row);
   const ev = normalizeEventType(data.ev_type);
   const label = EVENT_META[ev].label;
@@ -143,7 +144,7 @@ export async function sendReminderHubMessage(ctx: ReminderHubSendDeps, row: Remi
 
 async function dmFallback(
   ctx: ReminderHubSendDeps,
-  row: RemindersRow,
+  row: Selectable<RemindersRow>,
   payload: ReturnType<typeof componentCardsPayload> & { allowedMentions: { parse: never[] } },
   channelError: unknown,
 ): Promise<ReminderSendResult> {
