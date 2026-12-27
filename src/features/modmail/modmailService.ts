@@ -10,6 +10,7 @@ import {
   type User,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { summarizeErrorForLog } from "../../core/logSafeError.js";
 import {
   attachmentMetaToJson,
   buildForwardDmFiles,
@@ -153,7 +154,11 @@ export async function createStaffThread(
   const parentId = resolveModmailParentChannelId(ctx.config);
   if (!parentId) return null;
 
-  const parent = guild.channels.cache.get(parentId) ?? (await guild.channels.fetch(parentId).catch(() => null));
+  const logFailure = (stage: string) => (err: unknown): null => {
+    ctx.log.warn({ err: summarizeErrorForLog(err), modmailId: row.id, guildId: guild.id, stage }, `modmail staff thread ${stage} failed`);
+    return null;
+  };
+  const parent = guild.channels.cache.get(parentId) ?? (await guild.channels.fetch(parentId).catch(logFailure("parent_channel_fetch")));
   if (!parent) return null;
 
   const data = parseModmailRowData(row.data);
@@ -168,16 +173,16 @@ export async function createStaffThread(
 
   if (parent.type === ChannelType.GuildText || parent.type === ChannelType.GuildAnnouncement) {
     if (!parent.isTextBased()) return null;
-    const seed = await parent.send({ content: `お問い合わせ #${code}`, allowedMentions: { parse: [] } }).catch(() => null);
+    const seed = await parent.send({ content: `お問い合わせ #${code}`, allowedMentions: { parse: [] } }).catch(logFailure("seed_send"));
     if (!seed) return null;
 
-    const thread = await seed.startThread({ name: tname, autoArchiveDuration: 1440, reason: "modmail ticket" }).catch(() => null);
+    const thread = await seed.startThread({ name: tname, autoArchiveDuration: 1440, reason: "modmail ticket" }).catch(logFailure("start_thread"));
     await seed.delete().catch(() => undefined);
     if (!thread?.isTextBased()) {
       if (thread) await compensateStaffThread(ctx, thread);
       return null;
     }
-    const summaryMessage = await (thread as RelayChannel).send(summaryPayload).catch(() => null);
+    const summaryMessage = await (thread as RelayChannel).send(summaryPayload).catch(logFailure("summary_send"));
     if (!summaryMessage) {
       await compensateStaffThread(ctx, thread);
       return null;
@@ -196,14 +201,12 @@ export async function createStaffThread(
   }
 
   if (parent.type === ChannelType.GuildForum) {
-    const thread = await parent.threads
-      .create({ name: tname, autoArchiveDuration: 1440, reason: "modmail ticket", message: summaryPayload })
-      .catch(() => null);
+    const thread = await parent.threads.create({ name: tname, autoArchiveDuration: 1440, reason: "modmail ticket", message: summaryPayload }).catch(logFailure("forum_thread_create"));
     if (!thread?.isTextBased()) {
       if (thread) await compensateStaffThread(ctx, thread);
       return null;
     }
-    const starter = await thread.fetchStarterMessage().catch(() => null);
+    const starter = await thread.fetchStarterMessage().catch(logFailure("starter_message_fetch"));
     if (!starter) {
       await compensateStaffThread(ctx, thread);
       return null;
@@ -333,7 +336,10 @@ export async function createTicketFromIntakeForm(
     return { ok: false, message: "サーバー内の「お問い合わせを始める」から相談を開始してください。" };
   }
 
-  const guild = await ctx.client.guilds.fetch(gid).catch(() => null);
+  const guild = await ctx.client.guilds.fetch(gid).catch((err) => {
+    ctx.log.warn({ err: summarizeErrorForLog(err), guildId: gid, userId: uid }, "modmail guild fetch failed for modal intake");
+    return null;
+  });
   if (!guild) {
     void logModmailEvent(ctx, "ERROR", { guild_id: gid, user_id: uid, content: normalizedBody, failure_reason: "guild_not_found_for_modal_intake" });
     return { ok: false, message: "サーバー情報の取得に失敗しました。時間をおいて再度お試しください。" };
@@ -349,7 +355,8 @@ export async function createTicketFromIntakeForm(
       firstDmMessageId: null,
       source: "modal_intake",
     });
-  } catch {
+  } catch (err) {
+    ctx.log.warn({ err: summarizeErrorForLog(err), guildId: gid, userId: uid }, "modmail ticket skeleton insert failed");
     return { ok: false, message: "チケット作成に失敗しました。時間をおいて再度お試しください。" };
   }
 
@@ -359,7 +366,10 @@ export async function createTicketFromIntakeForm(
     return { ok: false, message: "チケット作成に失敗しました。時間をおいて再度お試しください。" };
   }
 
-  const created = await createStaffThread(ctx, guild, row).catch(() => null);
+  const created = await createStaffThread(ctx, guild, row).catch((err) => {
+    ctx.log.warn({ err: summarizeErrorForLog(err), modmailId: mmId, guildId: gid, userId: uid }, "modmail staff thread creation failed");
+    return null;
+  });
   if (!created) {
     await deleteModmailSkeletonBestEffort(ctx, mmId);
     void logModmailEvent(ctx, "ERROR", { ticket_id: mmId, guild_id: gid, user_id: uid, content: normalizedBody, failure_reason: "create_staff_thread_failed" });
