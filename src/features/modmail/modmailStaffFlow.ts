@@ -186,6 +186,86 @@ export async function cancelPendingRepliesByAppeal(ctx: Pick<CoreDeps, "ticketDb
   }
 }
 
+type ApprovedReplyTarget = {
+  targetId: string;
+  userId: string;
+  eventPayload: { appeal_id: string } | { ticket_id: string };
+};
+
+// 承認済み返信のステータス更新、DM 送信、確認メッセージ更新、イベント記録をまとめて行う。
+async function approveAndSendModmailReply(
+  ctx: Pick<CoreDeps, "ticketDb" | "log" | "client">,
+  reply: ModmailReplyRow,
+  staffId: string,
+  confirmInteractionMessage: Message | null,
+  target: ApprovedReplyTarget,
+): Promise<{ ok: boolean; message: string }> {
+  // ステータスを保留中から承認・送信済みへ原子的に更新する。
+  const approvedAt = nowIso();
+  const updatedCount = await updateReplyStatus(
+    ctx,
+    reply.id,
+    REPLY_STATUS.PENDING,
+    REPLY_STATUS.APPROVED_SENT,
+    {
+      approver_staff_id: staffId,
+      approved_at: approvedAt,
+      sent_at: approvedAt,
+    },
+  );
+  if (updatedCount === 0) {
+    return { ok: false, message: "この返信予約は既に処理済みです。" };
+  }
+
+  // イベント記録は非同期で行い、ログ失敗で DM 送信を止めない。
+  void logModmailEvent(ctx, "REPLY_APPROVED", { reply_id: reply.id, ...target.eventPayload });
+
+  // ユーザーへ DM を送信する（添付取得の失敗は注記として本文末尾へ添える）。
+  let dmError: unknown = null;
+  try {
+    const user = await ctx.client.users.fetch(target.userId);
+    const forwarded = await buildForwardDmFiles(reply.attachment_metadata);
+    const failedNote =
+      forwarded.failed.length > 0
+        ? `\n\n一部の添付は直接転送できなかったためリンクを共有します:\n${forwarded.failed.slice(0, 5).join("\n")}`
+        : "";
+    await user.send({
+      ...componentCardsPayload(
+        [
+          new ComponentCardBuilder()
+            .setTitle("お問い合わせ返信")
+            .setDescription(`${reply.fixed_reply_body || "(本文なし)"}${failedNote}`)
+            .setFooter({ text: "返信するボタン、または !send 本文 で返信できます。" })
+            .setTimestamp(new Date()),
+        ],
+        [buildModmailUserReplyRow(target.targetId, target.userId)],
+      ),
+      files: forwarded.files,
+    });
+  } catch (error) {
+    dmError = error;
+  }
+
+  // DM 送信に失敗した場合は FAILED へ戻し、確認メッセージとイベントを更新する。
+  if (dmError) {
+    const failedAt = nowIso();
+    await updateReplyStatus(ctx, reply.id, REPLY_STATUS.APPROVED_SENT, REPLY_STATUS.FAILED, {
+      failed_at: failedAt,
+      failure_reason: String(dmError),
+    });
+    await editModmailConfirmMessage(ctx, reply, "送信失敗", confirmInteractionMessage);
+    // 失敗ログの記録は待たずに結果を返す。
+    void logModmailEvent(ctx, "REPLY_SEND_FAILED", { reply_id: reply.id, err: String(dmError) });
+    return { ok: false, message: "ユーザーへの DM 送信に失敗しました。" };
+  }
+
+  // 送信成功時は確認メッセージとイベントを更新して完了を返す。
+  await editModmailConfirmMessage(ctx, reply, "送信済み", confirmInteractionMessage);
+  // 成功ログの記録は待たずに結果を返す。
+  void logModmailEvent(ctx, "REPLY_SENT", { reply_id: reply.id, ...target.eventPayload });
+  return { ok: true, message: "送信しました。" };
+}
+
 export async function approveModmailReply(
   ctx: Pick<CoreDeps, "ticketDb" | "log" | "client">,
   replyId: string,
@@ -208,55 +288,11 @@ export async function approveModmailReply(
       return { ok: false, message: "この異議申し立ては保留中ではありません。" };
     }
 
-    const at = nowIso();
-    const ok = await updateReplyStatus(ctx, reply.id, REPLY_STATUS.PENDING, REPLY_STATUS.APPROVED_SENT, {
-      approver_staff_id: staffId,
-      approved_at: at,
-      sent_at: at,
+    return approveAndSendModmailReply(ctx, reply, staffId, confirmInteractionMessage, {
+      targetId: appeal.id,
+      userId: appeal.user_id,
+      eventPayload: { appeal_id: appeal.id },
     });
-    if (ok === 0) return { ok: false, message: "この返信予約は既に処理済みです。" };
-
-    void logModmailEvent(ctx, "REPLY_APPROVED", { reply_id: reply.id, appeal_id: appeal.id });
-
-    let dmErr: unknown = null;
-    try {
-      const user = await ctx.client.users.fetch(appeal.user_id);
-      const forwarded = await buildForwardDmFiles(reply.attachment_metadata);
-      const failedNote =
-        forwarded.failed.length > 0
-          ? `\n\n一部の添付は直接転送できなかったためリンクを共有します:\n${forwarded.failed.slice(0, 5).join("\n")}`
-          : "";
-      await user.send({
-        ...componentCardsPayload(
-          [
-            new ComponentCardBuilder()
-            .setTitle("お問い合わせ返信")
-            .setDescription(`${reply.fixed_reply_body || "(本文なし)"}${failedNote}`)
-            .setFooter({ text: "返信するボタン、または !send 本文 で返信できます。" })
-            .setTimestamp(new Date()),
-          ],
-          [buildModmailUserReplyRow(appeal.id, appeal.user_id)],
-        ),
-        files: forwarded.files,
-      });
-    } catch (e) {
-      dmErr = e;
-    }
-
-    if (dmErr) {
-      const ft = nowIso();
-      await updateReplyStatus(ctx, reply.id, REPLY_STATUS.APPROVED_SENT, REPLY_STATUS.FAILED, {
-        failed_at: ft,
-        failure_reason: String(dmErr),
-      });
-      await editModmailConfirmMessage(ctx, reply, "送信失敗", confirmInteractionMessage);
-      void logModmailEvent(ctx, "REPLY_SEND_FAILED", { reply_id: reply.id, err: String(dmErr) });
-      return { ok: false, message: "ユーザーへの DM 送信に失敗しました。" };
-    }
-
-    await editModmailConfirmMessage(ctx, reply, "送信済み", confirmInteractionMessage);
-    void logModmailEvent(ctx, "REPLY_SENT", { reply_id: reply.id, appeal_id: appeal.id });
-    return { ok: true, message: "送信しました。" };
   }
 
   const ticket = await getModmailTicketRow(ctx, reply.ticket_id);
@@ -270,55 +306,11 @@ export async function approveModmailReply(
     return { ok: false, message: "チケットがクローズされています。" };
   }
 
-  const at = nowIso();
-  const ok = await updateReplyStatus(ctx, reply.id, REPLY_STATUS.PENDING, REPLY_STATUS.APPROVED_SENT, {
-    approver_staff_id: staffId,
-    approved_at: at,
-    sent_at: at,
+  return approveAndSendModmailReply(ctx, reply, staffId, confirmInteractionMessage, {
+    targetId: ticket.id,
+    userId: ticket.user_id,
+    eventPayload: { ticket_id: ticket.id },
   });
-  if (ok === 0) return { ok: false, message: "この返信予約は既に処理済みです。" };
-
-  void logModmailEvent(ctx, "REPLY_APPROVED", { reply_id: reply.id, ticket_id: ticket.id });
-
-  let dmErr: unknown = null;
-  try {
-    const user = await ctx.client.users.fetch(ticket.user_id);
-    const forwarded = await buildForwardDmFiles(reply.attachment_metadata);
-    const failedNote =
-      forwarded.failed.length > 0
-        ? `\n\n一部の添付は直接転送できなかったためリンクを共有します:\n${forwarded.failed.slice(0, 5).join("\n")}`
-        : "";
-    await user.send({
-      ...componentCardsPayload(
-        [
-          new ComponentCardBuilder()
-          .setTitle("お問い合わせ返信")
-          .setDescription(`${reply.fixed_reply_body || "(本文なし)"}${failedNote}`)
-          .setFooter({ text: "返信するボタン、または !send 本文 で返信できます。" })
-          .setTimestamp(new Date()),
-        ],
-        [buildModmailUserReplyRow(ticket.id, ticket.user_id)],
-      ),
-      files: forwarded.files,
-    });
-  } catch (e) {
-    dmErr = e;
-  }
-
-  if (dmErr) {
-    const ft = nowIso();
-    await updateReplyStatus(ctx, reply.id, REPLY_STATUS.APPROVED_SENT, REPLY_STATUS.FAILED, {
-      failed_at: ft,
-      failure_reason: String(dmErr),
-    });
-    await editModmailConfirmMessage(ctx, reply, "送信失敗", confirmInteractionMessage);
-    void logModmailEvent(ctx, "REPLY_SEND_FAILED", { reply_id: reply.id, err: String(dmErr) });
-    return { ok: false, message: "ユーザーへの DM 送信に失敗しました。" };
-  }
-
-  await editModmailConfirmMessage(ctx, reply, "送信済み", confirmInteractionMessage);
-  void logModmailEvent(ctx, "REPLY_SENT", { reply_id: reply.id, ticket_id: ticket.id });
-  return { ok: true, message: "送信しました。" };
 }
 
 export async function rejectModmailReply(
