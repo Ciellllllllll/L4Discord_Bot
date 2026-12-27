@@ -1,5 +1,6 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { isAdmin } from "../../core/permission.js";
 import {
   canPromptAnonymousSurvey,
@@ -17,7 +18,7 @@ type AnonymousSurveyPromptOptions = {
 };
 
 export async function promptAnonymousSurvey(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: SurveyGateDeps,
   member: GuildMember | null,
   options: AnonymousSurveyPromptOptions = {},
@@ -43,7 +44,7 @@ export async function promptAnonymousSurvey(
 
 // 匿名アンケート: 開発用に、権限と間隔の制限を無視してアンケートを表示するコマンド。
 export async function handleDebugSurveyCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: SurveyGateDeps,
   member: GuildMember | null,
 ): Promise<void> {

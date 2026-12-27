@@ -1,10 +1,10 @@
 import {
   MessageFlags,
   PermissionFlagsBits,
-  type ChatInputCommandInteraction,
   type PermissionsBitField,
   type GuildMember,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { PostgresModelTrackerRepository } from "./modelTrackerRepository.js";
@@ -14,7 +14,7 @@ type ModelTrackerCommandDeps = Pick<CoreDeps, "config" | "mainPgPool">;
 
 /** /model_tracker の入口。通知先・会社ごとのロール・設定の表示を扱う（管理者だけ）。 */
 export async function handleModelTrackerCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: ModelTrackerCommandDeps,
   member: GuildMember | null,
 ): Promise<void> {
@@ -60,7 +60,7 @@ export function missingNotificationPermissions(
 }
 
 async function handleOn(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   repo: PostgresModelTrackerRepository,
   guildId: string,
 ): Promise<void> {
@@ -89,7 +89,7 @@ async function handleOn(
 }
 
 async function handleOff(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   repo: PostgresModelTrackerRepository,
   guildId: string,
 ): Promise<void> {
@@ -101,7 +101,7 @@ async function handleOff(
 }
 
 async function handleRole(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   repo: PostgresModelTrackerRepository,
   guildId: string,
 ): Promise<void> {
@@ -130,7 +130,7 @@ async function handleRole(
 }
 
 async function handleStatus(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   repo: PostgresModelTrackerRepository,
   guildId: string,
 ): Promise<void> {

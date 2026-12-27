@@ -1,10 +1,10 @@
-import type { ChatInputCommandInteraction } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { listTopStampUsers } from "./stampUsageStore.js";
 
 // スタンプ利用ランキングを表示するコマンド。
-export async function handleStampRankCommand(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "db">): Promise<void> {
+export async function handleStampRankCommand(interaction: SlashCommandInteraction, ctx: Pick<CoreDeps, "db">): Promise<void> {
   await interaction.deferReply();
   const rows = await listTopStampUsers(ctx, interaction.guildId!);
   if (rows.length === 0) {

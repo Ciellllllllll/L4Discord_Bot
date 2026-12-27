@@ -9,9 +9,9 @@ import {
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { randomUUID } from "node:crypto";
 import type { CoreDeps } from "../../core/deps.js";
 import type { AiProviderRouter } from "./aiProviderRouter.js";
@@ -134,7 +134,7 @@ function buildModal(prefill?: PromptConditions): ModalBuilder {
     );
 }
 
-export async function showCreatePromptModal(interaction: ChatInputCommandInteraction): Promise<void> {
+export async function showCreatePromptModal(interaction: SlashCommandInteraction): Promise<void> {
   await interaction.showModal(buildModal());
 }
 

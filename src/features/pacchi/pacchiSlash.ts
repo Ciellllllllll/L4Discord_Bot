@@ -1,15 +1,13 @@
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
-import {
-  type ChatInputCommandInteraction,
-} from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 
 // pacchi スラッシュコマンドが使う依存。
 type PacchiSlashDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 
 
 export async function handlePacchiHelp(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   _ctx: PacchiSlashDeps,
 ): Promise<void> {
   const embed = new ComponentCardBuilder()

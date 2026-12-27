@@ -2,15 +2,15 @@ import {
   ChannelType,
   MessageFlags,
   PermissionFlagsBits,
-  type ChatInputCommandInteraction,
   type GuildMember,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 
 // /member_count_setup でメンバー数表示用のカテゴリとボイスチャンネルを作成する。
 export async function handleMemberCountSetup(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config">,
   member: GuildMember | null,
 ): Promise<void> {

@@ -7,9 +7,9 @@ import {
   MessageFlags,
   PermissionFlagsBits,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type GuildMember,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 
 // AfkDisconnect が使う依存。
@@ -142,7 +142,7 @@ async function sendAfkModLog(
 }
 
 export async function startAfkDisconnectCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   _ctx: AfkDisconnectDeps,
 ): Promise<void> {
   const guild = interaction.guild;

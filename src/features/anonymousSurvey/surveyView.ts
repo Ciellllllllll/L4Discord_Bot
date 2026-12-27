@@ -1,4 +1,5 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown, type ButtonInteraction, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown, type ButtonInteraction, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { ComponentCardBuilder, componentCardsPayload, ephemeralComponentPayload } from "../../core/componentCard.js";
@@ -73,7 +74,7 @@ export function buildAnonymousSurveyViewMessage(view: AnonymousSurveyView) {
   return componentCardsPayload([card]);
 }
 
-function memberFromInteraction(interaction: ChatInputCommandInteraction | ButtonInteraction): GuildMember | null {
+function memberFromInteraction(interaction: SlashCommandInteraction | ButtonInteraction): GuildMember | null {
   return interaction.member && "roles" in interaction.member ? interaction.member as GuildMember : null;
 }
 
@@ -84,7 +85,7 @@ function accessDeniedPayload() {
 }
 
 export async function handleAnonymousSurveyViewCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: SurveyViewDeps,
   member: GuildMember | null,
 ): Promise<void> {

@@ -4,9 +4,9 @@ import {
   ButtonBuilder,
   ButtonStyle,
   MessageFlags,
-  type ChatInputCommandInteraction,
   type GuildMember,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { AiChatResult, AiProviderRouter } from "./aiProviderRouter.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
@@ -27,7 +27,7 @@ const Q_FAILED_MESSAGE = "AI への問い合わせに失敗しました。しば
 const inFlightQUsers = new Set<string>();
 
 export async function handleThinkingCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "db">,
   member: GuildMember | null,
 ): Promise<void> {
@@ -46,7 +46,7 @@ export async function handleThinkingCommand(
   });
 }
 
-export async function handleR18Command(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "db">): Promise<void> {
+export async function handleR18Command(interaction: SlashCommandInteraction, ctx: Pick<CoreDeps, "db">): Promise<void> {
   const enabled = interaction.options.getBoolean("enabled", true);
   await setAiR18Enabled(ctx, interaction.guildId!, interaction.user.id, enabled);
   await interaction.reply({
@@ -57,7 +57,7 @@ export async function handleR18Command(interaction: ChatInputCommandInteraction,
 
 // /show_prompt: 本人のプロンプトを、適用ボタン付きで表示する。
 // 適用ボタンは表示中の本文をそのまま使うため、本文を見出しと別のテキスト部品に入れる。
-export async function handleShowPromptCommand(interaction: ChatInputCommandInteraction, ctx: AiQueryServiceDeps): Promise<void> {
+export async function handleShowPromptCommand(interaction: SlashCommandInteraction, ctx: AiQueryServiceDeps): Promise<void> {
   const svc = new AiQueryService(ctx);
   const prompt = svc.loadUserPrompt(interaction.user.id, interaction.user.username);
   const card = new ComponentCardBuilder()
@@ -84,7 +84,7 @@ export type HandleQCommandDeps = {
 };
 
 async function sendQFailureReply(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "log">,
   content: string,
   options: { answerSent?: boolean } = {},
@@ -122,7 +122,7 @@ async function sendQFailureReply(
 }
 
 export async function handleQCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: AiQueryServiceDeps,
   deps: HandleQCommandDeps = {},
 ): Promise<void> {
@@ -153,7 +153,7 @@ export async function handleQCommand(
     const trackedInteraction = new Proxy(interaction, {
       get(target, prop, receiver) {
         if (prop === "editReply") {
-          return async (...args: Parameters<ChatInputCommandInteraction["editReply"]>) => {
+          return async (...args: Parameters<SlashCommandInteraction["editReply"]>) => {
             const result = await target.editReply(...args);
             answerSent = true;
             return result;
@@ -212,7 +212,7 @@ export function buildAiPingReply(
   };
 }
 
-export async function handlePingCommand(interaction: ChatInputCommandInteraction, ctx: Pick<CoreDeps, "config" | "db" | "log"> & { aiRouter: AiProviderRouter }): Promise<void> {
+export async function handlePingCommand(interaction: SlashCommandInteraction, ctx: Pick<CoreDeps, "config" | "db" | "log"> & { aiRouter: AiProviderRouter }): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const worker = ctx.config.JAPANESE_WORKER_ENABLED
     ? await checkJapaneseWorkerHealth({
@@ -291,7 +291,7 @@ function effectiveRouteLabel(status: Awaited<ReturnType<AiProviderRouter["getSta
 }
 
 export async function handleSwitch(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config"> & { aiRouter: AiProviderRouter },
   member: GuildMember | null,
 ): Promise<void> {

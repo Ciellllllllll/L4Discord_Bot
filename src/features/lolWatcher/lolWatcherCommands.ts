@@ -1,9 +1,9 @@
 import {
   MessageFlags,
-  type ChatInputCommandInteraction,
   type GuildMember,
   type Message,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
 import { createLolWatcherRepository } from "./lolWatcherRepository.js";
@@ -23,7 +23,7 @@ function scanSummary(result: Awaited<ReturnType<typeof scanLolWatcher>>): string
 }
 
 async function ensureLolWatcherAdmin(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<boolean> {
@@ -33,7 +33,7 @@ async function ensureLolWatcherAdmin(
 }
 
 export async function handleLolWatchCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<void> {
@@ -123,7 +123,7 @@ export async function handleLolWatchCommand(
 }
 
 export async function handleLolAdminAddCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<void> {
@@ -152,7 +152,7 @@ export async function handleLolAdminAddCommand(
 }
 
 export async function handleLolAdminRemoveCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "log" | "mainPgPool">,
   member: GuildMember | null,
 ): Promise<void> {

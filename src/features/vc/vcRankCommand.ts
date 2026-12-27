@@ -1,9 +1,9 @@
-import type { ChatInputCommandInteraction } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { VcRankingRepository } from "../../adapters/legacyDb/vcRankingRepository.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 
 // VC滞在ランキングを表示するコマンド。
-export async function handleVcRankCommand(interaction: ChatInputCommandInteraction, ctx: { vcRanking: VcRankingRepository }): Promise<void> {
+export async function handleVcRankCommand(interaction: SlashCommandInteraction, ctx: { vcRanking: VcRankingRepository }): Promise<void> {
   await interaction.deferReply();
   const period = interaction.options.getString("period", true) as "day" | "week" | "month" | "all";
   const rows = await ctx.vcRanking.getRanking(interaction.guildId!, period);

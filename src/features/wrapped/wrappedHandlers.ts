@@ -4,10 +4,10 @@ import {
   PermissionFlagsBits,
   type ButtonBuilder,
   type ButtonInteraction,
-  type ChatInputCommandInteraction,
   type GuildMember,
   type StringSelectMenuInteraction,
 } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { isAdmin } from "../../core/permission.js";
 import { TtlStore } from "../../core/ttlStore.js";
 import { buildWrappedSummary } from "./wrappedAggregator.js";
@@ -69,7 +69,7 @@ function parsePageIndex(raw: string | undefined): WrappedPageIndex {
 
 // 管理者用 /show コマンド：Components v2 の年間まとめパネルをチャンネルへ送信する。
 export async function handleShowCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   deps: WrappedDeps,
   member: GuildMember | null,
 ): Promise<void> {

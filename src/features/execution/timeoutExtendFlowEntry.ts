@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type Guild, type GuildMember, type TextChannel } from "discord.js";
+import { MessageFlags, type ButtonInteraction, type Guild, type GuildMember, type TextChannel } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { TE_APPROVAL_PREFIX, TE_VOTE_PREFIX, TIMEOUT_EXTEND_FLOW_KIND } from "./timeoutExtendConstants.js";
 import type { TimeoutExtendFlowState } from "./timeoutExtendFlowTypes.js";
 import {
@@ -15,7 +16,7 @@ import { deletePollFlowQuietly, insertOpenPollFlow, replyPollFlowStartFailure } 
 async function resolveVoteTextChannel(
   ctx: TimeoutExtendFlowDeps,
   guild: Guild,
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
 ): Promise<TextChannel | null> {
   const configured = ctx.config.TIMEOUT_EXTEND_VOTE_CHANNEL_ID?.trim();
   if (configured) {
@@ -29,7 +30,7 @@ async function resolveVoteTextChannel(
 }
 
 export async function startTimeoutExtendFlow(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: TimeoutExtendFlowDeps,
 ): Promise<void> {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });

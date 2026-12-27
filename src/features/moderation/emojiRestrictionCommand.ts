@@ -1,11 +1,12 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
 import { isAdmin } from "../../core/permission.js";
 
 // 絵文字制限の対象ユーザーを追加・解除するコマンド。
 export async function handleEmojiRestrictionCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "db">,
   member: GuildMember | null,
   restrict: boolean,

@@ -1,4 +1,5 @@
-import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
+import { MessageFlags, type GuildMember } from "discord.js";
+import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
 import { isAdmin } from "../../core/permission.js";
@@ -10,7 +11,7 @@ import {
 
 // GIF自動返信: 設定の登録・解除・確認を行うコマンド。
 export async function handleGifCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: SlashCommandInteraction,
   ctx: Pick<CoreDeps, "config" | "db">,
   member: GuildMember | null,
 ): Promise<void> {
