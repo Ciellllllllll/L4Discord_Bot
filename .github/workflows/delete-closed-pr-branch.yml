@@ -2,10 +2,10 @@ name: Delete closed PR branch
 
 # マージ時の削除は、リポジトリ設定（Automatically delete head branches）が行う。
 # ここでは、マージせずにクローズした PR のブランチだけを削除する。
-# pull_request はコンフリクト中の PR で動かないため、pull_request_target を使う。
-# 書き込み権限を持つので、PR のコードは checkout も実行もしない。
+# pull_request_target は、公開リポジトリでは GitHub の初期設定で禁止されているため使わない。
+# pull_request はコンフリクト中の PR では動かないので、そのブランチは手動で削除する。
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions:
