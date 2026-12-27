@@ -1358,3 +1358,124 @@ test("sources in the same scan reuse models fetched through the shared scan cach
   assert.equal(fallbackCalled, false);
   assert.deepEqual(sharedModelKeys, ["openai:gpt-6"]);
 });
+
+test("when the second notification fails, only the unsent model is retried on the next scan", async (t) => {
+  const { hooks, recordedSources, scan, sent } = createTracker(t);
+  const first = createSource("first", [trackedModel("xai", "grok-5")]);
+  const second = createSource("second", [trackedModel("meta", "muse-1")]);
+  await scan([first, second]);
+
+  // 1通目（grok-6）は送信成功し、2通目（muse-2）の送信だけ失敗する
+  first.models = [...first.models, trackedModel("xai", "grok-6")];
+  second.models = [...second.models, trackedModel("meta", "muse-2")];
+  let sendAttempt = 0;
+  hooks.beforeSend = () => {
+    sendAttempt += 1;
+    if (sendAttempt === 2) {
+      throw new Error("Service Unavailable");
+    }
+  };
+  await scan([first, second]);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.text.includes("grok-6"));
+  assert.ok(recordedSources.has("xai:grok-6"));
+  assert.equal(recordedSources.has("meta:muse-2"), false);
+
+  // 次回スキャンでは未送信だった muse-2 だけが送られ、grok-6 は再通知されない
+  hooks.beforeSend = () => {};
+  await scan([first, second]);
+  await scan([first, second]);
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1]!.text.includes("muse-2"));
+  assert.equal(sent.filter(({ text }) => text.includes("grok-6")).length, 1);
+});
+
+test("duplicate models stay recorded when sending another new model fails in the same scan", async (t) => {
+  const { hooks, recordedSources, releasedKeys, scan, sent } = createTracker(t);
+  const openRouter = createSource("openrouter", [trackedModel("tencent", "hy4")], "release");
+  const zen = createSource("gateway-opencode-zen", [trackedModel("other", "existing")], "leak");
+  const other = createSource("other-source", [trackedModel("xai", "grok-5")]);
+  await scan([openRouter, zen, other]);
+
+  // other:hy4 は既知モデルと重複して抑止・印付けされ、xai:grok-6 は送信に失敗する
+  zen.models = [...zen.models, trackedModel("other", "hy4")];
+  other.models = [...other.models, trackedModel("xai", "grok-6")];
+  hooks.beforeSend = () => {
+    hooks.beforeSend = () => {};
+    throw new Error("Service Unavailable");
+  };
+  await scan([openRouter, zen, other]);
+  assert.equal(sent.length, 0);
+  assert.ok(recordedSources.has("other:hy4"));
+  assert.ok(releasedKeys.has("other:hy4"));
+  assert.equal(recordedSources.has("xai:grok-6"), false);
+
+  // 次回スキャンでは送信に失敗した grok-6 だけが通知される
+  await scan([openRouter, zen, other]);
+  await scan([openRouter, zen, other]);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.text.includes("grok-6"));
+  assert.ok(!sent[0]!.text.includes("hy4"));
+});
+
+test("models rejected by Decisions API are removed before a later duplicate check fails", async (t) => {
+  const { ctx, failOnce, recordedSources, sent } = createTracker(t);
+  (ctx.config as { GEMINI_API_KEY?: string }).GEMINI_API_KEY = "test-gemini-key";
+
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { input: string };
+    const isReal = body.input.includes("Add initial modeling code");
+    return new Response(JSON.stringify({
+      answers: {
+        is_new_model_support: { noul: isReal ? 0.96 : 0.02 },
+        is_real_model_mention: { noul: isReal ? 0.9 : 0.1 },
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+
+  const rejectedCache = createRejectedCandidateCache();
+  const pr = createSource(INFERENCE_CODE_SOURCE_ID, [trackedModel("mistral", "mistral-4-large")], "leak");
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+
+  const forgottenBatches: string[][] = [];
+  const originalForgetModels = PostgresModelTrackerRepository.prototype.forgetModels;
+  t.mock.method(
+    PostgresModelTrackerRepository.prototype,
+    "forgetModels",
+    async function (this: PostgresModelTrackerRepository, keys: readonly string[]) {
+      forgottenBatches.push([...keys]);
+      return originalForgetModels.call(this, keys);
+    },
+  );
+
+  // 審査で誤検知1件を除外した直後、重複判定で失敗する
+  pr.models = [
+    ...pr.models,
+    {
+      ...trackedModel("mistral", "mistral-5-fp"),
+      url: "https://github.com/sgl-project/sglang/pull/61386",
+      decisionContext: "[Perf] mistral_5_fp: Shard Flash prefill",
+    },
+    {
+      ...trackedModel("mistral", "mistral-5-real"),
+      url: "https://github.com/sgl-project/sglang/pull/70000",
+      decisionContext: "Add initial modeling code for mistral_5_real",
+    },
+  ];
+  failOnce.add("findOtherKeysKnownByVendor");
+  await assert.rejects(
+    scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache),
+    /findOtherKeysKnownByVendor failed/,
+  );
+
+  // 1回目は誤検知だけ、失敗時のロールバックは本物だけが forgetModels に渡される
+  assert.deepEqual(forgottenBatches, [["mistral:mistral-5-fp"], ["mistral:mistral-5-real"]]);
+  assert.equal(recordedSources.has("mistral:mistral-5-fp"), false);
+  assert.equal(recordedSources.has("mistral:mistral-5-real"), false);
+
+  // 次回スキャンでは本物だけが通知される
+  await scanModelTracker(ctx, new AbortController().signal, [pr], [pr], rejectedCache);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.text.includes("mistral-5-real"));
+  assert.ok(!sent[0]!.text.includes("mistral-5-fp"));
+});
