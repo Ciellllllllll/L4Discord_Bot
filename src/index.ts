@@ -10,6 +10,7 @@ import { PostgresVcRankingRepository } from "./adapters/legacyDb/postgresVcRanki
 import { botLinkAppealToDetecterIncident } from "./bot/appealDetecterWiring.js";
 import { botCancelPendingModmailReplies } from "./bot/appealModmailWiring.js";
 import { createYouTubeWatcherPreviewTranslator } from "./bot/youtubeWatcherTranslationWiring.js";
+import { botTicketUsageQueries } from "./bot/ticketUsageWiring.js";
 import { CLIENT_INTENT_NAMES, createDiscordClient } from "./bot/createClient.js";
 import type { BotContext } from "./bot/context.js";
 import { closeDatabaseRuntime, createDatabaseRuntime } from "./bot/databaseRuntime.js";
@@ -103,6 +104,7 @@ async function main(): Promise<void> {
     cancelPendingModmailReplies: botCancelPendingModmailReplies,
     linkAppealToDetecterIncident: botLinkAppealToDetecterIncident,
     translateYouTubeWatcherPreview: createYouTubeWatcherPreviewTranslator({ config, log, aiRouter }),
+    ticketUsageQueries: botTicketUsageQueries,
   };
   log.debug("repositories: PostgreSQL schemas selected for tickets, message log, attachments, VC, AI history, automoderation, reminders");
 

@@ -1,12 +1,12 @@
 import { MessageFlags, type ChatInputCommandInteraction, type GuildMember } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
-import { listTicketUsageSummaries } from "./ticketUsageStats.js";
+import { listTicketUsageSummaries, type TicketUsageDeps } from "./ticketUsageStats.js";
 
 // Ticket の利用状況を表示するコマンド。
 export async function handleTicketUsersCommand(
   interaction: ChatInputCommandInteraction,
-  ctx: Pick<CoreDeps, "config" | "ticketDb" | "log">,
+  ctx: Pick<CoreDeps, "config"> & TicketUsageDeps,
   member: GuildMember | null,
 ): Promise<void> {
   if (!member || !isAdmin(member, ctx.config)) {

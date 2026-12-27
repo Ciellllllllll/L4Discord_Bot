@@ -1,8 +1,26 @@
-import { sql } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 
+export type TicketUsageCountRow = {
+  user_id: string;
+  count: string;
+  last_at: string | null;
+};
+
+export type TicketUsageQueries = {
+  listModmailUsageCounts: (
+    ticketDb: CoreDeps["ticketDb"],
+    guildId: string,
+  ) => Promise<TicketUsageCountRow[]>;
+  listAppealUsageCounts: (
+    ticketDb: CoreDeps["ticketDb"],
+    guildId: string,
+  ) => Promise<TicketUsageCountRow[]>;
+};
+
 // TicketUsage が使う依存。
-type TicketUsageDeps = Pick<CoreDeps, "ticketDb" | "log">;
+export type TicketUsageDeps = Pick<CoreDeps, "ticketDb" | "log"> & {
+  ticketUsageQueries: TicketUsageQueries;
+};
 
 
 export type TicketUsageSummary = {
@@ -11,12 +29,6 @@ export type TicketUsageSummary = {
   appealCount: number;
   totalCount: number;
   lastUsedAt: string | null;
-};
-
-type CountRow = {
-  user_id: string;
-  count: string;
-  last_at: string | null;
 };
 
 function getOrCreateSummary(map: Map<string, TicketUsageSummary>, userId: string): TicketUsageSummary {
@@ -51,26 +63,8 @@ export async function listTicketUsageSummaries(
   limit = 25,
 ): Promise<TicketUsageSummary[]> {
   const [modmailRows, appealRows] = await Promise.all([
-    ctx.ticketDb
-      .selectFrom("modmail_threads")
-      .select([
-        "user_id",
-        sql<string>`cast(count(*) as text)`.as("count"),
-        sql<string | null>`max(created_at)`.as("last_at"),
-      ])
-      .where("guild_id", "=", guildId)
-      .groupBy("user_id")
-      .execute() as Promise<CountRow[]>,
-    ctx.ticketDb
-      .selectFrom("appeals")
-      .select([
-        "user_id",
-        sql<string>`cast(count(*) as text)`.as("count"),
-        sql<string | null>`max(created_at)`.as("last_at"),
-      ])
-      .where("guild_id", "=", guildId)
-      .groupBy("user_id")
-      .execute() as Promise<CountRow[]>,
+    ctx.ticketUsageQueries.listModmailUsageCounts(ctx.ticketDb, guildId),
+    ctx.ticketUsageQueries.listAppealUsageCounts(ctx.ticketDb, guildId),
   ]);
 
   const byUser = new Map<string, TicketUsageSummary>();
