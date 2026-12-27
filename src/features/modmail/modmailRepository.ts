@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { TicketDatabase } from "../../core/db/types.js";
 import { trimMax } from "../../core/text.js";
@@ -259,4 +259,27 @@ export async function closeModmailTicketRow(
     .executeTakeFirst();
   if (Number(result.numUpdatedRows ?? 0) === 0) return { ok: false };
   return { ok: true, closedAt: merged.closed_at as string };
+}
+
+export type ModmailUsageCountRow = {
+  user_id: string;
+  count: string;
+  last_at: string | null;
+};
+
+// ギルド内の ModMail 利用件数と最終利用日時をユーザー別に集計する。
+export async function listModmailUsageCountsByGuild(
+  ticketDb: Kysely<TicketDatabase>,
+  guildId: string,
+): Promise<ModmailUsageCountRow[]> {
+  return (await ticketDb
+    .selectFrom("modmail_threads")
+    .select([
+      "user_id",
+      sql<string>`cast(count(*) as text)`.as("count"),
+      sql<string | null>`max(created_at)`.as("last_at"),
+    ])
+    .where("guild_id", "=", guildId)
+    .groupBy("user_id")
+    .execute()) as ModmailUsageCountRow[];
 }

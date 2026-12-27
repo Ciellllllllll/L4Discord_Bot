@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { AppealsRow } from "../../core/db/types.js";
@@ -70,4 +71,27 @@ export async function patchAppeal(
     .set({ ...patch, updated_at: nowIso() as unknown as Date })
     .where("id", "=", appealId)
     .execute();
+}
+
+export type AppealUsageCountRow = {
+  user_id: string;
+  count: string;
+  last_at: string | null;
+};
+
+// ギルド内の異議申し立て件数と最終利用日時をユーザー別に集計する。
+export async function listAppealUsageCountsByGuild(
+  ctx: Pick<CoreDeps, "ticketDb">,
+  guildId: string,
+): Promise<AppealUsageCountRow[]> {
+  return (await ctx.ticketDb
+    .selectFrom("appeals")
+    .select([
+      "user_id",
+      sql<string>`cast(count(*) as text)`.as("count"),
+      sql<string | null>`max(created_at)`.as("last_at"),
+    ])
+    .where("guild_id", "=", guildId)
+    .groupBy("user_id")
+    .execute()) as AppealUsageCountRow[];
 }
