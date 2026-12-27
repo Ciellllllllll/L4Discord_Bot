@@ -28,6 +28,16 @@ const lastSpokeByChannel = new Map<string, number>();
 const lastAutoReplyUserByChannel = new Map<string, string>();
 const pendingChatChannels = new Set<string>();
 const WIKIPEDIA_RANDOM_REPLY_CHANCE = 0.01;
+const MAX_WIKIPEDIA_REPLY_LENGTH = 1200;
+
+type PacchiReplyContext = {
+  ctx: PacchiMessageDeps;
+  repo: PacchiRepositoryLike;
+  message: Message;
+  guildId: string;
+  content: string;
+  replyEmoji: string | null;
+};
 
 type WikipediaSummary = {
   title?: string;
@@ -248,6 +258,118 @@ async function learnFromPacchiMessage(
   if (words.length > 0 || phrase) await repo.learn(guildId, words, phrase);
 }
 
+// 発言時刻と返信ログを記録する。自動返信時は連続反応防止のためユーザー ID も記録する。
+async function recordPacchiReply(
+  state: Pick<PacchiReplyContext, "repo" | "message" | "guildId">,
+  trigger: string,
+  loggedReply: string,
+  rememberAutoReplyUser = false,
+): Promise<void> {
+  markSpoke(state.message.channelId);
+  if (rememberAutoReplyUser) {
+    lastAutoReplyUserByChannel.set(state.message.channelId, state.message.author.id);
+  }
+  await state.repo.touchSpoke(state.guildId);
+  await state.repo.logReply(state.guildId, state.message.channelId, state.message.author.id, trigger, loggedReply);
+}
+
+// 返信を送信し、発言時刻と返信ログを記録する。
+async function sendAndRecordPacchiReply(
+  state: Pick<PacchiReplyContext, "repo" | "message" | "guildId" | "replyEmoji">,
+  reply: string,
+  trigger: string,
+  rememberAutoReplyUser = false,
+): Promise<void> {
+  await sendPacchiReply(state.message, reply, state.replyEmoji);
+  await recordPacchiReply(state, trigger, reply, rememberAutoReplyUser);
+}
+
+// 「おはよう」に対して睡眠記録を締め、睡眠時間に応じた返信を送る。
+async function replyToWakeUp(state: PacchiReplyContext): Promise<void> {
+  const sleep = await state.repo.endSleep(state.guildId, state.message.author.id);
+  let reply = "いつ寝たかわからん";
+  if (sleep) {
+    if (sleep.durationSeconds < 300) {
+      reply = `寝てないやん。${formatDuration(sleep.durationSeconds)}`;
+    } else if (sleep.durationSeconds > 86_400) {
+      reply = `寝すぎかもしれない。${formatDuration(sleep.durationSeconds)}`;
+    } else {
+      reply = `おはよう。${formatDuration(sleep.durationSeconds)} 寝てた`;
+    }
+  }
+  await sendAndRecordPacchiReply(state, reply, "sleep_end");
+}
+
+// 指定された文字数パターンの詩を生成して返信する。
+async function replyToPoemRequest(state: PacchiReplyContext, poemPattern: string): Promise<void> {
+  const result = state.ctx.config.JAPANESE_WORKER_ENABLED
+    ? await buildVerifiedPacchiPoem(
+      poemPattern,
+      (await state.repo.randomWords(state.guildId, 40)).map((word) => word.word),
+      {
+        baseUrl: state.ctx.config.JAPANESE_WORKER_URL,
+        timeoutMs: state.ctx.config.JAPANESE_WORKER_TIMEOUT_MS,
+      },
+    )
+    : { ok: false as const, reason: "worker_failed" as const, workerReason: undefined, error: undefined };
+  if (!result.ok && result.reason === "worker_failed") {
+    state.ctx.log.warn({ reason: result.workerReason, err: result.error }, "pacchi 575 generation worker failed");
+  }
+  const reply = result.ok ? result.poem : pacchiVerifiedPoemFailureMessage(result);
+  await sendAndRecordPacchiReply(state, reply, "poem");
+}
+
+// 名前を呼ばれたときに返信を生成して送る。同じチャンネルでの二重生成は抑止する。
+async function replyWhenCalled(state: PacchiReplyContext): Promise<boolean> {
+  // 同じチャンネルで生成中なら返信しない。返信していないので、クールダウン中と
+  // 同じく「未処理」として後続の処理へ渡す。
+  if (pendingChatChannels.has(state.message.channelId)) {
+    return false;
+  }
+  pendingChatChannels.add(state.message.channelId);
+  try {
+    const { repo, guildId, ctx, content } = state;
+    const generated = await buildPacchiChatReply(repo, guildId, ctx.config, content, ctx.log, true);
+    const reply = await maybeAiCheckedPacchiReply(ctx, repo, guildId, generated);
+    await sendAndRecordPacchiReply(state, reply, "called");
+    return true;
+  } finally {
+    pendingChatChannels.delete(state.message.channelId);
+  }
+}
+
+// ランダムな Wikipedia 記事の要約を取得し、自動返信として送る。
+async function replyWithRandomWikipedia(state: PacchiReplyContext): Promise<boolean> {
+  const reply = await randomWikipediaReply(state.ctx);
+  if (!reply) {
+    return false;
+  }
+  await sendAndRecordPacchiReply(state, reply.slice(0, MAX_WIKIPEDIA_REPLY_LENGTH), "wikipedia_random", true);
+  return true;
+}
+
+// 呼ばれていない会話へ確率で相槌の自動返信を送る。
+async function replyWithBackchannel(
+  state: PacchiReplyContext,
+  speakRate: keyof typeof RATE_CONFIG,
+): Promise<boolean> {
+  const chance = RATE_CONFIG[speakRate].chance;
+  const sameUser = lastAutoReplyUserByChannel.get(state.message.channelId) === state.message.author.id;
+  const lengthFactor = state.content.length < 6 ? 0.25 : 1;
+  if (sameUser || Math.random() >= chance * lengthFactor) {
+    return false;
+  }
+  // 呼ばれていない返信では自作AIを使わない。相手の発言を入力にすると、
+  // 発言をそのまま繰り返す返信になるため。
+  const mode = state.ctx.config.PACCHI_GENERATION_MODE === "tiny-ai"
+    ? "template"
+    : state.ctx.config.PACCHI_GENERATION_MODE;
+  const generated = await buildPacchiGeneratedReply(state.repo, state.guildId, mode);
+  const reply = await maybeAiCheckedPacchiReply(state.ctx, state.repo, state.guildId, generated);
+  await sendAndRecordPacchiReply(state, reply, "backchannel", true);
+  return true;
+}
+
 export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Message): Promise<boolean> {
   if (isSelfAuthoredMessage(ctx, message)) return false;
   if (!message.guildId || message.guildId !== ctx.config.GUILD_ID) return false;
@@ -274,76 +396,51 @@ export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Messa
     const pickedEmoji = await repo.pickEmoji(message.guildId);
     const replyEmoji = isReplyEmojiAvailable(message, pickedEmoji) ? pickedEmoji : null;
 
-    if (!settings.enabled || !channel.talkEnabled) return false;
+    if (!settings.enabled || !channel.talkEnabled) {
+      return false;
+    }
+
+    const replyState: PacchiReplyContext = {
+      ctx,
+      repo,
+      message,
+      guildId: message.guildId,
+      content,
+      replyEmoji,
+    };
 
     if (await tryHandlePacchiSenryuSubmission(ctx, message, repo, content, replyEmoji)) {
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "senryu_submit", "575");
+      await recordPacchiReply(replyState, "senryu_submit", "575");
       return true;
     }
 
     const jankenHand = extractJanken(content);
     if (jankenHand && canSpeak(message.channelId, cooldownSeconds)) {
-      const reply = janken(jankenHand);
-      await sendPacchiReply(message, reply, replyEmoji);
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "janken", reply);
+      await sendAndRecordPacchiReply(replyState, janken(jankenHand), "janken");
       return true;
     }
 
     if (content.includes("おやすみ") && canSpeak(message.channelId, cooldownSeconds)) {
       await repo.startSleep(message.guildId, message.author.id);
-      const reply = "おやすみ。ぱっちぃが覚えた";
-      await sendPacchiReply(message, reply, replyEmoji);
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "sleep_start", reply);
+      await sendAndRecordPacchiReply(replyState, "おやすみ。ぱっちぃが覚えた", "sleep_start");
       return true;
     }
 
     if (content.includes("おはよう") && canSpeak(message.channelId, cooldownSeconds)) {
-      const sleep = await repo.endSleep(message.guildId, message.author.id);
-      let reply = "いつ寝たかわからん";
-      if (sleep) {
-        if (sleep.durationSeconds < 300) reply = `寝てないやん。${formatDuration(sleep.durationSeconds)}`;
-        else if (sleep.durationSeconds > 86_400) reply = `寝すぎかもしれない。${formatDuration(sleep.durationSeconds)}`;
-        else reply = `おはよう。${formatDuration(sleep.durationSeconds)} 寝てた`;
-      }
-      await sendPacchiReply(message, reply, replyEmoji);
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "sleep_end", reply);
+      await replyToWakeUp(replyState);
       return true;
     }
 
     const term = extractTermQuestion(content);
     if (term && canSpeak(message.channelId, cooldownSeconds)) {
-      const reply = await explainTerm(ctx, term);
-      await sendPacchiReply(message, reply.slice(0, 1200), replyEmoji);
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "term", reply.slice(0, 1200));
+      const reply = (await explainTerm(ctx, term)).slice(0, MAX_WIKIPEDIA_REPLY_LENGTH);
+      await sendAndRecordPacchiReply(replyState, reply, "term");
       return true;
     }
 
     const poemPattern = extractNaturalPoem(content);
     if (poemPattern && canSpeak(message.channelId, cooldownSeconds)) {
-      const result = ctx.config.JAPANESE_WORKER_ENABLED
-        ? await buildVerifiedPacchiPoem(poemPattern, (await repo.randomWords(message.guildId, 40)).map((w) => w.word), {
-          baseUrl: ctx.config.JAPANESE_WORKER_URL,
-          timeoutMs: ctx.config.JAPANESE_WORKER_TIMEOUT_MS,
-        })
-        : { ok: false as const, reason: "worker_failed" as const, workerReason: undefined, error: undefined };
-      if (!result.ok && result.reason === "worker_failed") {
-        ctx.log.warn({ reason: result.workerReason, err: result.error }, "pacchi 575 generation worker failed");
-      }
-      const reply = result.ok ? result.poem : pacchiVerifiedPoemFailureMessage(result);
-      await sendPacchiReply(message, reply, replyEmoji);
-      markSpoke(message.channelId);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "poem", reply);
+      await replyToPoemRequest(replyState, poemPattern);
       return true;
     }
 
@@ -356,21 +453,7 @@ export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Messa
 
     const called = content.includes("ぱっちぃ");
     if (called && canSpeak(message.channelId, cooldownSeconds)) {
-      // 同じチャンネルで生成中なら返信しない。返信していないので、クールダウン中と
-      // 同じく「未処理」として後続の処理へ渡す。
-      if (pendingChatChannels.has(message.channelId)) return false;
-      pendingChatChannels.add(message.channelId);
-      try {
-        const generated = await buildPacchiChatReply(repo, message.guildId, ctx.config, content, ctx.log, true);
-        const reply = await maybeAiCheckedPacchiReply(ctx, repo, message.guildId, generated);
-        await sendPacchiReply(message, reply, replyEmoji);
-        markSpoke(message.channelId);
-        await repo.touchSpoke(message.guildId);
-        await repo.logReply(message.guildId, message.channelId, message.author.id, "called", reply);
-        return true;
-      } finally {
-        pendingChatChannels.delete(message.channelId);
-      }
+      return await replyWhenCalled(replyState);
     }
 
     if (
@@ -380,33 +463,11 @@ export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Messa
       canSpeak(message.channelId, cooldownSeconds) &&
       Math.random() < WIKIPEDIA_RANDOM_REPLY_CHANCE
     ) {
-      const reply = await randomWikipediaReply(ctx);
-      if (!reply) return false;
-      await sendPacchiReply(message, reply.slice(0, 1200), replyEmoji);
-      markSpoke(message.channelId);
-      lastAutoReplyUserByChannel.set(message.channelId, message.author.id);
-      await repo.touchSpoke(message.guildId);
-      await repo.logReply(message.guildId, message.channelId, message.author.id, "wikipedia_random", reply.slice(0, 1200));
-      return true;
+      return await replyWithRandomWikipedia(replyState);
     }
 
     if (!called && learnable && settings.speakRate !== "silent" && canSpeak(message.channelId, cooldownSeconds)) {
-      const chance = RATE_CONFIG[settings.speakRate].chance;
-      const sameUser = lastAutoReplyUserByChannel.get(message.channelId) === message.author.id;
-      const lengthFactor = content.length < 6 ? 0.25 : 1;
-      if (!sameUser && Math.random() < chance * lengthFactor) {
-        // 呼ばれていない返信では自作AIを使わない。相手の発言を入力にすると、
-        // 発言をそのまま繰り返す返信になるため。
-        const mode = ctx.config.PACCHI_GENERATION_MODE === "tiny-ai" ? "template" : ctx.config.PACCHI_GENERATION_MODE;
-        const generated = await buildPacchiGeneratedReply(repo, message.guildId, mode);
-        const reply = await maybeAiCheckedPacchiReply(ctx, repo, message.guildId, generated);
-        await sendPacchiReply(message, reply, replyEmoji);
-        markSpoke(message.channelId);
-        lastAutoReplyUserByChannel.set(message.channelId, message.author.id);
-        await repo.touchSpoke(message.guildId);
-        await repo.logReply(message.guildId, message.channelId, message.author.id, "backchannel", reply);
-        return true;
-      }
+      return await replyWithBackchannel(replyState, settings.speakRate);
     }
   } catch (err) {
     ctx.log.error({ err }, "pacchi message handler failed");
