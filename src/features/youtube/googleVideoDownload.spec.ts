@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fetchGoogleVideoBuffer, googleVideoContentLength } from "./googleVideoDownload.js";
+import {
+  fetchGoogleVideoBuffer,
+  googleVideoContentLength,
+  runParallelGoogleVideoDownload,
+  type ChunkSink,
+} from "./googleVideoDownload.js";
 import { downloadGoogleVideoToFile } from "./googleVideoFileDownload.js";
 
 const MIB = 1024 * 1024;
@@ -324,4 +329,68 @@ test("Content-Range mismatch fails cleanly when single fallback is disabled", as
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("runParallelGoogleVideoDownload preserves prepare/close and status semantics for known and unknown sizes", async () => {
+  const video = makeVideo(4 * MIB);
+
+  // サイズ既知: beforeWrite が拒否したときは prepare を呼ばずに close のみ行う。
+  let prepareCount = 0;
+  let closeCount = 0;
+  const trackingSink: ChunkSink = {
+    prepare: async () => {
+      prepareCount += 1;
+    },
+    write: async () => undefined,
+    close: async () => {
+      closeCount += 1;
+    },
+  };
+  const knownServer = makeRangeServer(video);
+  const knownRejected = await runParallelGoogleVideoDownload(
+    `https://rr.googlevideo.com/v?clen=${video.byteLength}`,
+    trackingSink,
+    {
+      fetcher: knownServer.fetcher,
+      maxBytes: 10 * MIB,
+      beforeWrite: () => "quota_exceeded",
+    },
+  );
+  assert.deepEqual(knownRejected, { status: "rejected", reason: "quota_exceeded" });
+  assert.equal(prepareCount, 0);
+  assert.equal(closeCount, 1);
+
+  // サイズ不明: 200 応答は single_response として返し、sink は触らない。
+  prepareCount = 0;
+  closeCount = 0;
+  const fullServer = makeRangeServer(video, { ignoreRange: true });
+  const singleRes = await runParallelGoogleVideoDownload("https://rr.googlevideo.com/v", trackingSink, {
+    fetcher: fullServer.fetcher,
+    maxBytes: 10 * MIB,
+  });
+  assert.equal(singleRes.status, "single_response");
+  if (singleRes.status === "single_response") {
+    await singleRes.response.body?.cancel();
+  }
+  assert.equal(prepareCount, 0);
+  assert.equal(closeCount, 0);
+
+  // サイズ不明: 416 は fallback、動画/音声以外の Content-Type は rejected を返す。
+  const range416 = await runParallelGoogleVideoDownload("https://rr.googlevideo.com/v", trackingSink, {
+    fetcher: async () => new Response(null, { status: 416 }),
+    maxBytes: 10 * MIB,
+  });
+  assert.deepEqual(range416, { status: "fallback" });
+
+  const invalidType = await runParallelGoogleVideoDownload("https://rr.googlevideo.com/v", trackingSink, {
+    fetcher: async () => new Response("<html>err</html>", {
+      status: 206,
+      headers: {
+        "content-type": "text/html",
+        "content-range": `bytes 0-${2 * MIB - 1}/${video.byteLength}`,
+      },
+    }),
+    maxBytes: 10 * MIB,
+  });
+  assert.deepEqual(invalidType, { status: "rejected", reason: "invalid_source_content_type" });
 });
