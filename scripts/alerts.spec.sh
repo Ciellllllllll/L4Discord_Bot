@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 disk_check="$repo_root/scripts/disk-usage-check.sh"
 notify="$repo_root/scripts/notify-failure.sh"
+health_check="$repo_root/scripts/bot-health-check.sh"
 test_root=$(mktemp -d)
 trap 'rm -rf -- "$test_root"' EXIT
 mock_bin="$test_root/bin"
@@ -39,6 +40,14 @@ cat >"${MOCK_CURL_BODY:?}"
 exit "${MOCK_CURL_STATUS:-0}"
 MOCK
 
+cat >"$mock_bin/docker" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == inspect && ${*: -1} == l4discord-bot-1 ]]
+[[ -n ${MOCK_BOT_STATE:-} ]] || exit 1
+printf '%s\n' "$MOCK_BOT_STATE"
+MOCK
+
 cat >"$mock_bin/uname" <<'MOCK'
 #!/usr/bin/env bash
 printf 'test-host\n'
@@ -56,6 +65,40 @@ run_notify() {
     MOCK_CURL_URL="$test_root/curl.url" \
     MOCK_CURL_BODY="$test_root/curl.body" \
     "$@" bash "$notify" l4-app-data-backup.service
+}
+
+# 引数の状態で1回調べ、期待した成否かを確かめる。
+expect_health() {
+  local expected=$1
+  local state=$2
+  local actual=ok
+  env PATH="$mock_bin:$PATH" STATE_DIRECTORY="$test_root/state" MOCK_BOT_STATE="$state" \
+    bash "$health_check" >/dev/null 2>&1 || actual=alert
+  [[ $actual == "$expected" ]] || fail "bot state '$state' gave $actual, expected $expected"
+}
+
+run_health_check_cases() {
+  mkdir -p "$test_root/state"
+
+  # 1回だけの異常（配備やバックアップの停止）では知らせない
+  expect_health ok 'running healthy 0'
+  expect_health ok 'exited unhealthy 0'
+  expect_health ok 'running healthy 0'
+
+  # 続いた異常は1度だけ知らせ、正常に戻った後の異常はもう一度知らせる
+  expect_health ok 'running unhealthy 0'
+  expect_health alert 'running unhealthy 0'
+  expect_health ok 'running unhealthy 0'
+  expect_health ok 'running healthy 0'
+  expect_health ok ''
+  expect_health alert ''
+  expect_health ok 'running healthy 0'
+
+  # 起動中は正常とみなすが、再起動を繰り返しているときは異常とみなす
+  expect_health ok 'running starting 0'
+  expect_health ok 'running starting 0'
+  expect_health ok 'running starting 3'
+  expect_health alert 'restarting starting 4'
 }
 
 run_disk_check_cases() {
@@ -122,6 +165,7 @@ run_notify_failure_cases() {
   fi
 }
 
+run_health_check_cases
 run_disk_check_cases
 run_notify_success_case
 run_notify_truncation_case
