@@ -10,7 +10,7 @@ pg_port=${PGPORT:-5432}
 pg_user=${PGUSER:-postgres}
 timestamp=${BACKUP_TIMESTAMP:-$(date '+%Y%m%dT%H%M%S%z')}
 retention_count=30
-databases=(l4discord kendou_ranking)
+databases=(l4discord zeta)
 partial_dir=
 
 fail() {
@@ -90,9 +90,14 @@ for database in "${databases[@]}"; do
   "$pg_bin/pg_restore" --list "$dump_file" >/dev/null
 done
 
+checksum_targets=(globals.sql)
+for database in "${databases[@]}"; do
+  checksum_targets+=("$database.dump")
+done
+
 (
   cd "$partial_dir"
-  sha256sum globals.sql l4discord.dump kendou_ranking.dump >SHA256SUMS
+  sha256sum "${checksum_targets[@]}" >SHA256SUMS
 )
 
 mv -- "$partial_dir" "$final_dir"

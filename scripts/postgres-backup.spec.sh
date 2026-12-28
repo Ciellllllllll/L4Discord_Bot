@@ -136,12 +136,19 @@ run_success_case() {
   local snapshot="$backup_root/backup-20260901T060000+0900"
   [[ -s "$snapshot/globals.sql" ]] || fail 'globals.sql was not published'
   [[ -s "$snapshot/l4discord.dump" ]] || fail 'l4discord dump was not published'
-  [[ -s "$snapshot/kendou_ranking.dump" ]] || fail 'kendou_ranking dump was not published'
+  [[ -s "$snapshot/zeta.dump" ]] || fail 'zeta dump was not published'
   [[ -s "$snapshot/SHA256SUMS" ]] || fail 'checksum manifest was not published'
+  (
+    cd "$snapshot"
+    sha256sum -c SHA256SUMS >/dev/null
+  ) || fail 'checksum manifest verification failed'
+  grep -Fq '  zeta.dump' "$snapshot/SHA256SUMS" || fail 'zeta.dump was missing from SHA256SUMS'
   grep -Fq $'pg_dumpall\t--host=127.0.0.1 --port=6543 --username=backupuser --globals-only' "$case_root/args.log" ||
     fail 'pg_dumpall connection settings were not forwarded'
   grep -Fq $'pg_dump\t--host=127.0.0.1 --port=6543 --username=backupuser --dbname l4discord --create --format=custom --file' "$case_root/args.log" ||
     fail 'pg_dump connection settings were not forwarded'
+  grep -Fq $'pg_dump\t--host=127.0.0.1 --port=6543 --username=backupuser --dbname zeta --create --format=custom --file' "$case_root/args.log" ||
+    fail 'pg_dump did not run for zeta'
   [[ -d "$backup_root/do-not-delete" ]] || fail 'unrelated directory was deleted'
   [[ ! -e "$backup_root/backup-20260801T060000+0900" ]] || fail 'oldest snapshot was retained'
   [[ ! -e "$backup_root/backup-20260802T060000+0900" ]] || fail 'second oldest snapshot was retained'
@@ -171,7 +178,7 @@ run_failure_case() {
     MOCK_ARGS_LOG="$case_root/args.log" \
     MOCK_RCLONE_LOG="$case_root/rclone.log" \
     OFFSITE_RCLONE_REMOTE= \
-    FAIL_DB=kendou_ranking \
+    FAIL_DB=zeta \
       bash "$subject"; then
     fail 'backup unexpectedly succeeded'
   fi
