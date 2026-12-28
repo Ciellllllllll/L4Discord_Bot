@@ -68,6 +68,16 @@ export async function deleteSession(db: Kysely<Database>, id: string): Promise<v
   await db.deleteFrom("interaction_sessions").where("id", "=", id).execute();
 }
 
+// 期限切れの操作セッションを削除する。getSession は expires_at が現在時刻より後の行だけを読むため、
+// 期限切れの行を消しても進行中の操作には影響しない。
+export async function deleteExpiredSessions(db: Kysely<Database>, now = new Date()): Promise<number> {
+  const result = await db
+    .deleteFrom("interaction_sessions")
+    .where("expires_at", "<=", now)
+    .executeTakeFirst();
+  return Number(result.numDeletedRows ?? 0n);
+}
+
 export async function mergeSessionPayload(
   db: Kysely<Database>,
   id: string,

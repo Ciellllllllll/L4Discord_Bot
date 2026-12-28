@@ -96,7 +96,7 @@ export async function handleGameOn(
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const scan = await scanCurrentFreeGamesDetailed(ctx);
   const items = scan.items.filter((item) => item.platform === "epic");
-  for (const item of items) await repo.upsertFreeSeen(item, true);
+  for (const item of items) await repo.upsertFreeSeen(item);
   if (okSourceCount(scan) === 0) {
     await interaction.editReply(`ゲーム無料情報の取得に失敗しました。時間をおいて再度試してください。\n${steamWatchNote()}`);
     return;
@@ -106,6 +106,7 @@ export async function handleGameOn(
     return;
   }
   const sent = await sendGameDealItemsToChannel(interaction, items, ctx, channelId);
+  if (sent) await repo.markFreeNotified(items.map((item) => item.dedupeKey));
   await interaction.editReply(
     sent
       ? `このチャンネルでゲーム無料お知らせを有効化しました。Epicの現在無料候補 ${items.length}件を送信しました。\n${steamWatchNote()}${steamSourceNote(scan)}`

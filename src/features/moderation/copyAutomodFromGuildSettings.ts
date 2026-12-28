@@ -24,6 +24,7 @@ export async function copyAutomodFromGuildSettingsIfMissing(ctx: Pick<CoreDeps, 
       guild_id: guildId,
       data: JSON.stringify(raw) as unknown as Record<string, unknown>,
       updated_at: nowIso(),
+      revision: 1,
     })
     .execute();
 

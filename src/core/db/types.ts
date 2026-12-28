@@ -217,6 +217,12 @@ export interface AiHistoryRow {
   created_at: TimestampColumn;
 }
 
+export interface AiUserPromptsRow {
+  user_id: string;
+  prompt: string;
+  updated_at: TimestampColumn;
+}
+
 export interface AiR18UserSettingsRow {
   guild_id: string;
   user_id: string;
@@ -312,6 +318,7 @@ export interface AutomodGuildSettingsRow {
   guild_id: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   updated_at: TimestampColumn;
+  revision: number;
 }
 
 export type RaidSessionPhase = "active" | "restoring";
@@ -359,6 +366,7 @@ export interface Database {
   stamp_usage: StampUsageRow;
   polls: PollsRow;
   ai_r18_user_settings: AiR18UserSettingsRow;
+  ai_user_prompts: AiUserPromptsRow;
   anonymous_survey_responses: AnonymousSurveyResponsesRow;
   anonymous_survey_user_state: AnonymousSurveyUserStateRow;
   vx_twitter_preview_states: VxTwitterPreviewStatesRow;

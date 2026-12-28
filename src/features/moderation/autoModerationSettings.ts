@@ -85,33 +85,62 @@ export async function getMergedAutoModSettings(
   );
 }
 
-// 更新時の現在値はキャッシュを経由せず直読みし、同時更新でも最新行を使う。
+// 保存済みの内容に今回の変更だけを重ね、既定値は読み込み時に足す。
+// revision が競合したら保存済みの内容を読み直して再試行する。
 export async function updateAutoModSettings(
   ctx: Pick<CoreDeps, "config" | "automodDb">,
   guildId: string,
   patch: Partial<AutoModSettings>,
 ): Promise<AutoModSettings> {
-  const current = await readMergedAutoModSettings(ctx, guildId);
-  const next: AutoModSettings = {
-    ...current,
-    ...patch,
-  };
-
-  await ctx.automodDb
-    .insertInto("automod_guild_settings")
-    .values({
-      guild_id: guildId,
-      data: JSON.stringify(next) as unknown as Record<string, unknown>,
-      updated_at: nowIso(),
-    })
-    .onConflict((oc) =>
-      oc.column("guild_id").doUpdateSet({
-        data: JSON.stringify(next) as unknown as Record<string, unknown>,
-        updated_at: nowIso(),
-      }),
-    )
-    .execute();
-
-  invalidateAutoModSettingsCache(ctx.automodDb, guildId);
-  return next;
+  const maxAttempts = 5;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    // キャッシュではなく DB の保存済み内容だけを読み、既定値を混ぜずに今回の変更を重ねる。
+    const existing = await ctx.automodDb
+      .selectFrom("automod_guild_settings")
+      .select(["data", "revision"])
+      .where("guild_id", "=", guildId)
+      .executeTakeFirst();
+    const stored = existing ? parseRowData(existing.data) : {};
+    const nextStored = { ...stored, ...patch };
+    const data = JSON.stringify(nextStored) as unknown as Record<string, unknown>;
+    const updatedAt = nowIso();
+    if (!existing) {
+      const inserted = await ctx.automodDb
+        .insertInto("automod_guild_settings")
+        .values({
+          guild_id: guildId,
+          data,
+          updated_at: updatedAt,
+          revision: 1,
+        })
+        .onConflict((oc) => oc.column("guild_id").doNothing())
+        .executeTakeFirst();
+      if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1) {
+        invalidateAutoModSettingsCache(ctx.automodDb, guildId);
+        return {
+          ...getDefaultAutoModSettings(ctx),
+          ...normalizeStored(nextStored),
+        };
+      }
+      continue;
+    }
+    const updated = await ctx.automodDb
+      .updateTable("automod_guild_settings")
+      .set({
+        data,
+        updated_at: updatedAt,
+        revision: existing.revision + 1,
+      })
+      .where("guild_id", "=", guildId)
+      .where("revision", "=", existing.revision)
+      .executeTakeFirst();
+    if (Number(updated.numUpdatedRows ?? 0) === 1) {
+      invalidateAutoModSettingsCache(ctx.automodDb, guildId);
+      return {
+        ...getDefaultAutoModSettings(ctx),
+        ...normalizeStored(nextStored),
+      };
+    }
+  }
+  throw new Error(`automod settings concurrent update retry exhausted for guild ${guildId}`);
 }
