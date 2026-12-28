@@ -105,14 +105,8 @@ async function main(): Promise<void> {
   const client = createDiscordClient();
   let clientDestroyPromise: Promise<void> | undefined;
   const destroyClient = (): Promise<void> => clientDestroyPromise ??= Promise.resolve(client.destroy());
-  const runtimeHandlersCleanup: { run?: () => Promise<void> } = {};
-  shutdownController.register(async () => {
-    if (runtimeHandlersCleanup.run) {
-      await runtimeHandlersCleanup.run();
-    } else {
-      await destroyClient();
-    }
-  });
+  // ハンドラーのライフサイクルより先に作られるため、単独でも解放できるようにする。
+  shutdownController.register(destroyClient);
   log.debug({ intents: CLIENT_INTENT_NAMES }, "discord client created");
   log.info("Discord client created successfully.");
   const vcTemp = new VcTemporaryChannelManager(
@@ -168,7 +162,10 @@ async function main(): Promise<void> {
   let runtimeHandlers: RuntimeHandlerHandle;
   try {
     runtimeHandlers = await initializeRuntimeHandlersWithCleanup({
-      registerHandlers: () => registerRuntimeHandlers(ctx, { destroyClient }),
+      registerHandlers: () => registerRuntimeHandlers(ctx, {
+        destroyClient,
+        registerShutdown: (cleanup) => shutdownController.register(cleanup),
+      }),
       closeDatabase: () => cleanupDatabase(),
       destroyClient: () => destroyClient(),
       warn: (err, message) => log.warn({ err }, message),
@@ -180,7 +177,8 @@ async function main(): Promise<void> {
   let runtimeHandlersShutdownPromise: Promise<void> | undefined;
   const shutdownRuntimeHandlers = (): Promise<void> =>
     runtimeHandlersShutdownPromise ??= Promise.resolve(runtimeHandlers.shutdown());
-  runtimeHandlersCleanup.run = shutdownRuntimeHandlers;
+  // 登録の途中で停止が始まった場合に備え、登録完了後にもう一度登録する。
+  // 停止中なら register がその場で eventHandle の解放（テレメトリの停止・フラッシュ）を実行する。
   shutdownController.register(shutdownRuntimeHandlers);
   if (shutdownController.isShuttingDown()) return;
   log.info("connecting to Discord (login)…");

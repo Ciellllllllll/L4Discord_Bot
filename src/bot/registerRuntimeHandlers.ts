@@ -29,7 +29,10 @@ export { respondToInteractionError } from "./interactionErrors.js";
 
 export async function registerRuntimeHandlers(
   ctx: BotContext,
-  options?: { destroyClient?: () => void | Promise<void> },
+  options?: {
+    destroyClient?: () => void | Promise<void>;
+    registerShutdown?: (cleanup: () => void | Promise<void>) => boolean | void;
+  },
 ): Promise<RuntimeHandlerHandle> {
   const { log, client } = ctx;
   // リンクプレビュー関連オブジェクトの生成は linkPreviewRuntime モジュール (bot 側) で行う。
@@ -47,27 +50,45 @@ export async function registerRuntimeHandlers(
     },
   });
 
-  registerClientReadyHandler(ctx, lifecycle, utilitiesBundle);
-  const eventHandle = await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
-  startFeatureCleanupTimers();
+  let settleRegistration!: () => void;
+  const registrationSettled = new Promise<void>((resolve) => { settleRegistration = resolve; });
+  const shutdownRegisteredResources = async (): Promise<void> => {
+    const shutdown = lifecycle.shutdown();
+    // 登録中の worker 起動などが終わって lifecycle に登録された資源も止まるまで待つ。
+    await registrationSettled;
+    await shutdown;
+  };
+  const shutdownAccepted = options?.registerShutdown?.(shutdownRegisteredResources);
+  try {
+    if (shutdownAccepted === false) {
+      throw new Error("runtime handler registration stopped because shutdown started");
+    }
+    registerClientReadyHandler(ctx, lifecycle, utilitiesBundle);
+    const eventHandle = await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
+    if (!lifecycle.isClosed()) {
+      startFeatureCleanupTimers();
+    }
 
-  log.debug(
-    {
-      events: [
-        "interactionCreate",
-        "messageCreate",
-        "messageUpdate",
-        "messageDelete",
-        "messageDeleteBulk",
-        "messageReactionAdd",
-        "voiceStateUpdate",
-        "guildBanAdd",
-        "guildMemberUpdate",
-        "guildMemberRemove",
-      ],
-    },
-    "discord client event listeners registered",
-  );
+    log.debug(
+      {
+        events: [
+          "interactionCreate",
+          "messageCreate",
+          "messageUpdate",
+          "messageDelete",
+          "messageDeleteBulk",
+          "messageReactionAdd",
+          "voiceStateUpdate",
+          "guildBanAdd",
+          "guildMemberUpdate",
+          "guildMemberRemove",
+        ],
+      },
+      "discord client event listeners registered",
+    );
 
-  return eventHandle;
+    return eventHandle;
+  } finally {
+    settleRegistration();
+  }
 }

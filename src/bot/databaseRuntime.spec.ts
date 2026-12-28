@@ -18,7 +18,7 @@ import { ensurePostgresReminderSchema, migratePostgresReminderDueIndex } from ".
 import { ensurePostgresTicketDatabaseSchema, migratePostgresModmailThreadIndexes } from "../features/tickets/ticketDbSchema.js";
 import { ensurePostgresVcTimeSchema, migratePostgresVcTimeRankingIndex } from "../features/vc/vcTimeSchema.js";
 import { getOptionalPostgresTestUrl } from "../test/postgresTestEnv.js";
-import { closeDatabaseRuntime, createDatabaseRuntime, createDatabaseRuntimeWithCleanup } from "./databaseRuntime.js";
+import { createDatabaseRuntime, createDatabaseRuntimeWithCleanup } from "./databaseRuntime.js";
 import { startRuntimeUptime } from "./runtimeUptime.js";
 import { createShutdownController } from "./shutdownWithCleanup.js";
 
@@ -83,6 +83,7 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
     reminder: `runtime_reminder_${suffix}`,
   };
   const adminPool = await createPgPool(connectionString);
+  let cleanupRuntime: (() => void | Promise<void>) | undefined;
   try {
     const runtime = await createDatabaseRuntime(runtimeConfig({
       DATABASE_URL: connectionString,
@@ -94,7 +95,12 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       POSTGRES_AI_HISTORY_SCHEMA: schemas.aiHistory,
       POSTGRES_AUTOMOD_SCHEMA: schemas.automod,
       POSTGRES_REMINDER_SCHEMA: schemas.reminder,
-    }), silentLogger);
+    }), silentLogger, {
+      registerShutdown: (cleanup) => {
+        cleanupRuntime = cleanup;
+        return true;
+      },
+    });
     assert.equal("usePostgres" in runtime, false);
     assert.ok(runtime.mainPgPool);
     assert.ok(runtime.messageLogPgPool);
@@ -229,7 +235,7 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
     await secondSession.stop();
     assert.equal(Number((await runtime.mainPgPool.query("SELECT COUNT(*) AS count FROM bot_runtime_sessions WHERE runtime_key = $1", ["database-runtime-spec"])).rows[0]?.count), 2);
 
-    await closeDatabaseRuntime(runtime);
+    await cleanupRuntime?.();
     await assert.rejects(runtime.mainPgPool.query("SELECT 1"));
     await assert.rejects(sql`SELECT 1`.execute(runtime.db));
   } finally {
@@ -258,7 +264,7 @@ test("createDatabaseRuntime applies pending polls and guild settings revision mi
     reminder: `runtime_reminder_v7_${suffix}`,
   };
   const adminPool = await createPgPool(connectionString);
-  let runtime: Awaited<ReturnType<typeof createDatabaseRuntime>> | undefined;
+  let cleanupRuntime: (() => void | Promise<void>) | undefined;
   try {
     await adminPool.query(`CREATE SCHEMA ${quotePgIdent(schemas.main)}`);
     await adminPool.query(`CREATE TABLE ${quotePgIdent(schemas.main)}.polls (id text PRIMARY KEY)`);
@@ -284,7 +290,7 @@ test("createDatabaseRuntime applies pending polls and guild settings revision mi
        SELECT version, 'pre-v7' FROM generate_series(1, 6) AS version`,
     );
 
-    runtime = await createDatabaseRuntime(runtimeConfig({
+    await createDatabaseRuntime(runtimeConfig({
       DATABASE_URL: connectionString,
       POSTGRES_MAIN_SCHEMA: schemas.main,
       POSTGRES_TICKET_SCHEMA: schemas.ticket,
@@ -294,7 +300,12 @@ test("createDatabaseRuntime applies pending polls and guild settings revision mi
       POSTGRES_AI_HISTORY_SCHEMA: schemas.aiHistory,
       POSTGRES_AUTOMOD_SCHEMA: schemas.automod,
       POSTGRES_REMINDER_SCHEMA: schemas.reminder,
-    }), silentLogger);
+    }), silentLogger, {
+      registerShutdown: (cleanup) => {
+        cleanupRuntime = cleanup;
+        return true;
+      },
+    });
 
     const result = await adminPool.query<{ data_type: string; version: number }>(
       `SELECT columns.data_type, migrations.version
@@ -313,7 +324,7 @@ test("createDatabaseRuntime applies pending polls and guild settings revision mi
     );
     assert.deepEqual(guildSettingsRevision.rows, [{ data_type: "integer", version: 8 }]);
   } finally {
-    if (runtime) await closeDatabaseRuntime(runtime);
+    if (cleanupRuntime) await cleanupRuntime();
     for (const schema of Object.values(schemas)) {
       await adminPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
     }
@@ -340,6 +351,7 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
   };
   const adminPool = await createPgPool(connectionString);
   let runtime: Awaited<ReturnType<typeof createDatabaseRuntime>> | undefined;
+  let cleanupRuntime: (() => void | Promise<void>) | undefined;
   try {
     await adminPool.query(`
       CREATE SCHEMA ${quotePgIdent(schemas.main)};
@@ -394,7 +406,12 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
       POSTGRES_AI_HISTORY_SCHEMA: schemas.aiHistory,
       POSTGRES_AUTOMOD_SCHEMA: schemas.automod,
       POSTGRES_REMINDER_SCHEMA: schemas.reminder,
-    }), silentLogger);
+    }), silentLogger, {
+      registerShutdown: (cleanup) => {
+        cleanupRuntime = cleanup;
+        return true;
+      },
+    });
 
     const columns = await runtime.mainPgPool.query<{ data_type: string }>(
       `SELECT data_type FROM information_schema.columns
@@ -427,7 +444,7 @@ test("createDatabaseRuntime repairs legacy Pacchi bigint flags through migration
       learnEnabled: false,
     });
   } finally {
-    if (runtime) await closeDatabaseRuntime(runtime);
+    if (cleanupRuntime) await cleanupRuntime();
     for (const schema of Object.values(schemas)) {
       await adminPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
     }
@@ -563,43 +580,6 @@ test("message log index migration drops redundant indexes and is idempotent", as
   }
 });
 
-test("closeDatabaseRuntime closes Kysely and PostgreSQL pools", async () => {
-  const calls: string[] = [];
-  const runtime = {
-    db: { destroy: async () => { calls.push("main"); } },
-    ticketDb: { destroy: async () => { calls.push("ticket"); } },
-    aiHistoryDb: { destroy: async () => { calls.push("aiHistory"); } },
-    automodDb: { destroy: async () => { calls.push("automod"); } },
-    messageLogPgPool: { end: async () => { calls.push("messageLogPool"); } },
-    mainPgPool: { end: async () => { calls.push("mainPool"); } },
-    vcTimePgPool: { end: async () => { calls.push("vcPool"); } },
-    messageAttachmentPgPool: { end: async () => { calls.push("attachmentPool"); } },
-  };
-
-  await closeDatabaseRuntime(runtime as never);
-
-  assert.deepEqual(calls, [
-    "main", "ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool",
-  ]);
-});
-
-test("closeDatabaseRuntime tries every resource when one close operation fails", async () => {
-  const calls: string[] = [];
-  const runtime = {
-    db: { destroy: async () => { calls.push("main"); throw new Error("main close failed"); } },
-    ticketDb: { destroy: async () => { calls.push("ticket"); } },
-    aiHistoryDb: { destroy: async () => { calls.push("aiHistory"); } },
-    automodDb: { destroy: async () => { calls.push("automod"); } },
-    messageLogPgPool: { end: async () => { calls.push("messageLogPool"); } },
-    mainPgPool: { end: async () => { calls.push("mainPool"); } },
-    vcTimePgPool: { end: async () => { calls.push("vcPool"); } },
-    messageAttachmentPgPool: { end: async () => { calls.push("attachmentPool"); } },
-  };
-
-  await assert.rejects(closeDatabaseRuntime(runtime as never), /main close failed/);
-  assert.deepEqual(calls, ["main", "ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool"]);
-});
-
 test("createDatabaseRuntimeWithCleanup closes resources created before initialization fails", async () => {
   const calls: string[] = [];
 
@@ -631,11 +611,11 @@ test("createDatabaseRuntimeWithCleanup releases acquired resources once when shu
       register(() => { calls.push("second"); });
       await acquisitionGate;
       assert.equal(isStopping(), true);
-      // 停止開始後に確保した資源も、その場で解放して残さない。
+      // 停止開始後に確保した資源も、このあと解放されて残らない。
       assert.equal(register(() => { calls.push("late"); }), false);
       throw new Error("stopped during acquisition");
     },
-    (cleanup) => controller.register(cleanup),
+    { registerShutdown: (cleanup) => controller.register(cleanup) },
   );
   const shutdown = controller.shutdown();
   assert.equal(calls.length, 0);
@@ -649,5 +629,21 @@ test("createDatabaseRuntimeWithCleanup releases acquired resources once when shu
   assert.deepEqual(calls.filter((call) => call === "first:start"), ["first:start"]);
   assert.deepEqual(calls.filter((call) => call === "first:end"), ["first:end"]);
   assert.deepEqual(calls.filter((call) => call === "late"), ["late"]);
+  assert.ok(calls.indexOf("late") < calls.indexOf("second"));
   assert.ok(calls.indexOf("second") < calls.indexOf("first:start"));
+});
+
+test("createDatabaseRuntimeWithCleanup keeps the initialization error when a cleanup fails", async () => {
+  const calls: string[] = [];
+
+  await assert.rejects(
+    createDatabaseRuntimeWithCleanup(async (register) => {
+      register(async () => { calls.push("first"); throw new Error("cleanup failed"); });
+      register(async () => { calls.push("second"); });
+      throw new Error("initialization failed");
+    }),
+    /initialization failed/,
+  );
+
+  assert.deepEqual(calls, ["second", "first"]);
 });

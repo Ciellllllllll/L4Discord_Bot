@@ -392,6 +392,44 @@ test("Japanese worker startup failure is logged and runtime startup continues", 
   assert.match(errors[0]?.message ?? "", /worker/i);
 });
 
+test("Japanese runtime does not start tokenizer or worker when shutdown has already closed the lifecycle", async () => {
+  const calls: string[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => { calls.push("vc"); } },
+    client: { destroy: () => { calls.push("client"); } },
+  });
+  await lifecycle.shutdown();
+
+  await initializeJapaneseRuntime({
+    lifecycle,
+    initTokenizer: async () => { calls.push("tokenizer"); },
+    startWorker: async () => { calls.push("worker"); return null; },
+    logError: () => { calls.push("error"); },
+  });
+
+  assert.deepEqual(calls, ["vc", "client"]);
+});
+
+test("Japanese runtime does not start worker when shutdown begins while the tokenizer loads", async () => {
+  const calls: string[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => { calls.push("vc"); } },
+    client: { destroy: () => { calls.push("client"); } },
+  });
+
+  await initializeJapaneseRuntime({
+    lifecycle,
+    initTokenizer: async () => {
+      calls.push("tokenizer:start");
+      await lifecycle.shutdown();
+    },
+    startWorker: async () => { calls.push("worker"); return null; },
+    logError: () => { calls.push("error"); },
+  });
+
+  assert.deepEqual(calls, ["tokenizer:start", "vc", "client"]);
+});
+
 test("YouTube cache maintenance starts in debug and production when either preview path is enabled", async () => {
   assert.equal(shouldStartYouTubeVideoCacheMaintenance({
     BOT_PROFILE: "production", YOUTUBE_PREVIEW_ENABLED: true, ADHD_WATCHER_ENABLED: false,

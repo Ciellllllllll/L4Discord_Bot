@@ -16,6 +16,7 @@ import { dropPostgresUnusedEmptyTables, ensurePostgresMainSchema, migratePostgre
 import { applyPostgresMigrations, type PostgresMigration } from "../core/db/postgresMigrations.js";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
 import { ensurePostgresRuntimeUptimeSchema } from "./runtimeUptime.js";
+import { createShutdownController } from "./shutdownWithCleanup.js";
 import { ensurePostgresAiHistorySchema } from "../features/ai/aiHistorySchema.js";
 import { ensurePostgresAiUserPromptSchema } from "../features/ai/aiUserPromptSchema.js";
 import { ensurePostgresAiProviderSchema, migratePostgresAiProviderGeminiSchema, migratePostgresAiProviderOpenRouterBudgetSchema, migratePostgresAiProviderOpenRouterSchema, PostgresAiProviderBudgetRepository, PostgresAiProviderSettingsRepository } from "../features/ai/postgresAiProviderRepository.js";
@@ -73,6 +74,10 @@ export type CreateDatabaseRuntimeOptions = {
   registerShutdown?: (cleanup: DatabaseRuntimeCleanup) => boolean | void;
 };
 
+type DatabaseRuntimeCleanupOptions = CreateDatabaseRuntimeOptions & {
+  warn?: (error: unknown, message: string) => void;
+};
+
 const DATABASE_RUNTIME_STOPPED_MESSAGE = "database runtime initialization stopped because shutdown started";
 
 /** Registers resources while initializing a database runtime and releases them if initialization fails or shutdown starts. */
@@ -81,52 +86,32 @@ export async function createDatabaseRuntimeWithCleanup<T>(
     register: (cleanup: DatabaseRuntimeCleanup) => boolean,
     isStopping: () => boolean,
   ) => Promise<T>,
-  registerShutdown?: (cleanup: DatabaseRuntimeCleanup) => boolean | void,
+  options: DatabaseRuntimeCleanupOptions = {},
 ): Promise<T> {
-  const cleanups: DatabaseRuntimeCleanup[] = [];
-  const pendingCleanups = new Set<Promise<void>>();
-  const cleanupErrors: unknown[] = [];
+  const cleanupController = createShutdownController({
+    warn: options.warn ?? (() => undefined),
+  });
   const startup: { promise?: Promise<T> } = {};
   let stopping = false;
   let releasePromise: Promise<void> | undefined;
 
-  const runCleanup = async (cleanup: DatabaseRuntimeCleanup): Promise<void> => {
-    try {
-      await cleanup();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-  };
-
   const release = (): Promise<void> => releasePromise ??= (async () => {
     stopping = true;
     // 確保の途中で停止した場合は、実行中の確保が終わってから解放する。
-    // 先に資源を閉じると、確保中の処理と競合して解放漏れや二重解放になるため。
+    // 先に資源を閉じると、migration の途中で接続が切れたり、確保中の資源が解放されなかったりするため。
     if (startup.promise) {
       await startup.promise.catch(() => undefined);
     }
-    while (cleanups.length > 0) {
-      await runCleanup(cleanups.pop()!);
-    }
-    while (pendingCleanups.size > 0) {
-      await Promise.all([...pendingCleanups]);
-    }
-    if (cleanupErrors.length > 0) throw cleanupErrors[0];
+    await cleanupController.shutdown();
   })();
 
   const register = (cleanup: DatabaseRuntimeCleanup): boolean => {
-    if (!stopping) {
-      cleanups.push(cleanup);
-      return true;
-    }
-    // 停止開始後に確保された資源も残さない。解放処理の完了を待てるよう記録する。
-    const pending = runCleanup(cleanup);
-    pendingCleanups.add(pending);
-    void pending.then(() => { pendingCleanups.delete(pending); });
-    return false;
+    // 停止開始後に確保された資源も、このあと release が解放する対象に残す。
+    cleanupController.register(cleanup);
+    return !stopping;
   };
 
-  const accepted = registerShutdown ? registerShutdown(release) : true;
+  const accepted = options.registerShutdown ? options.registerShutdown(release) : true;
   if (accepted === false) {
     await release();
     throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
@@ -136,16 +121,12 @@ export async function createDatabaseRuntimeWithCleanup<T>(
   try {
     const result = await startup.promise;
     if (stopping) {
-      await release();
       throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
     }
     return result;
   } catch (error) {
-    try {
-      await release();
-    } catch {
-      (error as Error & { cleanupErrors?: unknown[] }).cleanupErrors = [...cleanupErrors];
-    }
+    // 解放の失敗で元の初期化エラーを隠さない。解放自体は1回だけ行う。
+    await release().catch(() => undefined);
     throw error;
   }
 }
@@ -173,7 +154,10 @@ export async function createDatabaseRuntime(
 ): Promise<DatabaseRuntime> {
   return createDatabaseRuntimeWithCleanup(
     (register, isStopping) => createDatabaseRuntimeUnsafe(config, log, register, isStopping),
-    options?.registerShutdown,
+    {
+      registerShutdown: options?.registerShutdown,
+      warn: (error, message) => log.warn({ err: error }, message),
+    },
   );
 }
 
@@ -324,21 +308,4 @@ async function createDatabaseRuntimeUnsafe(
   }, "database connection ok (postgres runtime)");
   log.info("Database runtime initialized successfully.");
   return { db, ticketDb, aiHistoryDb, automodDb, messageLogPgPool, mainPgPool, vcTimePgPool, messageAttachmentPgPool, aiRouter };
-}
-
-export async function closeDatabaseRuntime(runtime: DatabaseRuntime): Promise<void> {
-  const errors: unknown[] = [];
-  const close = async (operation: () => void | Promise<void>) => {
-    try { await operation(); } catch (error) { errors.push(error); }
-  };
-  await close(() => runtime.db.destroy());
-  await close(() => runtime.ticketDb.destroy());
-  await close(() => runtime.aiHistoryDb.destroy());
-  await close(() => runtime.automodDb.destroy());
-  await close(() => runtime.messageLogPgPool.end());
-  await close(() => runtime.mainPgPool.end());
-  await close(() => runtime.vcTimePgPool.end());
-  await close(() => runtime.messageAttachmentPgPool.end());
-  await close(() => destroyReminderDb());
-  if (errors.length > 0) throw errors[0];
 }
