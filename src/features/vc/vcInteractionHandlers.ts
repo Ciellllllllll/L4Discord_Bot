@@ -161,11 +161,12 @@ export async function handleVcCreateModal(
   await interaction
     .editReply({ content: `VC ${result.name} を作成しました` })
     .catch((err) => ctx.log.warn({ err, channelId: result.channelId }, "temporary VC create reply failed"));
-  const created = await guild.channels.fetch(result.channelId).catch(() => null);
-  if (created) {
-    const botId = ctx.client.user?.id;
-    if (botId) {
-      const nologEmbed = await runNologToggleAndBuildEmbed(ctx.db, guild.id, created.id, botId);
+  const botId = ctx.client.user?.id;
+  if (botId) {
+    // チャンネルの取得より先にログ除外を確定させ、取得失敗でも除外が残るようにする。
+    const nologEmbed = await runNologToggleAndBuildEmbed(ctx.db, guild.id, result.channelId, botId);
+    const created = await guild.channels.fetch(result.channelId).catch(() => null);
+    if (created) {
       await trySendNologEmbedInChannel(created, nologEmbed, ctx.log, botId);
     }
   }
