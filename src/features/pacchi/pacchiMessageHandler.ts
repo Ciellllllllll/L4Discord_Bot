@@ -4,7 +4,6 @@ import type { AiProviderRouter } from "../ai/aiProviderRouter.js";
 import { analyzeMorph, analyzeSenryu } from "../japaneseAnalysis/japaneseAnalysisClient.js";
 import { pacchiAiFinalCheck } from "./pacchiAiFinalCheck.js";
 import { extractPhrase, extractWords, isLearnableMessage } from "./pacchiFilters.js";
-import { buildPacchiGeneratedReply } from "./pacchiGenerator.js";
 import { buildPacchiChatReply } from "./pacchiTinyAi.js";
 import { buildSentencePattern, toLearnableLexiconTokens } from "./pacchiJapaneseLearning.js";
 import { createPacchiRepositoryForContext, type PacchiRepositoryLike } from "./pacchiRepository.js";
@@ -25,9 +24,7 @@ import type { PacchiLearnedEmoji } from "./pacchiTypes.js";
 export type PacchiMessageDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool"> & { aiRouter: AiProviderRouter };
 
 const lastSpokeByChannel = new Map<string, number>();
-const lastAutoReplyUserByChannel = new Map<string, string>();
 const pendingChatChannels = new Set<string>();
-const WIKIPEDIA_RANDOM_REPLY_CHANCE = 0.01;
 const MAX_WIKIPEDIA_REPLY_LENGTH = 1200;
 
 type PacchiReplyContext = {
@@ -69,18 +66,6 @@ function markSpoke(channelId: string): void {
   lastSpokeByChannel.set(channelId, Date.now());
 }
 
-function wikipediaSummaryBaseUrl(ctx: PacchiMessageDeps): string {
-  return ctx.config.PACCHI_WIKIPEDIA_API_BASE_URL.replace(/\/+$/, "");
-}
-
-function wikipediaRandomSummaryUrl(ctx: PacchiMessageDeps): string {
-  const baseUrl = wikipediaSummaryBaseUrl(ctx);
-  if (baseUrl.endsWith("/page/summary")) {
-    return `${baseUrl.slice(0, -"/page/summary".length)}/page/random/summary`;
-  }
-  return `${baseUrl}/random`;
-}
-
 function formatWikipediaSummary(data: WikipediaSummary, fallbackTitle: string): string {
   const extract = data.extract?.replace(/\s+/g, " ").trim();
   if (!extract) return "ぱっちぃにはわからん";
@@ -107,16 +92,6 @@ async function explainTerm(ctx: PacchiMessageDeps, term: string): Promise<string
     return formatWikipediaSummary(data, term);
   } catch {
     return "ぱっちぃにはわからん";
-  }
-}
-
-async function randomWikipediaReply(ctx: PacchiMessageDeps): Promise<string | null> {
-  try {
-    const data = await fetchWikipediaSummary(wikipediaRandomSummaryUrl(ctx));
-    if (!data) return null;
-    return `ぱっちぃ、これ見つけた\n${formatWikipediaSummary(data, data.title ?? "Wikipedia")}`;
-  } catch {
-    return null;
   }
 }
 
@@ -258,17 +233,13 @@ async function learnFromPacchiMessage(
   if (words.length > 0 || phrase) await repo.learn(guildId, words, phrase);
 }
 
-// 発言時刻と返信ログを記録する。自動返信時は連続反応防止のためユーザー ID も記録する。
+// 発言時刻と返信ログを記録する。
 async function recordPacchiReply(
   state: Pick<PacchiReplyContext, "repo" | "message" | "guildId">,
   trigger: string,
   loggedReply: string,
-  rememberAutoReplyUser = false,
 ): Promise<void> {
   markSpoke(state.message.channelId);
-  if (rememberAutoReplyUser) {
-    lastAutoReplyUserByChannel.set(state.message.channelId, state.message.author.id);
-  }
   await state.repo.touchSpoke(state.guildId);
   await state.repo.logReply(state.guildId, state.message.channelId, state.message.author.id, trigger, loggedReply);
 }
@@ -278,10 +249,9 @@ async function sendAndRecordPacchiReply(
   state: Pick<PacchiReplyContext, "repo" | "message" | "guildId" | "replyEmoji">,
   reply: string,
   trigger: string,
-  rememberAutoReplyUser = false,
 ): Promise<void> {
   await sendPacchiReply(state.message, reply, state.replyEmoji);
-  await recordPacchiReply(state, trigger, reply, rememberAutoReplyUser);
+  await recordPacchiReply(state, trigger, reply);
 }
 
 // 「おはよう」に対して睡眠記録を締め、睡眠時間に応じた返信を送る。
@@ -336,38 +306,6 @@ async function replyWhenCalled(state: PacchiReplyContext): Promise<boolean> {
   } finally {
     pendingChatChannels.delete(state.message.channelId);
   }
-}
-
-// ランダムな Wikipedia 記事の要約を取得し、自動返信として送る。
-async function replyWithRandomWikipedia(state: PacchiReplyContext): Promise<boolean> {
-  const reply = await randomWikipediaReply(state.ctx);
-  if (!reply) {
-    return false;
-  }
-  await sendAndRecordPacchiReply(state, reply.slice(0, MAX_WIKIPEDIA_REPLY_LENGTH), "wikipedia_random", true);
-  return true;
-}
-
-// 呼ばれていない会話へ確率で相槌の自動返信を送る。
-async function replyWithBackchannel(
-  state: PacchiReplyContext,
-  speakRate: keyof typeof RATE_CONFIG,
-): Promise<boolean> {
-  const chance = RATE_CONFIG[speakRate].chance;
-  const sameUser = lastAutoReplyUserByChannel.get(state.message.channelId) === state.message.author.id;
-  const lengthFactor = state.content.length < 6 ? 0.25 : 1;
-  if (sameUser || Math.random() >= chance * lengthFactor) {
-    return false;
-  }
-  // 呼ばれていない返信では自作AIを使わない。相手の発言を入力にすると、
-  // 発言をそのまま繰り返す返信になるため。
-  const mode = state.ctx.config.PACCHI_GENERATION_MODE === "tiny-ai"
-    ? "template"
-    : state.ctx.config.PACCHI_GENERATION_MODE;
-  const generated = await buildPacchiGeneratedReply(state.repo, state.guildId, mode);
-  const reply = await maybeAiCheckedPacchiReply(state.ctx, state.repo, state.guildId, generated);
-  await sendAndRecordPacchiReply(state, reply, "backchannel", true);
-  return true;
 }
 
 export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Message): Promise<boolean> {
@@ -454,20 +392,6 @@ export async function handlePacchiMessage(ctx: PacchiMessageDeps, message: Messa
     const called = content.includes("ぱっちぃ");
     if (called && canSpeak(message.channelId, cooldownSeconds)) {
       return await replyWhenCalled(replyState);
-    }
-
-    if (
-      !called &&
-      learnable &&
-      settings.speakRate !== "silent" &&
-      canSpeak(message.channelId, cooldownSeconds) &&
-      Math.random() < WIKIPEDIA_RANDOM_REPLY_CHANCE
-    ) {
-      return await replyWithRandomWikipedia(replyState);
-    }
-
-    if (!called && learnable && settings.speakRate !== "silent" && canSpeak(message.channelId, cooldownSeconds)) {
-      return await replyWithBackchannel(replyState, settings.speakRate);
     }
   } catch (err) {
     ctx.log.error({ err }, "pacchi message handler failed");

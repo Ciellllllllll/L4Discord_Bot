@@ -17,7 +17,6 @@ export async function handlePacchiHelp(
         name: "通常の呼びかけ",
         value: [
           "「ぱっちぃ」と呼ぶと返事します。",
-          "会話にたまに相槌します。",
           "サーバー内の言葉を覚えて返答に混ぜます。",
         ].join("\n"),
       },
