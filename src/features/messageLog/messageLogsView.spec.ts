@@ -9,13 +9,29 @@ import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 
 async function insertExportLog(
   pool: Pool,
-  entry: { logType: string; guildId: string; messageId: string; content: string; time: string },
+  entry: {
+    logType: string;
+    guildId: string;
+    messageId: string;
+    content: string;
+    time: string;
+    createdAt?: string;
+  },
 ): Promise<void> {
   await pool.query(
     `INSERT INTO message_logs
      (log_type, guild_id, channel_id, user_id, user_name, content, attachments, attachments_json, time, message_id, author_id, author_tag, author_display_name, created_at, embeds_json, reply_ref_json, attachment_count)
-     VALUES ($1, $2, $3, $4, 'user#1', $5, '[]', '[]', $6, $7, $4, 'user#1', '表示名', $6, '[]', NULL, 0)`,
-    [entry.logType, entry.guildId, "323456789012345678", "323456789012345678", entry.content, entry.time, entry.messageId],
+     VALUES ($1, $2, $3, $4, 'user#1', $5, '[]', '[]', $6, $7, $4, 'user#1', '表示名', $8, '[]', NULL, 0)`,
+    [
+      entry.logType,
+      entry.guildId,
+      "323456789012345678",
+      "323456789012345678",
+      entry.content,
+      entry.time,
+      entry.messageId,
+      entry.createdAt ?? entry.time,
+    ],
   );
 }
 
@@ -244,6 +260,81 @@ async function run(): Promise<void> {
     const entryB = findExportEntry(exportText, "export-b-same");
     assert.match(entryB, /保存済み添付:\n {2}- b\.txt: files\/b\.txt \(500 B\)/);
     assert.doesNotMatch(entryB, /a2\.txt|a\.txt|z\.txt|shared\.txt/);
+
+    // 旧データの空の created_at は time を日時として扱い、オフセット付きの日時も実際の時刻で
+    // 絞り込み・並び替えする（文字列のまま比べると空文字やオフセットの違いで結果がずれる）
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345201",
+      content: "legacy-empty-created",
+      time: "2026-07-11T00:00:07.000Z",
+      createdAt: "",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345202",
+      content: "legacy-offset",
+      time: "2026-07-11T08:30:00.000+09:00",
+      createdAt: "2026-07-11T08:30:00.000+09:00",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345203",
+      content: "legacy-order-offset",
+      time: "2026-07-11T08:30:00.000+09:00",
+      createdAt: "2026-07-11T08:30:00.000+09:00",
+    });
+    await insertExportLog(pool, {
+      logType: "normal",
+      guildId: guildA,
+      messageId: "423456789012345204",
+      content: "legacy-order-z",
+      time: "2026-07-11T00:00:00.000Z",
+    });
+
+    const emptyCreatedPage = await searchMessageLogsPostgres(
+      pool,
+      {
+        ...buildExportSession(guildA),
+        keyword: "legacy-empty-created",
+        fromIso: "2026-07-11T00:00:06.000Z",
+        toIso: "2026-07-11T00:00:08.000Z",
+      },
+      "999999999999999999",
+    );
+    assert.equal(emptyCreatedPage.total, 1);
+    assert.equal(emptyCreatedPage.rows[0]?.content, "legacy-empty-created");
+
+    const offsetSession: SearchSession = {
+      ...buildExportSession(guildA),
+      keyword: "legacy-offset",
+      fromIso: "2026-07-10T23:00:00.000Z",
+      toIso: "2026-07-10T23:59:59.000Z",
+    };
+    const offsetPage = await searchMessageLogsPostgres(pool, offsetSession, "999999999999999999");
+    assert.equal(offsetPage.total, 1);
+    assert.equal(offsetPage.rows[0]?.content, "legacy-offset");
+    const offsetExport = await fetchLogsForExportPostgres(
+      pool,
+      offsetSession,
+      "999999999999999999",
+      50,
+    );
+    assert.equal(offsetExport.total, 1);
+    assert.equal(offsetExport.rows[0]?.content, "legacy-offset");
+
+    const orderPage = await searchMessageLogsPostgres(
+      pool,
+      { ...buildExportSession(guildA), keyword: "legacy-order-" },
+      "999999999999999999",
+    );
+    assert.deepEqual(
+      orderPage.rows.map((row) => row.content),
+      ["legacy-order-z", "legacy-order-offset"],
+    );
 
     // 行数が少なくても照合は1クエリで、対象がなければクエリを出さない
     const singleRow = fetchedA.rows.find((row) => row.content === "export-a-one");
