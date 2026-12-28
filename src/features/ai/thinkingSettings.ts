@@ -1,5 +1,5 @@
 import type { CoreDeps } from "../../core/deps.js";
-import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
+import { getGuildSettingsData, updateGuildSettingsData } from "../../core/guildSettings.js";
 
 export async function getAiThinkingEnabled(
   ctx: Pick<CoreDeps, "config" | "db">,
@@ -22,11 +22,10 @@ export async function setAiThinkingEnabled(
   userId: string,
   enabled: boolean,
 ): Promise<void> {
-  const settings = await getGuildSettingsData(ctx.db, guildId);
-  await upsertGuildSettingsData(ctx.db, guildId, {
+  await updateGuildSettingsData(ctx.db, guildId, (current) => ({
     ai_thinking_enabled_by_user: {
-      ...(settings.ai_thinking_enabled_by_user ?? {}),
+      ...(current.ai_thinking_enabled_by_user ?? {}),
       [userId]: enabled,
     },
-  });
+  }));
 }
