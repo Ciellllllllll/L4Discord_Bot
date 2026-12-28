@@ -4,68 +4,48 @@ import {
   ChannelType,
   type Guild,
   type Message,
-  type NewsChannel,
-  type TextChannel,
   type ThreadChannel,
   type User,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { summarizeErrorForLog } from "../../core/logSafeError.js";
 import {
-  attachmentMetaToJson,
-  buildForwardDmFiles,
-  type AttachmentMeta,
   serializeAttachmentsFromMessage,
+  type AttachmentMeta,
 } from "../../core/discordAttachments.js";
 import { resolveModmailParentChannelId } from "./modmailConstants.js";
 import { logModmailEvent } from "./modmailEventsLog.js";
 import { MODMAIL_USER_SEND_COMMAND } from "./modmailIds.js";
 import { buildModmailCloseRow, buildModmailIntakeCancelRow, buildModmailThreadLinkRow } from "./modmailUi.js";
 import {
-  MM_CLOSED,
-  cancelModmailIntakeRow,
-  closeModmailTicketRow,
-  consumeModmailIntakeRow,
-  deleteModmailRowById,
-  findActiveIntakeByUser,
-  findAnyOpenModmailByUser,
-  findModmailTicketRowById,
-  findOpenModmailByGuildUser,
-  findOpenModmailByThreadId,
-  hasActiveIntakeByGuildUser,
   insertModmailSkeleton,
   parseModmailRowData,
   ticketDisplayCode,
   updateModmailThreadMetaRow,
-  upsertModmailIntakeRow,
   type ModmailThreadRow,
 } from "./modmailRepository.js";
+import {
+  activeIntakeByGuildUser,
+  activeIntakeByUser,
+  anyOpenModmailByUser,
+  consumeModmailIntake,
+  deleteModmailSkeletonBestEffort,
+  getModmailTicketRow,
+  openModmailByGuildUser,
+} from "./modmailTicketDb.js";
+import {
+  relayModalIntakeToThread,
+  relayUserPayloadToThread,
+  type RelayChannel,
+} from "./modmailThreadRelay.js";
 import {
   buildModmailStartDmPayload,
   buildModmailThreadSummaryEmbed,
   buildParentTicketCard,
-  formatDiscordTime,
-  splitDiscordText,
 } from "./modmailCards.js";
 
-export type { ModmailThreadRow };
-export {
-  MM_CLOSED,
-  buildModmailStartDmPayload,
-  buildModmailThreadSummaryEmbed,
-  parseModmailRowData,
-  ticketDisplayCode,
-};
-
-type RelayChannel = TextChannel | NewsChannel | ThreadChannel;
 type StaffThreadResult = { threadId: string; summaryMessageId: string; thread: ThreadChannel };
 export type CreateTicketFromIntakeFormResult = { ok: boolean; message: string };
-
-async function sendLong(channel: RelayChannel, text: string): Promise<void> {
-  for (const chunk of splitDiscordText(text)) {
-    await channel.send({ content: chunk || " ", allowedMentions: { parse: [] } });
-  }
-}
 
 async function forceAddRoleMembersToThread(guild: Guild, threadId: string, roleId: string): Promise<void> {
   const role = guild.roles.cache.get(roleId) ?? (await guild.roles.fetch(roleId).catch(() => null));
@@ -78,71 +58,12 @@ async function forceAddRoleMembersToThread(guild: Guild, threadId: string, roleI
   }
 }
 
-export async function upsertModmailIntake(ctx: Pick<CoreDeps, "ticketDb">, guildId: string, userId: string): Promise<void> {
-  await upsertModmailIntakeRow(ctx.ticketDb, guildId, userId);
-}
-
-export async function consumeModmailIntake(ctx: Pick<CoreDeps, "ticketDb">, guildId: string, userId: string): Promise<void> {
-  await consumeModmailIntakeRow(ctx.ticketDb, guildId, userId);
-}
-
-export async function cancelModmailIntake(ctx: Pick<CoreDeps, "ticketDb">, guildId: string, userId: string): Promise<boolean> {
-  return cancelModmailIntakeRow(ctx.ticketDb, guildId, userId);
-}
-
-export async function activeIntakeByGuildUser(ctx: Pick<CoreDeps, "ticketDb">, guildId: string, userId: string): Promise<boolean> {
-  return hasActiveIntakeByGuildUser(ctx.ticketDb, guildId, userId);
-}
-
-export async function activeIntakeByUser(ctx: Pick<CoreDeps, "ticketDb">, userId: string): Promise<{ guild_id: string } | null> {
-  return findActiveIntakeByUser(ctx.ticketDb, userId);
-}
-
-export async function getOpenModmailByThreadId(ctx: Pick<CoreDeps, "ticketDb">, threadId: string): Promise<ModmailThreadRow | undefined> {
-  return findOpenModmailByThreadId(ctx.ticketDb, threadId);
-}
-
-export async function openModmailByGuildUser(
-  ctx: Pick<CoreDeps, "ticketDb">,
-  guildId: string,
-  userId: string,
-): Promise<ModmailThreadRow | undefined> {
-  return findOpenModmailByGuildUser(ctx.ticketDb, guildId, userId);
-}
-
-export async function anyOpenModmailByUser(ctx: Pick<CoreDeps, "ticketDb">, userId: string): Promise<ModmailThreadRow | undefined> {
-  return findAnyOpenModmailByUser(ctx.ticketDb, userId);
-}
-
-export async function getModmailTicketRow(ctx: Pick<CoreDeps, "ticketDb">, id: string): Promise<ModmailThreadRow | undefined> {
-  return findModmailTicketRowById(ctx.ticketDb, id);
-}
-
-export async function closeModmailTicketInDb(
-  ctx: Pick<CoreDeps, "ticketDb">,
-  ticketId: string,
-  closerId: string,
-  reason: string,
-): Promise<{ ok: boolean; closedAt?: string }> {
-  return closeModmailTicketRow(ctx.ticketDb, ticketId, closerId, reason);
-}
-
 async function compensateStaffThread(
   ctx: Pick<CoreDeps, "log">,
   thread: { id: string; delete(reason?: string): Promise<unknown> },
 ): Promise<void> {
   await thread.delete("modmail ticket creation failed; compensation cleanup").catch((err) => {
     ctx.log.warn({ err, threadId: thread.id }, "modmail staff thread compensation delete failed");
-  });
-}
-
-export async function deleteModmailSkeletonBestEffort(
-  ctx: Pick<CoreDeps, "ticketDb" | "log">,
-  modmailId: string,
-  threadId?: string,
-): Promise<void> {
-  await deleteModmailRowById(ctx.ticketDb, modmailId).catch((err) => {
-    ctx.log.warn({ err, modmailId, threadId }, "modmail DB skeleton compensation delete failed");
   });
 }
 
@@ -219,101 +140,6 @@ export async function createStaffThread(
   }
 
   return null;
-}
-
-export async function relayUserPayloadToThread(
-  ctx: Pick<CoreDeps, "client" | "log" | "ticketDb">,
-  row: ModmailThreadRow,
-  kind: "User Reply" | "User Reply Attachment" | "User DM 受信",
-  body: string,
-  attach: AttachmentMeta[],
-  opts?: { isFirstTicketMessage?: boolean },
-): Promise<boolean> {
-  if (!row.thread_id) {
-    return false;
-  }
-  const guild = await ctx.client.guilds.fetch(row.guild_id).catch(() => null);
-  if (!guild) {
-    return false;
-  }
-  const thread = await guild.channels.fetch(row.thread_id).catch(() => null);
-  if (!thread || !thread.isTextBased()) {
-    return false;
-  }
-  const relayCh = thread as RelayChannel;
-  const prefix = opts?.isFirstTicketMessage ? "このメッセージでチケットが作成されました。\n\n" : "";
-  const cleaned = trimMax(prefix + (body.trim() || "(本文なし)"), 4000);
-  const card = new ComponentCardBuilder().setTitle(kind).setDescription(cleaned).setTimestamp(new Date());
-  try {
-    await relayCh.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } });
-  } catch (e) {
-    ctx.log.warn({ err: summarizeErrorForLog(e), modmailId: row.id }, "relayUserPayloadToThread failed");
-    return false;
-  }
-  if (attach.length > 0) {
-    const fwd = await buildForwardDmFiles(attachmentMetaToJson(attach));
-    if (fwd.files.length > 0) {
-      await relayCh.send({ files: fwd.files, allowedMentions: { parse: [] } }).catch(() => undefined);
-    }
-    if (fwd.failed.length > 0) {
-      const lines = ["添付の一部転送に失敗しました。", ...fwd.failed.slice(0, 8).map((u) => `- ${u}`)];
-      await sendLong(relayCh, lines.join("\n")).catch(() => undefined);
-    }
-  }
-  if (kind === "User DM 受信") {
-    void logModmailEvent(ctx, "USER_DM_RECEIVED", {
-      ticket_id: row.id,
-      guild_id: row.guild_id,
-      user_id: row.user_id,
-      thread_id: row.thread_id,
-      source: "user_send_command",
-    });
-  } else {
-    void logModmailEvent(ctx, "USER_REPLY_RELAY", { ticket_id: row.id, guild_id: row.guild_id, kind });
-  }
-  return true;
-}
-
-async function relayModalIntakeToThread(
-  ctx: Pick<CoreDeps, "client" | "log">,
-  row: ModmailThreadRow,
-  title: string,
-  body: string,
-  attach: AttachmentMeta[],
-): Promise<void> {
-  if (!row.thread_id) return;
-  const guild = await ctx.client.guilds.fetch(row.guild_id).catch(() => null);
-  if (!guild) return;
-  const thread = await guild.channels.fetch(row.thread_id).catch(() => null);
-  if (!thread || !thread.isTextBased()) return;
-  const relayCh = thread as RelayChannel;
-
-  const card = new ComponentCardBuilder()
-    .setTitle("フォーム受付")
-    .setDescription("この送信でチケットが作成されました。")
-    .addFields(
-      { name: "送信日時", value: formatDiscordTime(new Date()), inline: true },
-      { name: "タイトル", value: trimMax(title || "(未設定)", 1024), inline: false },
-      { name: "相談内容", value: trimMax(body.trim() || "(本文なし)", 2000), inline: false },
-    )
-    .setTimestamp(new Date());
-
-  await relayCh.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } }).catch((e) => {
-    ctx.log.warn({ err: summarizeErrorForLog(e), modmailId: row.id }, "relayModalIntakeToThread embed failed");
-  });
-
-  if (attach.length > 0) {
-    const lines = ["添付ファイル:", ...attach.map((a) => `- ${a.name ?? "?"} | ${a.size ?? 0} bytes | ${a.url ?? "-"}`)];
-    await sendLong(relayCh, lines.join("\n")).catch(() => undefined);
-    const fwd = await buildForwardDmFiles(attachmentMetaToJson(attach));
-    if (fwd.files.length > 0) {
-      await relayCh.send({ files: fwd.files, allowedMentions: { parse: [] } }).catch(() => undefined);
-    }
-    if (fwd.failed.length > 0) {
-      const failLines = ["添付の一部転送に失敗しました。", ...fwd.failed.slice(0, 8).map((u) => `- ${u}`)];
-      await sendLong(relayCh, failLines.join("\n")).catch(() => undefined);
-    }
-  }
 }
 
 export async function createTicketFromIntakeForm(

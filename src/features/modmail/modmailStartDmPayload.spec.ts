@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { ComponentType } from "discord.js";
-import { buildModmailStartDmPayload } from "./modmailService.js";
+import { buildModmailStartDmPayload } from "./modmailCards.js";
 import { MM_IDS } from "./modmailIds.js";
 import { buildModmailTicketCreateRow } from "./modmailUi.js";
 

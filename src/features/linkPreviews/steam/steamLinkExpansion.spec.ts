@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageFlags, ComponentType } from "discord.js";
 import { buildSteamReplyPayloads, sendSteamLinkExpansion } from "./steamLinkExpansion.js";
-import type { SteamPagePreview } from "../../steam/steamStoreClient.js";
+import type { SteamPagePreview } from "../../steam/steamStoreParsing.js";
 import type { SteamReplyTarget } from "./steamPreviewSource.js";
 
 function componentJson(value: unknown): string {

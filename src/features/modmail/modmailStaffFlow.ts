@@ -37,8 +37,8 @@ import {
   closeModmailTicketInDb,
   getModmailTicketRow,
   getOpenModmailByThreadId,
-  ticketDisplayCode,
-} from "./modmailService.js";
+} from "./modmailTicketDb.js";
+import { ticketDisplayCode } from "./modmailRepository.js";
 import { buildModmailConfirmRow, buildModmailUserReplyRow } from "./modmailUi.js";
 import { randomUUID } from "node:crypto";
 

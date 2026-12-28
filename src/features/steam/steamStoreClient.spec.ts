@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseSteamPagePreviewHtml, SteamStoreClient } from "./steamStoreClient.js";
+import { SteamStoreClient } from "./steamStoreClient.js";
+import { parseSteamPagePreviewHtml } from "./steamStoreParsing.js";
 
 test("SteamStoreClient returns an empty list when the search has no results", async () => {
   const warnings: unknown[] = [];
