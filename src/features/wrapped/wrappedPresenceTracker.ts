@@ -9,6 +9,7 @@ import {
   type PresenceSessionInsert,
 } from "./wrappedSessionRepository.js";
 import { splitIntervalByJstYear } from "./wrappedStatsMath.js";
+import { runWrappedTransaction, type WrappedPgPool } from "./wrappedTransaction.js";
 import type { MetricCounterDelta } from "./wrappedTypes.js";
 
 const TYPING_ABANDON_WINDOW_MS = 15_000;
@@ -87,7 +88,7 @@ export class WrappedPresenceTracker {
   private readonly typingTimers = new Map<string, ActiveTypingTimer>();
 
   constructor(
-    private readonly pool: PgQueryable,
+    private readonly pool: WrappedPgPool,
     private readonly guildId: string,
     private readonly log: pino.Logger,
   ) {}
@@ -143,7 +144,12 @@ export class WrappedPresenceTracker {
   }
 
   // 再接続時に開いている記録を closeAt で閉じ、最新キャッシュから seedAt 開始で再構築する。
-  async reconcileFromGuild(guild: Guild, closeAt = new Date(), seedAt = closeAt): Promise<void> {
+  async reconcileFromGuild(
+    guild: Guild,
+    closeAt = new Date(),
+    seedAt = closeAt,
+    queryable: PgQueryable = this.pool,
+  ): Promise<void> {
     const sessionsToSave: PresenceSessionInsert[] = [];
 
     for (const [userId, prev] of [...this.presences.entries()]) {
@@ -152,7 +158,7 @@ export class WrappedPresenceTracker {
     }
 
     this.seedFromGuild(guild, seedAt);
-    await insertWrappedPresenceSessionsBatch(this.pool, sessionsToSave);
+    await insertWrappedPresenceSessionsBatch(queryable, sessionsToSave);
   }
 
   private applyPresenceUpdateSync(
@@ -265,8 +271,14 @@ export class WrappedPresenceTracker {
 
   async handlePresenceUpdate(newPresence: Presence, now = new Date()): Promise<void> {
     const { sessions, counters } = this.applyPresenceUpdateSync(newPresence, now);
-    await insertWrappedPresenceSessionsBatch(this.pool, sessions);
-    await incrementWrappedMetricCounters(this.pool, counters);
+    if (sessions.length === 0 && counters.length === 0) {
+      return;
+    }
+    // セッションだけ保存されてカウンターが欠けないよう、2つの書き込みを1つにまとめる。
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedPresenceSessionsBatch(client, sessions);
+      await incrementWrappedMetricCounters(client, counters);
+    });
   }
 
   private collectClosedUserSessions(
@@ -290,7 +302,7 @@ export class WrappedPresenceTracker {
     }
   }
 
-  async handleMemberRemove(userId: string, now = new Date()): Promise<void> {
+  async handleMemberRemove(userId: string, now = new Date(), queryable: PgQueryable = this.pool): Promise<void> {
     const prev = this.presences.get(userId);
     if (!prev) {
       return;
@@ -298,7 +310,7 @@ export class WrappedPresenceTracker {
     this.presences.delete(userId);
     const sessions: PresenceSessionInsert[] = [];
     this.collectClosedUserSessions(userId, prev, now, sessions);
-    await insertWrappedPresenceSessionsBatch(this.pool, sessions);
+    await insertWrappedPresenceSessionsBatch(queryable, sessions);
   }
 
   handleTypingStart(userId: string, channelId: string, now = new Date()): void {
@@ -345,15 +357,15 @@ export class WrappedPresenceTracker {
   }
 
   // 定期チェックポイント：同一 session_key の行を UPSERT 更新するため行が増えず、失敗しても開始時刻が失われない。
-  async checkpointOpenSessions(now = new Date()): Promise<void> {
+  async checkpointOpenSessions(now = new Date(), queryable: PgQueryable = this.pool): Promise<void> {
     const sessions: PresenceSessionInsert[] = [];
     for (const [userId, prev] of this.presences.entries()) {
       this.collectClosedUserSessions(userId, prev, now, sessions);
     }
-    await insertWrappedPresenceSessionsBatch(this.pool, sessions);
+    await insertWrappedPresenceSessionsBatch(queryable, sessions);
   }
 
-  async flushAllOpenSessions(now = new Date()): Promise<void> {
+  async flushAllOpenSessions(now = new Date(), queryable: PgQueryable = this.pool): Promise<void> {
     for (const activeTyping of this.typingTimers.values()) {
       clearTimeout(activeTyping.timer);
     }
@@ -364,6 +376,6 @@ export class WrappedPresenceTracker {
       this.presences.delete(userId);
       this.collectClosedUserSessions(userId, prev, now, sessions);
     }
-    await insertWrappedPresenceSessionsBatch(this.pool, sessions);
+    await insertWrappedPresenceSessionsBatch(queryable, sessions);
   }
 }

@@ -12,6 +12,7 @@ import { WRAPPED_SHARE_DESIGNS } from "./wrappedShareDesigns.js";
 import { pickWrappedShareDesign, renderWrappedShareImage } from "./wrappedShareImage.js";
 import { buildWrappedShareMessage } from "./wrappedShareMessage.js";
 import { WrappedSessionTracker } from "./wrappedSessionTracker.js";
+import type { WrappedPgPool } from "./wrappedTransaction.js";
 import {
   computeDateStreaks,
   formatBytesJa,
@@ -435,12 +436,17 @@ describe("determineArchetype", () => {
 describe("WrappedSessionTracker.reconcileFromGuild", () => {
   it("closes old voice segments/co-presence and re-seeds moved and newly joined members", async () => {
     const queries: { sql: string; params: unknown[] }[] = [];
+    const recordQuery = async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      return { rows: [], rowCount: 0 };
+    };
     const fakePool = {
-      query: async (sql: string, params: unknown[] = []) => {
-        queries.push({ sql, params });
-        return { rows: [], rowCount: 0 };
-      },
-    } as unknown as PgQueryable;
+      query: recordQuery,
+      connect: async () => ({
+        query: recordQuery,
+        release: () => undefined,
+      }),
+    } as unknown as WrappedPgPool;
     const fakeLog = { warn: () => undefined } as unknown as pino.Logger;
     const tracker = new WrappedSessionTracker(fakePool, "g1", fakeLog);
 

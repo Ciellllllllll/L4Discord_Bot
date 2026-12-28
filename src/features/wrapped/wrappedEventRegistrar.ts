@@ -14,6 +14,7 @@ import {
   updateWrappedMessageOnEdit,
 } from "./wrappedRepository.js";
 import { WrappedSessionTracker } from "./wrappedSessionTracker.js";
+import { runWrappedTransaction } from "./wrappedTransaction.js";
 import type { MetricCounterDelta, WrappedDeps } from "./wrappedTypes.js";
 
 export type WrappedTelemetryHandle = {
@@ -75,21 +76,23 @@ export function registerWrappedTelemetryHandlers(deps: WrappedDeps): WrappedTele
         return;
       }
       const analysis = analyzeDiscordMessage(full, full.createdAt);
-      await updateWrappedMessageOnEdit(mainPgPool, {
-        messageId: full.id,
-        charCount: analysis.charCount,
-        wordCount: analysis.wordCount,
-        contentSnippet: full.content ?? "",
-        tokens: analysis.tokens,
-      });
-      await insertWrappedRawEvent(mainPgPool, {
-        guildId: targetGuildId,
-        year: getJstDateParts(new Date()).year,
-        eventType: "message_update",
-        userId: full.author.id,
-        channelId: full.channelId,
-        messageId: full.id,
-        payload: { charCount: analysis.charCount },
+      await runWrappedTransaction(mainPgPool, async (client) => {
+        await updateWrappedMessageOnEdit(client, {
+          messageId: full.id,
+          charCount: analysis.charCount,
+          wordCount: analysis.wordCount,
+          contentSnippet: full.content ?? "",
+          tokens: analysis.tokens,
+        });
+        await insertWrappedRawEvent(client, {
+          guildId: targetGuildId,
+          year: getJstDateParts(new Date()).year,
+          eventType: "message_update",
+          userId: full.author.id,
+          channelId: full.channelId,
+          messageId: full.id,
+          payload: { charCount: analysis.charCount },
+        });
       });
     });
   });
@@ -154,23 +157,25 @@ export function registerWrappedTelemetryHandlers(deps: WrappedDeps): WrappedTele
         ? Math.max(0, Math.floor((now.getTime() - message.createdTimestamp) / 1000))
         : null;
 
-      await insertWrappedReactionEvent(mainPgPool, {
-        guildId: targetGuildId,
-        year: jst.year,
-        userId: user.id,
-        messageAuthorId,
-        channelId: message.channelId,
-        messageId: message.id,
-        emojiKey,
-        emojiName,
-        isCustom,
-        action,
-        latencySec,
-        occurredAt: now,
+      await runWrappedTransaction(mainPgPool, async (client) => {
+        await insertWrappedReactionEvent(client, {
+          guildId: targetGuildId,
+          year: jst.year,
+          userId: user.id,
+          messageAuthorId,
+          channelId: message.channelId,
+          messageId: message.id,
+          emojiKey,
+          emojiName,
+          isCustom,
+          action,
+          latencySec,
+          occurredAt: now,
+        });
+        if (messageAuthorId !== user.id) {
+          await adjustWrappedMessageReactionCount(client, message.id, action === "add" ? 1 : -1);
+        }
       });
-      if (messageAuthorId !== user.id) {
-        await adjustWrappedMessageReactionCount(mainPgPool, message.id, action === "add" ? 1 : -1);
-      }
     });
   };
 
@@ -307,17 +312,10 @@ export function registerWrappedTelemetryHandlers(deps: WrappedDeps): WrappedTele
       const now = new Date();
       const jst = getJstDateParts(now);
       const deltas: MetricCounterDelta[] = [];
+      const nicknameChanged = oldMember.nickname !== newMember.nickname;
 
-      if (oldMember.nickname !== newMember.nickname) {
+      if (nicknameChanged) {
         deltas.push({ guildId: targetGuildId, year: jst.year, userId: newMember.id, metricKey: "member:nick_change", dimensionKey: "total" });
-        await insertWrappedRawEvent(mainPgPool, {
-          guildId: targetGuildId,
-          year: jst.year,
-          eventType: "member_nick_change",
-          userId: newMember.id,
-          occurredAt: now,
-          payload: { before: oldMember.nickname, after: newMember.nickname },
-        });
       }
 
       const oldRoles = new Set(oldMember.roles.cache.keys());
@@ -337,7 +335,22 @@ export function registerWrappedTelemetryHandlers(deps: WrappedDeps): WrappedTele
         deltas.push({ guildId: targetGuildId, year: jst.year, userId: newMember.id, metricKey: "member:boost_start", dimensionKey: "total" });
       }
 
-      await incrementWrappedMetricCounters(mainPgPool, deltas);
+      if (deltas.length === 0) {
+        return;
+      }
+      await runWrappedTransaction(mainPgPool, async (client) => {
+        if (nicknameChanged) {
+          await insertWrappedRawEvent(client, {
+            guildId: targetGuildId,
+            year: jst.year,
+            eventType: "member_nick_change",
+            userId: newMember.id,
+            occurredAt: now,
+            payload: { before: oldMember.nickname, after: newMember.nickname },
+          });
+        }
+        await incrementWrappedMetricCounters(client, deltas);
+      });
     });
   });
 

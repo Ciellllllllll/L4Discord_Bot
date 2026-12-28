@@ -8,6 +8,7 @@ import {
   insertWrappedRawEvent,
 } from "./wrappedRepository.js";
 import type { WrappedSessionTracker } from "./wrappedSessionTracker.js";
+import { runWrappedTransaction } from "./wrappedTransaction.js";
 import type { MetricCounterDelta, WrappedDeps } from "./wrappedTypes.js";
 
 // メッセージログ除外チャンネル設定を確認する。
@@ -64,26 +65,6 @@ export async function recordMessageCreateTelemetry(
     }
   }
 
-  const inserted = await insertWrappedMessageStats(deps.mainPgPool, {
-    messageId: message.id,
-    guildId,
-    userId,
-    channelId: message.channelId,
-    parentChannelId,
-    isThread,
-    messageType: String(message.type),
-    contentSnippet: safeSnippet,
-    replyToMessageId,
-    replyToUserId,
-    replyLatencySec,
-    createdAt: message.createdAt,
-    analysis: safeAnalysis,
-  });
-  if (!inserted) {
-    // 同一メッセージの重複受信時はカウンタの二重加算を防ぐ。
-    return;
-  }
-
   const deltas: MetricCounterDelta[] = [
     { guildId, year, userId, metricKey: "msg:channel", dimensionKey: message.channelId, countDelta: 1, valueDelta: safeAnalysis.charCount },
     { guildId, year, userId, metricKey: "msg:hour", dimensionKey: String(safeAnalysis.hourJst) },
@@ -121,24 +102,47 @@ export async function recordMessageCreateTelemetry(
     deltas.push({ guildId, year, userId: replyToUserId, metricKey: "social:reply_from", dimensionKey: userId });
   }
 
-  await incrementWrappedMetricCounters(deps.mainPgPool, deltas);
-  await insertWrappedRawEvent(deps.mainPgPool, {
-    guildId,
-    year,
-    eventType: "message_create",
-    userId,
-    targetUserId: replyToUserId,
-    channelId: message.channelId,
-    messageId: message.id,
-    occurredAt: message.createdAt,
-    payload: {
-      charCount: safeAnalysis.charCount,
-      attachmentCount: safeAnalysis.attachmentCount,
-      urlCount: safeAnalysis.urlCount,
-      emojiCount: safeAnalysis.emojis.length,
-      stickerCount: safeAnalysis.stickerCount,
+  // メッセージ行だけ残ると再受信が重複扱いになりカウンターが欠けるため、3つの書き込みを1つにまとめる。
+  await runWrappedTransaction(deps.mainPgPool, async (client) => {
+    const inserted = await insertWrappedMessageStats(client, {
+      messageId: message.id,
+      guildId,
+      userId,
+      channelId: message.channelId,
+      parentChannelId,
       isThread,
-    },
+      messageType: String(message.type),
+      contentSnippet: safeSnippet,
+      replyToMessageId,
+      replyToUserId,
+      replyLatencySec,
+      createdAt: message.createdAt,
+      analysis: safeAnalysis,
+    });
+    if (!inserted) {
+      // 同一メッセージの重複受信時はカウンタの二重加算を防ぐ。
+      return;
+    }
+
+    await incrementWrappedMetricCounters(client, deltas);
+    await insertWrappedRawEvent(client, {
+      guildId,
+      year,
+      eventType: "message_create",
+      userId,
+      targetUserId: replyToUserId,
+      channelId: message.channelId,
+      messageId: message.id,
+      occurredAt: message.createdAt,
+      payload: {
+        charCount: safeAnalysis.charCount,
+        attachmentCount: safeAnalysis.attachmentCount,
+        urlCount: safeAnalysis.urlCount,
+        emojiCount: safeAnalysis.emojis.length,
+        stickerCount: safeAnalysis.stickerCount,
+        isThread,
+      },
+    });
   });
 }
 
@@ -187,19 +191,6 @@ export async function recordInteractionTelemetry(
     commandName = interaction.commandName;
   }
 
-  await insertWrappedInteractionEvent(deps.mainPgPool, {
-    guildId: targetGuildId,
-    year: jst.year,
-    userId: interaction.user.id,
-    channelId: interaction.channelId,
-    interactionKind: kind,
-    commandName,
-    subcommandName,
-    customId,
-    occurredAt: now,
-    meta: {},
-  });
-
   const deltas: MetricCounterDelta[] = [
     { guildId: targetGuildId, year: jst.year, userId: interaction.user.id, metricKey: "interaction:kind", dimensionKey: kind },
   ];
@@ -210,5 +201,21 @@ export async function recordInteractionTelemetry(
     const prefix = customId.split(":")[0] ?? customId.slice(0, 32);
     deltas.push({ guildId: targetGuildId, year: jst.year, userId: interaction.user.id, metricKey: "component:prefix", dimensionKey: prefix });
   }
-  await incrementWrappedMetricCounters(deps.mainPgPool, deltas);
+
+  // 生イベントとカウンターの片方だけ残らないよう、2つの書き込みを1つにまとめる。
+  await runWrappedTransaction(deps.mainPgPool, async (client) => {
+    await insertWrappedInteractionEvent(client, {
+      guildId: targetGuildId,
+      year: jst.year,
+      userId: interaction.user.id,
+      channelId: interaction.channelId,
+      interactionKind: kind,
+      commandName,
+      subcommandName,
+      customId,
+      occurredAt: now,
+      meta: {},
+    });
+    await incrementWrappedMetricCounters(client, deltas);
+  });
 }
