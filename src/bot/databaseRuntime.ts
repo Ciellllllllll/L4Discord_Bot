@@ -36,6 +36,7 @@ import {
 import {
   ensurePostgresAutomoderationSchema,
   ensurePostgresRaidSessionSchema,
+  migratePostgresAutomodGuildSettingsRevision,
 } from "../features/moderation/automodSchema.js";
 import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchiSchema.js";
 import { destroyReminderDb } from "../features/reminders/reminderDb.js";
@@ -192,6 +193,7 @@ async function createDatabaseRuntimeUnsafe(
     [
       { version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema },
       { version: 2, name: "raid_sessions", apply: ensurePostgresRaidSessionSchema },
+      { version: 3, name: "automod_guild_settings_revision", apply: migratePostgresAutomodGuildSettingsRevision },
     ],
     log,
   );

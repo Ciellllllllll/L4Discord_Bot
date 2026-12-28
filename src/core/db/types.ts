@@ -312,6 +312,7 @@ export interface AutomodGuildSettingsRow {
   guild_id: string;
   data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   updated_at: TimestampColumn;
+  revision: number;
 }
 
 export type RaidSessionPhase = "active" | "restoring";
