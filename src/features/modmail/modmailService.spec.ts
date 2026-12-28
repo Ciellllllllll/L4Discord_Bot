@@ -1,30 +1,17 @@
 import assert from "node:assert/strict";
-import { Writable } from "node:stream";
 import { test } from "node:test";
 import { ChannelType, DiscordAPIError } from "discord.js";
-import pino from "pino";
 import { componentCardsPayload } from "../../core/componentCard.js";
+import { createPinoCaptureLogger } from "../../test/pinoCapture.js";
 import { buildModmailThreadSummaryEmbed } from "./modmailCards.js";
+import { logModmailEvent } from "./modmailEventsLog.js";
 import {
   createStaffThread,
   createTicketFromIntakeForm,
   handleModmailDmMessage,
+  relayUserPayloadToThread,
   type ModmailThreadRow,
 } from "./modmailService.js";
-
-function createCaptureLogger() {
-  const chunks: string[] = [];
-  const stream = new Writable({
-    write(chunk, _encoding, callback) {
-      chunks.push(String(chunk));
-      callback();
-    },
-  });
-  return {
-    log: pino({ level: "warn" }, stream),
-    output: () => chunks.join(""),
-  };
-}
 
 test("handleModmailDmMessage notifies user when !send fails to deliver to staff thread", async () => {
   const userDmPayloads: unknown[] = [];
@@ -236,7 +223,7 @@ test("createTicketFromIntakeForm logs warning via pino without leaking DB detail
     code: "23505",
     detail: `Failing row contains (${secretTitle}, ${secretBody})`,
   });
-  const capture = createCaptureLogger();
+  const capture = createPinoCaptureLogger();
 
   const selectQuery = (table: string) => {
     const q = {
@@ -322,7 +309,7 @@ test("createStaffThread logs stage warning via pino without leaking DiscordAPIEr
   };
 
   // テキストチャンネルのサマリー送信失敗
-  const summaryCapture = createCaptureLogger();
+  const summaryCapture = createPinoCaptureLogger();
   let deletedThread = false;
   const failingThread = {
     id: "thread-fail-1",
@@ -358,7 +345,7 @@ test("createStaffThread logs stage warning via pino without leaking DiscordAPIEr
   assert.ok(!summaryLog.includes(secretBody));
 
   // フォーラムのスレッド作成失敗
-  const forumCapture = createCaptureLogger();
+  const forumCapture = createPinoCaptureLogger();
   const forumParent = {
     id: "1234567890",
     type: ChannelType.GuildForum,
@@ -380,4 +367,87 @@ test("createStaffThread logs stage warning via pino without leaking DiscordAPIEr
   assert.ok(forumLog.includes("guild-1"));
   assert.ok(forumLog.includes("50035"));
   assert.ok(!forumLog.includes(secretBody));
+});
+
+test("relayUserPayloadToThread logs warning via pino without leaking DiscordAPIError requestBody", async () => {
+  const secretReply = "秘密のユーザー返信本文";
+  const capture = createPinoCaptureLogger();
+  const discordError = new DiscordAPIError(
+    { message: "Invalid Form Body", code: 50035 },
+    50035,
+    400,
+    "POST",
+    "https://discord.com/api/v10/channels/thread-1/messages",
+    { body: { content: secretReply } },
+  );
+
+  const row: ModmailThreadRow = {
+    id: "33333333-3333-4333-8333-333333333333",
+    guild_id: "guild-1",
+    user_id: "user-1",
+    channel_id: "parent-1",
+    thread_id: "thread-1",
+    status: "open",
+    data: {},
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+  };
+
+  const ctx = {
+    ticketDb: {},
+    log: capture.log,
+    client: {
+      guilds: {
+        fetch: async () => ({
+          channels: {
+            fetch: async () => ({
+              isTextBased: () => true,
+              send: async () => {
+                throw discordError;
+              },
+            }),
+          },
+        }),
+      },
+    },
+  };
+
+  const relayed = await relayUserPayloadToThread(ctx as never, row, "User Reply", secretReply, []);
+  assert.equal(relayed, false);
+
+  const rawOutput = capture.output();
+  assert.ok(rawOutput.includes("relayUserPayloadToThread failed"));
+  assert.ok(rawOutput.includes(row.id));
+  assert.ok(rawOutput.includes("50035"));
+  assert.ok(!rawOutput.includes(secretReply));
+});
+
+test("logModmailEvent logs warning via pino without leaking DB detail", async () => {
+  const secretBody = "秘密のイベント本文";
+  const capture = createPinoCaptureLogger();
+  const dbError = Object.assign(new Error("insert event failed"), {
+    name: "DatabaseError",
+    code: "23514",
+    detail: `Failing row contains (${secretBody})`,
+  });
+
+  const ctx = {
+    log: capture.log,
+    ticketDb: {
+      insertInto: () => ({
+        values: () => ({
+          execute: async () => {
+            throw dbError;
+          },
+        }),
+      }),
+    },
+  };
+
+  await logModmailEvent(ctx as never, "TICKET_CREATED", { content: secretBody });
+
+  const rawOutput = capture.output();
+  assert.ok(rawOutput.includes("modmail event log failed"));
+  assert.ok(rawOutput.includes("TICKET_CREATED"));
+  assert.ok(rawOutput.includes("23514"));
+  assert.ok(!rawOutput.includes(secretBody));
 });

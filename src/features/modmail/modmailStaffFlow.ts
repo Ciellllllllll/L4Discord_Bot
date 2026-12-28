@@ -9,6 +9,7 @@ import {
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
+import { summarizeErrorForLog } from "../../core/logSafeError.js";
 import { getAppealById, getAppealHoldByThreadId } from "../appeals/appealRepo.js";
 import {
   attachmentMetaToJson,
@@ -448,7 +449,7 @@ export async function handleModmailStaffReplyCommand(message: Message, ctx: Pick
       appeal_id: reply.appeal_id ?? undefined,
     });
   } catch (e) {
-    ctx.log.warn({ err: e }, "modmail confirm message failed");
+    ctx.log.warn({ err: summarizeErrorForLog(e) }, "modmail confirm message failed");
     await updateReplyStatus(ctx, reply.id, REPLY_STATUS.PENDING, REPLY_STATUS.FAILED, {
       failed_at: ts,
       failure_reason: String(e),

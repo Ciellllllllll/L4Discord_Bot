@@ -1,5 +1,6 @@
 import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { summarizeErrorForLog } from "../../core/logSafeError.js";
 import { type AttachmentMeta, serializeUploadedCollection } from "../../core/discordAttachments.js";
 import { createTicketFromIntakeForm } from "./modmailService.js";
 import { buildModmailStartDmPayload } from "./modmailCards.js";
@@ -77,7 +78,7 @@ export async function handleModmailTicketSubmitModal(interaction: ModalSubmitInt
     await interaction.message?.edit(buildModmailStartDmPayload([])).catch(() => undefined);
     await interaction.editReply({ content: result.message }).catch(() => undefined);
   } catch (e) {
-    ctx.log.warn({ err: e }, "modmail ticket intake submit failed");
+    ctx.log.warn({ err: summarizeErrorForLog(e) }, "modmail ticket intake submit failed");
     await interaction
       .editReply({ content: "チケット作成に失敗しました。時間をおいて再試行してください。" })
       .catch(() => undefined);
