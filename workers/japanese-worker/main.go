@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	haiku "github.com/0x307e/go-haiku"
@@ -21,6 +27,8 @@ const defaultAddr = "127.0.0.1:8787"
 const maxRequestBytes = 64 * 1024
 const maxSenryuKatakanaRunRunes = 64
 const senryuLongKatakanaBoundary = "０"
+const healthcheckTimeout = 3 * time.Second
+const shutdownTimeout = 5 * time.Second
 
 var excludedTextPattern = regexp.MustCompile("(?s)```.*?```|`[^`]*`|https?://\\S+|<a?:[A-Za-z0-9_~]+:\\d+>|<[@#][!&]?\\d+>|<@&\\d+>")
 
@@ -64,11 +72,23 @@ type app struct {
 }
 
 func main() {
-	addr := os.Getenv("JAPANESE_WORKER_ADDR")
-	if strings.TrimSpace(addr) == "" {
-		addr = defaultAddr
+	healthcheck := flag.Bool("healthcheck", false, "check the worker health and exit")
+	flag.Parse()
+
+	addr := addrFromEnv()
+	if *healthcheck {
+		targetURL, err := healthcheckURLFromEnv()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := runHealthcheck(targetURL); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
-	if err := validateLoopbackAddr(addr); err != nil {
+
+	allowNonLoopback := isNonLoopbackAllowed(os.Getenv("JAPANESE_WORKER_ALLOW_NON_LOOPBACK"))
+	if err := validateBindAddr(addr, allowNonLoopback); err != nil {
 		log.Fatal(err)
 	}
 
@@ -100,8 +120,106 @@ func main() {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	// ListenAndServe を別の goroutine で実行し、その終了かシグナルを select で待つ。
+	// 起動直後のバインド失敗でシグナル待ちが止まらないようにするため。
+	serverErrors := make(chan error, 1)
+	go func() {
+		serverErrors <- server.ListenAndServe()
+	}()
 	log.Printf("japanese worker listening on %s", addr)
-	log.Fatal(server.ListenAndServe())
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
+	select {
+	case err := <-serverErrors:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	case <-signals:
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			log.Printf("japanese worker shutdown failed: %v", err)
+		}
+	}
+}
+
+// addrFromEnv は待ち受けアドレスを環境変数から読み、未設定なら既定値を使う。
+func addrFromEnv() string {
+	addr := strings.TrimSpace(os.Getenv("JAPANESE_WORKER_ADDR"))
+	if addr == "" {
+		return defaultAddr
+	}
+	return addr
+}
+
+// isNonLoopbackAllowed は loopback 以外へのバインドを許可する設定か判定する。
+// 隔離コンテナ内で他コンテナから通信するため、既定の loopback 制限を解除できる。
+func isNonLoopbackAllowed(value string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	return normalized == "1" || normalized == "true"
+}
+
+// healthcheckURLFromEnv は環境変数の待ち受けアドレスから healthcheck 用 URL を作る。
+func healthcheckURLFromEnv() (string, error) {
+	return buildHealthcheckURL(addrFromEnv())
+}
+
+// validatePort はポートが 1〜65535 の10進整数だけであることを検証する。
+func validatePort(port string) error {
+	if port == "" {
+		return errors.New("worker address must include a port")
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return fmt.Errorf("invalid port %q", port)
+		}
+	}
+	value, err := strconv.Atoi(port)
+	if err != nil || value < 1 || value > 65535 {
+		return fmt.Errorf("invalid port %q", port)
+	}
+	return nil
+}
+
+// buildHealthcheckURL は待ち受けアドレスのポートを検証し、loopback 側の healthcheck URL を作る。
+func buildHealthcheckURL(addr string) (string, error) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	if err := validatePort(port); err != nil {
+		return "", err
+	}
+	return "http://" + net.JoinHostPort("127.0.0.1", port) + "/health", nil
+}
+
+// runHealthcheck は既定のタイムアウトで healthcheck を実行する。
+func runHealthcheck(targetURL string) error {
+	return runHealthcheckWithTimeout(targetURL, healthcheckTimeout)
+}
+
+// runHealthcheckWithTimeout は Healthcheck 用の読み取りだけで、URL とタイムアウトを変えてテストできるように分けている。
+func runHealthcheckWithTimeout(targetURL string, timeout time.Duration) error {
+	client := &http.Client{Timeout: timeout}
+	response, err := client.Get(targetURL)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck returned status %d", response.StatusCode)
+	}
+	var body healthResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		return err
+	}
+	if !body.OK {
+		return errors.New("worker reported unhealthy")
+	}
+	return nil
 }
 
 func loadUserDictFromEnv() (*dict.UserDict, error) {
@@ -123,14 +241,51 @@ func recoverHandler(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func validateLoopbackAddr(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
+// isAllowedBindHost はバインド先ホストが空・IP アドレス・英数字とハイフン・ドットのホスト名か判定する。
+// 空白や記号を含む不正なホスト名を拒否するため。
+func isAllowedBindHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// validateBindAddr はポートとホストを検証する。既定では loopback へのバインドだけを許し、
+// allowNonLoopback が true のときは隔離コンテナ内での通信用に他のホストを許す。
+func validateBindAddr(addr string, allowNonLoopback bool) error {
+	return validateBindAddrWithLookup(addr, allowNonLoopback, net.LookupIP)
+}
+
+// validateBindAddrWithLookup はホスト名の解決関数を差し替えられる形で validateBindAddr を行う。
+func validateBindAddrWithLookup(addr string, allowNonLoopback bool, lookup func(string) ([]net.IP, error)) error {
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
 	}
+	if err := validatePort(port); err != nil {
+		return err
+	}
+	if !isAllowedBindHost(host) {
+		return fmt.Errorf("invalid worker host %q", host)
+	}
+	if allowNonLoopback {
+		return nil
+	}
+	if host == "" {
+		return errors.New("worker must bind to loopback only")
+	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		ips, lookupErr := net.LookupIP(host)
+		ips, lookupErr := lookup(host)
 		if lookupErr != nil {
 			return lookupErr
 		}
