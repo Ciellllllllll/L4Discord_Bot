@@ -135,6 +135,26 @@ run_wait() {
   )
 }
 
+run_wait_for_service() {
+  local case_root=$1
+  local mode=$2
+  local service=$3
+  (
+    export PATH="$case_root/bin:$PATH"
+    export MOCK_STATE_DIR="$case_root/state"
+    export MOCK_DOCKER_LOG="$case_root/state/docker.log"
+    export MOCK_SLEEP_LOG="$case_root/state/sleep.log"
+    export MOCK_CONTAINER="$container"
+    export MOCK_EXPECTED_IMAGE="$expected_image"
+    export MOCK_WRONG_IMAGE="$wrong_image"
+    export MOCK_MODE="$mode"
+    docker_cli() {
+      docker "$@"
+    }
+    wait_for_service_healthy "$service" "$container" "$expected_image"
+  )
+}
+
 sleep_log_values() {
   local sleep_log=$1
   awk 'NR > 1 { printf "," } { printf "%s", $0 }' "$sleep_log"
@@ -217,6 +237,26 @@ run_restart_after_healthy_case() {
   grep -Fq 'RestartCount' "$case_root/stderr" || fail 'restart after healthy failure was not reported'
 }
 
+run_named_service_failure_case() {
+  local case_root
+  case_root=$(setup_case named-service)
+  if run_wait_for_service "$case_root" wrong_image "japanese-worker" 2>"$case_root/stderr"; then
+    fail 'named service running another image was accepted'
+  fi
+  [[ ! -s $case_root/state/sleep.log ]] || fail 'named service wrong image waited instead of failing immediately'
+  grep -Fq "japanese-worker container uses image $wrong_image" "$case_root/stderr" ||
+    fail 'named service failure did not use the service name'
+}
+
+run_named_service_healthy_case() {
+  local case_root
+  case_root=$(setup_case named-service-healthy)
+  run_wait_for_service "$case_root" healthy_after_2 "japanese-worker" ||
+    fail 'named service container that becomes healthy was rejected'
+  [[ $(sleep_log_values "$case_root/state/sleep.log") == '10,10,35' ]] ||
+    fail "unexpected waits for named service: $(sleep_log_values "$case_root/state/sleep.log")"
+}
+
 run_healthy_case
 run_timeout_case
 run_stop_case
@@ -224,4 +264,6 @@ run_restart_case
 run_wrong_image_case
 run_unstable_case
 run_restart_after_healthy_case
+run_named_service_failure_case
+run_named_service_healthy_case
 printf 'deploy bot health tests passed\n'

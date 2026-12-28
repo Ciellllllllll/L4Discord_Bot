@@ -405,6 +405,18 @@ for (const [key, value] of [
 assert.throws(() => loadConfig(baseEnv({ OPENAI_USAGE_CACHE_MS: "-1" })), /OPENAI_USAGE_CACHE_MS/);
 assert.throws(() => loadConfig(baseEnv({ OPENAI_REASONING_EFFORT: "max" })), /OPENAI_REASONING_EFFORT/);
 
+const japaneseWorkerAliasConfig = loadConfig(baseEnv({
+  JAPANESE_WORKER_ENABLED: "",
+  WORKER_ENABLED: "on",
+}));
+assert.equal(japaneseWorkerAliasConfig.JAPANESE_WORKER_ENABLED, true);
+
+const japaneseWorkerMainSettingConfig = loadConfig(baseEnv({
+  JAPANESE_WORKER_ENABLED: "off",
+  WORKER_ENABLED: "on",
+}));
+assert.equal(japaneseWorkerMainSettingConfig.JAPANESE_WORKER_ENABLED, false);
+
 // README の手順どおり、.env.example に必須項目だけを足した設定で起動できること。
 const exampleEnv = parseEnv(readFileSync(new URL("../../.env.example", import.meta.url), "utf8"));
 for (const profile of ["production", "debug"] as const) {

@@ -1,19 +1,4 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26-bookworm AS japanese-worker-build
-
-WORKDIR /worker
-COPY workers/japanese-worker/go.mod workers/japanese-worker/go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod \
-  go mod download
-COPY workers/japanese-worker/ ./
-
-ARG TARGETOS
-ARG TARGETARCH
-RUN --mount=type=cache,target=/go/pkg/mod \
-  --mount=type=cache,target=/root/.cache/go-build \
-  CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
-  go build -trimpath -ldflags='-s -w' -o /out/japanese-worker .
-
 FROM node:22.24.0-bookworm-slim AS app-build
 
 WORKDIR /app
@@ -44,7 +29,6 @@ COPY --from=app-build --chown=node:node /app/dist ./dist
 COPY --from=app-build --chown=node:node /app/prompt.txt ./prompt.txt
 COPY --from=app-build --chown=node:node /app/Bokete.json ./Bokete.json
 COPY --chown=node:node assets ./assets
-COPY --from=japanese-worker-build --chown=node:node /out/japanese-worker ./workers/japanese-worker/japanese-worker
 RUN mkdir -p /app/data/production && chown -R node:node /app/data
 
 USER node
