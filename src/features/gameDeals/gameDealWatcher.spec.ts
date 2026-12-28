@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ComponentCardBuilder } from "../../core/componentCard.js";
 import {
   createGameDealWatcherController,
   groupSubscriptionNotificationHits,
+  notifyFreeGameDealItems,
+  notifySubscriptionHits,
   startGameDealWatcher,
 } from "./gameDealWatcher.js";
-import type { GameDealSubscriptionHit } from "./gameDealTypes.js";
+import type {
+  GameDealFreeItem,
+  GameDealSubscription,
+  GameDealSubscriptionHit,
+} from "./gameDealTypes.js";
 
 type ScheduledTimer = {
   callback: () => void;
@@ -239,4 +246,159 @@ test("game deal watcher skips status writes and logs on idle ticks", async (t) =
     globalThis.fetch = originalFetch;
     if (watcher) await watcher.stop();
   }
+});
+
+test("epic free notification is marked only after a successful send and retries after failure", async () => {
+  const notifiedKeys = new Set<string>();
+  const repo = {
+    listEnabledNotifyChannels: async () => [{ guildId: "guild-1", channelId: "channel-1", enabled: true }],
+    upsertFreeSeen: async (item: { dedupeKey: string }) => ({ shouldNotify: !notifiedKeys.has(item.dedupeKey) }),
+    markFreeNotified: async (keys: string[]) => {
+      for (const key of keys) notifiedKeys.add(key);
+    },
+    markSteamFreeEventsNotified: async () => undefined,
+  } as unknown as Parameters<typeof notifyFreeGameDealItems>[1];
+  let failSend = true;
+  let sendCount = 0;
+  const channel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isSendable: () => true,
+    async send() {
+      sendCount += 1;
+      if (failSend) throw new Error("send failed");
+      return { id: `message-${sendCount}` };
+    },
+  };
+  const warnings: string[] = [];
+  const ctx = {
+    config: { BOT_PROFILE: "debug", GAME_DEAL_CHANNEL_ID: "channel-1" },
+    log: {
+      warn: (...args: unknown[]) => {
+        warnings.push(String(args.at(-1)));
+      },
+    },
+    client: { channels: { fetch: async () => channel } },
+  } as unknown as Parameters<typeof notifyFreeGameDealItems>[0];
+  const item: GameDealFreeItem = {
+    platform: "epic",
+    title: "Epic Free Game",
+    dedupeKey: "epic:free-game",
+    embed: new ComponentCardBuilder().setTitle("Epic Free Game"),
+  };
+
+  assert.equal(await notifyFreeGameDealItems(ctx, repo, [item]), 0);
+  assert.equal(notifiedKeys.has(item.dedupeKey), false);
+  assert.equal(warnings.includes("game deal free notification send failed"), true);
+
+  failSend = false;
+  assert.equal(await notifyFreeGameDealItems(ctx, repo, [item]), 1);
+  assert.equal(notifiedKeys.has(item.dedupeKey), true);
+  const sendsAfterSuccess = sendCount;
+
+  assert.equal(await notifyFreeGameDealItems(ctx, repo, [item]), 0);
+  assert.equal(sendCount, sendsAfterSuccess);
+});
+
+function subscriptionRow(id: string, userId: string, targetId: string): GameDealSubscription {
+  return {
+    id,
+    guildId: "guild-1",
+    channelId: "channel-1",
+    userId,
+    platform: "steam",
+    targetId,
+    url: `https://example.test/${targetId}`,
+    title: null,
+    lastStateKey: null,
+    active: true,
+  };
+}
+
+test("subscription notification records only sent groups and retries failed ones", async () => {
+  const subscriptions = [
+    subscriptionRow("sub-a1", "user-1", "10"),
+    subscriptionRow("sub-a2", "user-2", "10"),
+    subscriptionRow("sub-b", "user-3", "20"),
+  ];
+  const rows = new Map(subscriptions.map((sub) => [sub.id, { title: sub.title, lastStateKey: sub.lastStateKey }]));
+  let notificationSequence = 0;
+  const repo = {
+    async updateSubscriptionsSeen(hits: GameDealSubscriptionHit[]): Promise<GameDealSubscriptionHit[]> {
+      const changed: GameDealSubscriptionHit[] = [];
+      for (const hit of hits) {
+        const row = rows.get(hit.subscription.id)!;
+        row.title = hit.title;
+        if (hit.subscription.lastStateKey !== hit.stateKey) changed.push(hit);
+      }
+      return changed;
+    },
+    async markSubscriptionsNotified(subscriptionIds: string[], stateKey: string): Promise<void> {
+      for (const id of subscriptionIds) rows.get(id)!.lastStateKey = stateKey;
+    },
+    async createTargetNotification(): Promise<string> {
+      notificationSequence += 1;
+      return `notification-${notificationSequence}`;
+    },
+    async setNotificationMessage(): Promise<void> {},
+  } as unknown as Parameters<typeof notifySubscriptionHits>[1];
+
+  const hit = (subscription: GameDealSubscription, title: string, stateKey: string): GameDealSubscriptionHit => ({
+    subscription: { ...subscription, title: rows.get(subscription.id)!.title, lastStateKey: rows.get(subscription.id)!.lastStateKey },
+    title,
+    url: subscription.url,
+    imageUrl: null,
+    originalPrice: 1000,
+    currentPrice: 500,
+    discountPercent: 50,
+    stateKey,
+    platform: "steam",
+  });
+  const makeHits = (): GameDealSubscriptionHit[] => [
+    hit(subscriptions[0]!, "Game A", "steam:10:500:50"),
+    hit(subscriptions[1]!, "Game A", "steam:10:500:50"),
+    hit(subscriptions[2]!, "Game B", "steam:20:500:50"),
+  ];
+
+  let failAll = true;
+  let failGameB = true;
+  const sentPayloads: string[] = [];
+  const channel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isSendable: () => true,
+    async send(payload: unknown) {
+      const json = JSON.stringify(payload);
+      const isGameB = json.includes("Game B") || json.includes("user-3");
+      if (failAll || (failGameB && isGameB)) throw new Error("send failed");
+      sentPayloads.push(json);
+      return { id: `message-${sentPayloads.length}` };
+    },
+  };
+  const ctx = {
+    config: { BOT_PROFILE: "debug", GAME_DEAL_CHANNEL_ID: "channel-1" },
+    log: { warn: () => undefined },
+    client: { channels: { fetch: async () => channel } },
+  } as unknown as Parameters<typeof notifySubscriptionHits>[0];
+
+  assert.equal(await notifySubscriptionHits(ctx, repo, makeHits()), 3);
+  assert.equal(rows.get("sub-a1")!.lastStateKey, null);
+  assert.equal(rows.get("sub-a2")!.lastStateKey, null);
+  assert.equal(rows.get("sub-b")!.lastStateKey, null);
+  assert.equal(sentPayloads.length, 0);
+
+  failAll = false;
+  assert.equal(await notifySubscriptionHits(ctx, repo, makeHits()), 3);
+  assert.equal(rows.get("sub-a1")!.lastStateKey, "steam:10:500:50");
+  assert.equal(rows.get("sub-a2")!.lastStateKey, "steam:10:500:50");
+  assert.equal(rows.get("sub-b")!.lastStateKey, null);
+  assert.equal(sentPayloads.length, 2);
+
+  failGameB = false;
+  assert.equal(await notifySubscriptionHits(ctx, repo, makeHits()), 3);
+  assert.equal(rows.get("sub-b")!.lastStateKey, "steam:20:500:50");
+  assert.equal(sentPayloads.length, 4);
+
+  assert.equal(await notifySubscriptionHits(ctx, repo, makeHits()), 3);
+  assert.equal(sentPayloads.length, 4);
 });

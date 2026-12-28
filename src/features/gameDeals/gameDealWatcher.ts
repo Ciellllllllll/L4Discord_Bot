@@ -111,6 +111,16 @@ type SubscriptionSeenRepository = {
   updateSubscriptionsSeen(hits: GameDealSubscriptionHit[]): Promise<GameDealSubscriptionHit[]>;
 };
 
+type FreeNotificationRepository = Pick<
+  ReturnType<typeof createGameDealRepository>,
+  "listEnabledNotifyChannels" | "upsertFreeSeen" | "markFreeNotified" | "markSteamFreeEventsNotified"
+>;
+
+type SubscriptionNotificationRepository = SubscriptionSeenRepository & Pick<
+  ReturnType<typeof createGameDealRepository>,
+  "createTargetNotification" | "setNotificationMessage" | "markSubscriptionsNotified"
+>;
+
 function subscriptionNotifyKey(hit: GameDealSubscriptionHit): string {
   return [
     hit.subscription.guildId,
@@ -148,7 +158,7 @@ export async function groupSubscriptionNotificationHits(
 
 // 無料配布の通知: 送信できた配布を、保存先（Steam とそれ以外）ごとにまとめて通知済みにする。
 async function markItemsNotified(
-  repo: ReturnType<typeof createGameDealRepository>,
+  repo: FreeNotificationRepository,
   items: GameDealFreeItem[],
 ): Promise<void> {
   const steamItems = items.filter((item) => item.platform === "steam");
@@ -157,8 +167,12 @@ async function markItemsNotified(
   await repo.markFreeNotified(otherItems.map((item) => item.dedupeKey));
 }
 
-async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: GameDealFreeItem[], signal?: AbortSignal): Promise<number> {
-  const repo = createGameDealRepository(ctx);
+export async function notifyFreeGameDealItems(
+  ctx: Pick<GameDealWatcherDeps, "config" | "log" | "client">,
+  repo: FreeNotificationRepository,
+  freeItems: GameDealFreeItem[],
+  signal?: AbortSignal,
+): Promise<number> {
   const configuredChannelId = configuredGameDealChannelId(ctx);
   if (freeItems.length === 0) return 0;
   if (!configuredChannelId) {
@@ -180,7 +194,7 @@ async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: Game
       notifyItems.push(item);
       continue;
     }
-    if ((await repo.upsertFreeSeen(item, true)).shouldNotify) {
+    if ((await repo.upsertFreeSeen(item)).shouldNotify) {
       notifyItems.push(item);
     }
   }
@@ -238,16 +252,13 @@ async function notifyFreeGameDealItems(ctx: GameDealWatcherDeps, freeItems: Game
   return sentCount;
 }
 
-async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: AbortSignal): Promise<number> {
-  const repo = createGameDealRepository(ctx);
+export async function notifySubscriptionHits(
+  ctx: Pick<GameDealWatcherDeps, "config" | "log" | "client">,
+  repo: SubscriptionNotificationRepository,
+  hits: GameDealSubscriptionHit[],
+  signal?: AbortSignal,
+): Promise<number> {
   const configuredChannelId = configuredGameDealChannelId(ctx);
-
-  const subscriptions = await repo.listActiveSubscriptions();
-  const hits = await checkSubscriptions(ctx, subscriptions, { signal }).catch((err) => {
-    if (signal?.aborted) throw err;
-    ctx.log.warn({ err }, "game deal subscription check failed");
-    return [] as GameDealSubscriptionHit[];
-  });
   const grouped = await groupSubscriptionNotificationHits(hits, repo, signal);
 
   for (const group of grouped.groups.values()) {
@@ -287,9 +298,23 @@ async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: Abo
         ctx.log.warn({ err, subscriptionIds: group.subscriptionIds }, "game deal subscription notification send failed");
         return null;
       });
-    if (sent) await repo.setNotificationMessage(notificationId, sent.id);
+    if (sent) {
+      await repo.markSubscriptionsNotified(group.subscriptionIds, hit.stateKey);
+      await repo.setNotificationMessage(notificationId, sent.id);
+    }
   }
   return grouped.detectedCount;
+}
+
+async function scanAndNotifySubscriptions(ctx: GameDealWatcherDeps, signal?: AbortSignal): Promise<number> {
+  const repo = createGameDealRepository(ctx);
+  const subscriptions = await repo.listActiveSubscriptions();
+  const hits = await checkSubscriptions(ctx, subscriptions, { signal }).catch((err) => {
+    if (signal?.aborted) throw err;
+    ctx.log.warn({ err }, "game deal subscription check failed");
+    return [] as GameDealSubscriptionHit[];
+  });
+  return notifySubscriptionHits(ctx, repo, hits, signal);
 }
 
 export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFAULT_TICK_INTERVAL_MS): GameDealWatcherController {
@@ -322,7 +347,7 @@ export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFA
           return [];
         });
         detectedCount += steamNowItems.length;
-        notifiedCount += await notifyFreeGameDealItems(ctx, steamNowItems, signal);
+        notifiedCount += await notifyFreeGameDealItems(ctx, repo, steamNowItems, signal);
       }
       throwIfAborted(signal);
       if (isEpicDue) {
@@ -333,7 +358,7 @@ export function startGameDealWatcher(ctx: GameDealWatcherDeps, intervalMs = DEFA
         });
         const epicItems = scan.items.filter((item) => item.platform === "epic");
         detectedCount += epicItems.length;
-        notifiedCount += await notifyFreeGameDealItems(ctx, epicItems, signal);
+        notifiedCount += await notifyFreeGameDealItems(ctx, repo, epicItems, signal);
       }
       throwIfAborted(signal);
       if (isSubscriptionDue) {
