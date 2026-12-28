@@ -15,11 +15,11 @@ import {
   buildModmailCloseRow,
   buildModmailConfirmRow,
 } from "./modmailUi.js";
+import { buildModmailThreadSummaryEmbed } from "./modmailCards.js";
 import {
-  buildModmailThreadSummaryEmbed,
   parseModmailRowData,
   type ModmailThreadRow,
-} from "./modmailService.js";
+} from "./modmailRepository.js";
 
 function asThreadRow(r: Record<string, unknown>): ModmailThreadRow {
   return r as unknown as ModmailThreadRow;
