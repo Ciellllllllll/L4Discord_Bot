@@ -32,6 +32,25 @@ import { hydrateMessageIfPartial, ingestMessageCreatePostgres, ingestMessageDele
 import { scheduleArchiveMessageAttachmentsPostgres } from "../features/messageLog/messageAttachmentArchive.js";
 import { registerWrappedTelemetryHandlers } from "../features/wrapped/wrappedEventRegistrar.js";
 
+// 編集の検査には本文と投稿者が揃ったメッセージが要る。partial のままなら取得し、取れなければ検査をあきらめる。
+async function hydrateEditedMessageForModeration(
+  message: Message | PartialMessage,
+  log: BotContext["log"],
+): Promise<Message | null> {
+  if (!message.partial && message.author && typeof message.content === "string") {
+    return message as Message;
+  }
+  try {
+    return await message.fetch();
+  } catch (err) {
+    log.warn(
+      { err, messageId: message.id },
+      "messageUpdate moderation check skipped: failed to fetch partial message",
+    );
+    return null;
+  }
+}
+
 // Discord のイベントハンドラ登録。
 
 export async function registerClientEventHandlers(
@@ -169,13 +188,35 @@ export async function registerClientEventHandlers(
     void runUtilitiesMessageUpdate(utilitiesBundle, oldMessage, newMessage);
     try {
       const message = newMessage;
-      if (!message.guildId || message.author?.bot) return;
-      if (message.guildId !== config.GUILD_ID) return;
-      if (isRealMessageEdit(oldMessage, message)) {
-        const messageLogOptions = await getMessageLogOptions(message.guildId);
-        await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+      const isRealEdit = isRealMessageEdit(oldMessage, message);
+      if (message.guildId && message.guildId === config.GUILD_ID && !message.author?.bot) {
+        if (isRealEdit) {
+          // モデレーションで削除される前に、編集後の内容をメッセージログへ残す。
+          try {
+            const messageLogOptions = await getMessageLogOptions(message.guildId);
+            await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+          } catch (err) {
+            log.error({ err }, "messageUpdate message log failed");
+          }
+        }
+        try {
+          archiveAttachmentsIfEnabled(message);
+        } catch (err) {
+          log.error({ err }, "messageUpdate attachment archive failed");
+        }
       }
-      archiveAttachmentsIfEnabled(message);
+
+      if (!isRealEdit) return;
+
+      // 無害な投稿を編集して招待リンクや絵文字を足す抜け道を塞ぐため、投稿時と同じ検査をやり直す。
+      try {
+        const target = await hydrateEditedMessageForModeration(message, log);
+        if (!target) return;
+        if (await handleAutoModerationMessage(target, ctx, { isEdit: true })) return;
+        await handleEmojiGuardMessage(target, ctx);
+      } catch (err) {
+        log.error({ err, messageId: message.id }, "messageUpdate moderation check failed");
+      }
     } catch (err) {
       log.error({ err }, "messageUpdate");
     }

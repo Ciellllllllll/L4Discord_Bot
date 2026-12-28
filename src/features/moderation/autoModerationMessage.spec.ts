@@ -295,6 +295,56 @@ test("AutoMod treats an already deleted message as not failed", async () => {
   }
 });
 
+test("AutoMod skips the spam count for edits and still counts normal posts", async () => {
+  const deletes: string[] = [];
+  const message = {
+    id: "edit-1",
+    guild: { id: "guild-edit-spam" },
+    author: { bot: false, id: "user-edit-spam", tag: "user#0001", toString: () => "<@user>" },
+    member: { moderatable: false, permissions: { has: () => false } },
+    content: "hello",
+    delete: async () => {
+      deletes.push("deleted");
+    },
+    channel: { isTextBased: () => false, isDMBased: () => false },
+  };
+  const ctx = {
+    config: { GUILD_ID: "guild-edit-spam" },
+    automodDb: {
+      selectFrom: () => ({
+        selectAll: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({
+              guild_id: "guild-edit-spam",
+              data: {
+                enabled: true,
+                linkBlock: false,
+                inviteBlock: false,
+                spamBlock: true,
+                spamThreshold: 1,
+                spamWindowSec: 10,
+                timeoutSec: 0,
+                modlogChannelId: "",
+              },
+              updated_at: "2026-01-01T00:00:00.000Z",
+            }),
+          }),
+        }),
+      }),
+    },
+    client: { channels: { cache: new Map(), fetch: async () => null } },
+    log: { warn: () => undefined },
+  };
+
+  const handledEdit = await handleAutoModerationMessage(message as never, ctx as never, { isEdit: true });
+  assert.equal(handledEdit, false);
+  assert.deepEqual(deletes, []);
+
+  const handledPost = await handleAutoModerationMessage(message as never, ctx as never);
+  assert.equal(handledPost, true);
+  assert.deepEqual(deletes, ["deleted"]);
+});
+
 test("AutoMod warns when notice and modlog sends fail", async () => {
   const noticeError = new Error("Missing Access");
   const modlogError = new Error("Missing Access");
