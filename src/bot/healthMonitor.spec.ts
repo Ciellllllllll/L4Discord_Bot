@@ -102,8 +102,8 @@ test("Discord と DB が正常なときは生存ファイルを一定間隔で�
   });
 
   try {
-    await waitFor(() => existsSync(filePath));
-    assert.equal(readFileSync(filePath, "utf8"), "1000\n");
+    // 存在だけでは待たない。ファイルは作成されてから中身が書かれるため、空の瞬間を読むことがある。
+    await waitFor(() => existsSync(filePath) && readFileSync(filePath, "utf8") === "1000\n");
     assert.equal(queryCalls, 1);
     assert.equal(timers.scheduledDelay, HEALTH_CHECK_INTERVAL_MS);
     assert.equal(timers.unrefCalled, true);
