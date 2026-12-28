@@ -11,7 +11,7 @@ import {
   canonicalSteamUrl,
   isOfficialSteamHost,
   type SteamPagePreview,
-} from "../../steam/steamStoreClient.js";
+} from "../../steam/steamStoreParsing.js";
 
 const STEAM_URL_HINT_PATTERN = /(?:steampowered|steamcommunity)\.com/iu;
 const STEAM_DOMAIN_PATTERN = /(?:steampowered|steamcommunity)\.com/giu;

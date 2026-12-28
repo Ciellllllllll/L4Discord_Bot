@@ -144,6 +144,8 @@ export async function initializeJapaneseRuntime(options: {
   startWorker(): Promise<JapaneseWorkerController | null>;
   logError(error: unknown, message: string): void;
 }): Promise<void> {
+  if (options.lifecycle.isClosed()) return;
+
   try {
     await options.initTokenizer();
   } catch (error) {
@@ -152,6 +154,8 @@ export async function initializeJapaneseRuntime(options: {
     });
     throw error;
   }
+  // 形態素解析器の読み込み中に停止が始まった場合は、worker を起動しない。
+  if (options.lifecycle.isClosed()) return;
 
   try {
     const worker = await options.startWorker();

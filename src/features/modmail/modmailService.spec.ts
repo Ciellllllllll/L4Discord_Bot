@@ -9,9 +9,9 @@ import {
   createStaffThread,
   createTicketFromIntakeForm,
   handleModmailDmMessage,
-  relayUserPayloadToThread,
-  type ModmailThreadRow,
 } from "./modmailService.js";
+import { relayUserPayloadToThread } from "./modmailThreadRelay.js";
+import type { ModmailThreadRow } from "./modmailRepository.js";
 
 test("handleModmailDmMessage notifies user when !send fails to deliver to staff thread", async () => {
   const userDmPayloads: unknown[] = [];

@@ -6,7 +6,7 @@ import {
   parseSteamUrl,
   steamPreviewToDocument,
 } from "./steamPreviewSource.js";
-import type { SteamPagePreview } from "../../steam/steamStoreClient.js";
+import type { SteamPagePreview } from "../../steam/steamStoreParsing.js";
 import { extractSteamLinksFromMessage } from "../shared/linkExtraction.js";
 
 const ASCII_LENGTH_2000 = 2_000;

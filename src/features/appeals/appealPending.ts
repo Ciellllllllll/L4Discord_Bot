@@ -10,6 +10,8 @@ export type PendingAppealStartCtx = {
   sourceChannelId: string | null;
   sourceMessageId: string | null;
   detecterIncidentId: string | null;
+  appealId: string | null;
+  reviewMessageId: string | null;
 };
 
 const pendingAppealStartContexts = new Map<string, PendingAppealStartCtx>();
@@ -66,6 +68,8 @@ export function createPendingAppealStartContext(input: {
     sourceChannelId: null,
     sourceMessageId: null,
     detecterIncidentId: input.detecterIncidentId,
+    appealId: null,
+    reviewMessageId: null,
   });
   return ctxId;
 }

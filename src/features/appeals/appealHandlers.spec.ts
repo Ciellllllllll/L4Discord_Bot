@@ -12,9 +12,14 @@ import { createPendingAppealStartContext, getPendingAppealStartContext } from ".
 type Deps = Parameters<typeof handleAppealSubmitModal>[1];
 
 // 操作の順番を events に記録する、申請1件分の作り物の依存を組み立てる。
-function createHarness(initialRow?: Partial<Selectable<AppealsRow>>) {
+function createHarness(
+  initialRow?: Partial<Selectable<AppealsRow>>,
+  options: { failReviewMessageUpdateOnce?: boolean } = {},
+) {
   const events: string[] = [];
   const replies: string[] = [];
+  const reviewPayloads: unknown[] = [];
+  let failReviewMessageUpdate = Boolean(options.failReviewMessageUpdateOnce);
   const row = {
     id: "appeal-1", code: "AP-TEST01", guild_id: "100", user_id: "200",
     punishment_type: "timeout", punishment_reason: "処罰理由", timeout_start: 1, timeout_end: 2,
@@ -40,6 +45,10 @@ function createHarness(initialRow?: Partial<Selectable<AppealsRow>>) {
       set: (patch: Partial<Selectable<AppealsRow>>) => ({
         where: () => ({
           execute: async () => {
+            if (failReviewMessageUpdate && patch.review_message_id !== undefined) {
+              failReviewMessageUpdate = false;
+              throw new Error("ticket db down");
+            }
             events.push(`update:${Object.keys(patch).filter((key) => key !== "updated_at").join(",")}`);
             Object.assign(row, patch);
           },
@@ -49,8 +58,9 @@ function createHarness(initialRow?: Partial<Selectable<AppealsRow>>) {
   };
   const reviewChannel = {
     isTextBased: () => true,
-    send: async () => {
+    send: async (payload: unknown) => {
       events.push("review-send");
+      reviewPayloads.push(payload);
       return { id: "review-message" };
     },
   };
@@ -78,11 +88,16 @@ function createHarness(initialRow?: Partial<Selectable<AppealsRow>>) {
       events.push(`link:${incidentId}:${appealId === row.id}`);
     },
   } as unknown as Deps;
-  return { ctx, row, events, replies, client };
+  return { ctx, row, events, replies, reviewPayloads, client };
 }
 
 // 返信内容を記録する、ボタンとモーダルに共通の作り物を組み立てる。
-function createInteraction(harness: ReturnType<typeof createHarness>, customId: string, userId: string) {
+function createInteraction(
+  harness: ReturnType<typeof createHarness>,
+  customId: string,
+  userId: string,
+  reason = " 申請理由 ",
+) {
   const state = {
     customId,
     guildId: "100",
@@ -100,7 +115,7 @@ function createInteraction(harness: ReturnType<typeof createHarness>, customId: 
     editReply: async ({ content }: { content: string }) => { harness.replies.push(content); },
     reply: async ({ content }: { content: string }) => { harness.replies.push(content); },
     followUp: async () => undefined,
-    fields: { getTextInputValue: () => " 申請理由 " },
+    fields: { getTextInputValue: () => reason },
     message: { id: "message", embeds: [], edit: async () => { harness.events.push("panel-edit"); } },
     channel: undefined as unknown,
   };
@@ -141,6 +156,64 @@ test("appeal submit can be retried when saving fails", async () => {
   assert.deepEqual(harness.events, ["warn"]);
   assert.equal(getPendingAppealStartContext(pendingId)?.buttonFired, false);
   assert.deepEqual(harness.replies, ["異議申し立ての作成に失敗しました。時間をおいて再試行してください。"]);
+});
+
+test("appeal submit retry after linking the incident fails reuses the stored appeal and updates the reason", async () => {
+  const harness = createHarness();
+  let failLink = true;
+  harness.ctx.linkAppealToDetecterIncident = async (_ctx: unknown, incidentId: string, appealId: string) => {
+    if (failLink) {
+      failLink = false;
+      throw new Error("main db down");
+    }
+    harness.events.push(`link:${incidentId}:${appealId === harness.row.id}`);
+  };
+  const pendingId = createPending();
+
+  const first = createInteraction(harness, `${APPEAL_SUBMIT_PREFIX}${pendingId}`, "200");
+  await handleAppealSubmitModal(first as unknown as ModalSubmitInteraction, harness.ctx);
+  assert.deepEqual(harness.events, ["insert", "warn"]);
+  assert.equal(getPendingAppealStartContext(pendingId)?.buttonFired, false);
+  assert.equal(harness.replies.length, 1);
+
+  harness.events.length = 0;
+  const second = createInteraction(harness, `${APPEAL_SUBMIT_PREFIX}${pendingId}`, "200", " 再送の理由 ");
+  await handleAppealSubmitModal(second as unknown as ModalSubmitInteraction, harness.ctx);
+
+  assert.deepEqual(harness.events, [
+    "update:appeal_reason", "link:incident-1:true", "review-send", "update:review_message_id",
+  ]);
+  assert.equal(harness.row.appeal_reason, "再送の理由");
+  assert.match(JSON.stringify(harness.reviewPayloads[0]), /再送の理由/);
+  assert.equal(harness.row.review_message_id, "review-message");
+  assert.equal(getPendingAppealStartContext(pendingId), undefined);
+  assert.deepEqual(harness.replies, [
+    "異議申し立ての作成に失敗しました。時間をおいて再試行してください。",
+    `異議申し立てを受け付けました。受付番号: ${harness.row.code}`,
+  ]);
+});
+
+test("appeal submit retry after saving the review message fails does not post a second review or change the reason", async () => {
+  const harness = createHarness(undefined, { failReviewMessageUpdateOnce: true });
+  const pendingId = createPending();
+
+  const first = createInteraction(harness, `${APPEAL_SUBMIT_PREFIX}${pendingId}`, "200");
+  await handleAppealSubmitModal(first as unknown as ModalSubmitInteraction, harness.ctx);
+  assert.deepEqual(harness.events, ["insert", "link:incident-1:true", "review-send", "warn"]);
+
+  harness.events.length = 0;
+  const second = createInteraction(harness, `${APPEAL_SUBMIT_PREFIX}${pendingId}`, "200", " 再送の理由 ");
+  await handleAppealSubmitModal(second as unknown as ModalSubmitInteraction, harness.ctx);
+
+  assert.deepEqual(harness.events, [
+    "link:incident-1:true", "update:review_message_id",
+  ]);
+  assert.equal(harness.row.appeal_reason, "申請理由");
+  assert.equal(harness.row.review_message_id, "review-message");
+  assert.equal(harness.reviewPayloads.length, 1);
+  assert.match(JSON.stringify(harness.reviewPayloads[0]), /申請理由/);
+  assert.doesNotMatch(JSON.stringify(harness.reviewPayloads[0]), /再送の理由/);
+  assert.equal(getPendingAppealStartContext(pendingId), undefined);
 });
 
 test("appeal approve removes the timeout before cancelling replies and saving the result", async () => {
