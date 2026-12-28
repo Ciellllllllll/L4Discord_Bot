@@ -27,13 +27,42 @@ function createModalInteraction(customId: string, fieldValue: string, calls: str
   };
 }
 
+function createGuildSettingsDb(calls: string[]) {
+  return {
+    selectFrom: () => {
+      const query = {
+        select: () => query,
+        where: () => query,
+        executeTakeFirst: async () => undefined,
+      };
+      return query;
+    },
+    insertInto: () => {
+      const query = {
+        values: () => query,
+        onConflict: () => query,
+        executeTakeFirst: async () => {
+          calls.push("nolog-write");
+          return { numInsertedOrUpdatedRows: 1 };
+        },
+      };
+      return query;
+    },
+  };
+}
+
 function createContext(calls: string[]) {
   return {
+    db: createGuildSettingsDb(calls),
     log: { warn: (_obj: unknown, msg: string) => { calls.push(`warn:${msg}`); } },
     client: { user: { id: "bot-1" } },
     vcTemp: {
-      createTemporaryVc: async () => {
+      createTemporaryVc: async (
+        _guild: unknown,
+        opts: { afterChannelCreate?: (channelId: string) => Promise<void> },
+      ) => {
         calls.push("create");
+        await opts.afterChannelCreate?.("vc-new");
         return { ok: true as const, channelId: "vc-new", name: "[ゲーム]:新VC" };
       },
       isTrackedTemporaryVc: () => true,
@@ -52,7 +81,13 @@ void test("VC create modal defers before creating the channel and edits the defe
     createContext(calls) as never,
   );
   assert.equal(handled, true);
-  assert.deepEqual(calls, ["defer", "create", "edit:VC [ゲーム]:新VC を作成しました", "fetchCreated"]);
+  assert.deepEqual(calls, [
+    "defer",
+    "create",
+    "nolog-write",
+    "edit:VC [ゲーム]:新VC を作成しました",
+    "fetchCreated",
+  ]);
 });
 
 void test("VC create modal keeps post-create setup running when the completion reply fails", async () => {
@@ -64,10 +99,20 @@ void test("VC create modal keeps post-create setup running when the completion r
   assert.deepEqual(calls, [
     "defer",
     "create",
+    "nolog-write",
     "edit:VC [ゲーム]:新VC を作成しました",
     "warn:temporary VC create reply failed",
     "fetchCreated",
   ]);
+});
+
+void test("VC create modal excludes the channel from logging even when fetching the created channel fails", async () => {
+  const calls: string[] = [];
+  const interaction = createModalInteraction(`${VC_NAME_MODAL_PREFIX}ゲーム`, "新VC", calls);
+  const context = createContext(calls);
+  await handleVcCreateModal(interaction as never, context as never);
+  assert.deepEqual(calls.filter((entry) => entry === "nolog-write").length, 1);
+  assert.equal(calls.includes("fetchCreated"), true);
 });
 
 void test("VC rename modal defers before renaming and edits the deferred reply", async () => {

@@ -20,6 +20,7 @@ import {
 import {
   deletePendingAppealStartContext,
   getPendingAppealStartContext,
+  type PendingAppealStartCtx,
 } from "./appealPending.js";
 import { createAppealRecord, getAppealById, patchAppeal } from "./appealRepo.js";
 import {
@@ -174,6 +175,24 @@ export async function handleAppealStartButton(interaction: ButtonInteraction, ct
   return true;
 }
 
+// 申請の保存後に別スキーマへの更新や Discord 投稿で失敗しても、再試行で二重の申請を作らない。
+async function ensureAppealRecord(
+  ctx: AppealHandlerDeps,
+  pending: PendingAppealStartCtx,
+  reason: string,
+): Promise<{ id: string; code: string }> {
+  if (pending.appealId) {
+    const existing = await getAppealById(ctx, pending.appealId);
+    if (existing) {
+      return { id: existing.id, code: existing.code };
+    }
+  }
+
+  const created = await createAppealRecord(ctx, pending, reason);
+  pending.appealId = created.id;
+  return created;
+}
+
 export async function handleAppealSubmitModal(interaction: ModalSubmitInteraction, ctx: AppealHandlerDeps): Promise<boolean> {
   if (!interaction.customId.startsWith(APPEAL_SUBMIT_PREFIX)) return false;
 
@@ -202,27 +221,33 @@ export async function handleAppealSubmitModal(interaction: ModalSubmitInteractio
 
   try {
     const reason = safeText(interaction.fields.getTextInputValue(APPEAL_REASON_FIELD), "-");
-    const created = await createAppealRecord(ctx, pending, reason);
+    const created = await ensureAppealRecord(ctx, pending, reason);
 
     if (pending.detecterIncidentId) {
       await ctx.linkAppealToDetecterIncident(ctx, pending.detecterIncidentId, created.id);
     }
-
-    await clearAppealStartButton(ctx, pending);
 
     const appeal = await getAppealById(ctx, created.id);
     if (!appeal) {
       throw new Error("appeal row missing after insert");
     }
 
-    const requester = formatUserRequesterInfo(interaction.user, pending.guildId);
-    const reviewMsg = await sendAppealReviewMessage(ctx, appeal, requester);
-    if (reviewMsg) {
-      await patchAppeal(ctx, appeal.id, { review_message_id: reviewMsg.id });
-    } else {
-      ctx.log.warn({ appealId: created.id }, "appeal: review channel message not sent (check APPEAL_REVIEW_CHANNEL_ID)");
+    if (!appeal.review_message_id) {
+      if (pending.reviewMessageId) {
+        await patchAppeal(ctx, appeal.id, { review_message_id: pending.reviewMessageId });
+      } else {
+        const requester = formatUserRequesterInfo(interaction.user, pending.guildId);
+        const reviewMsg = await sendAppealReviewMessage(ctx, appeal, requester);
+        if (reviewMsg) {
+          pending.reviewMessageId = reviewMsg.id;
+          await patchAppeal(ctx, appeal.id, { review_message_id: reviewMsg.id });
+        } else {
+          ctx.log.warn({ appealId: created.id }, "appeal: review channel message not sent (check APPEAL_REVIEW_CHANNEL_ID)");
+        }
+      }
     }
 
+    await clearAppealStartButton(ctx, pending);
     deletePendingAppealStartContext(ctxId);
     await respondEphemeralOrEdit(interaction, {
       content: `異議申し立てを受け付けました。受付番号: ${created.code}`,

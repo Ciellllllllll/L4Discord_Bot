@@ -142,10 +142,18 @@ export async function handleVcCreateModal(
   const genre = interaction.customId.slice(VC_NAME_MODAL_PREFIX.length).trim();
   const vcName = interaction.fields.getTextInputValue("vc_name_input").trim();
   const finalName = genre ? `[${genre}]:${vcName}` : vcName;
+  const botId = ctx.client.user?.id;
+  let nologEmbed: Awaited<ReturnType<typeof runNologToggleAndBuildEmbed>> | null = null;
   const result = await ctx.vcTemp.createTemporaryVc(guild, {
     name: finalName,
     creatorUserId: interaction.user.id,
     creatorTag: interaction.user.tag,
+    // ログ除外を先に確定させ、追跡保存や後の取得が失敗しても記録対象のまま残らないようにする。
+    afterChannelCreate: botId
+      ? async (channelId) => {
+          nologEmbed = await runNologToggleAndBuildEmbed(ctx.db, guild.id, channelId, botId);
+        }
+      : undefined,
   });
 
   if (!result.ok) {
@@ -157,11 +165,9 @@ export async function handleVcCreateModal(
   await interaction
     .editReply({ content: `VC ${result.name} を作成しました` })
     .catch((err) => ctx.log.warn({ err, channelId: result.channelId }, "temporary VC create reply failed"));
-  const created = await guild.channels.fetch(result.channelId).catch(() => null);
-  if (created) {
-    const botId = ctx.client.user?.id;
-    if (botId) {
-      const nologEmbed = await runNologToggleAndBuildEmbed(ctx.db, guild.id, created.id, botId);
+  if (botId && nologEmbed) {
+    const created = await guild.channels.fetch(result.channelId).catch(() => null);
+    if (created) {
       await trySendNologEmbedInChannel(created, nologEmbed, ctx.log, botId);
     }
   }
