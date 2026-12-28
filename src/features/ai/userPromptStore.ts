@@ -188,11 +188,6 @@ export class UserPromptStore {
     await this.upsertPrompt(String(userId), text, new Date());
   }
 
-  async delete(userId: string): Promise<void> {
-    // 行を消さずに空の本文を残し、起動時のファイル取り込みで古い内容が戻らないようにする。
-    await this.upsertPrompt(String(userId), "", new Date());
-  }
-
   async updatedAt(userId: string): Promise<Date | null> {
     const row = await this.db
       .selectFrom("ai_user_prompts")

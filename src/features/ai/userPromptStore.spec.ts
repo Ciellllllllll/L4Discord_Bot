@@ -50,7 +50,7 @@ void test("reflects external base prompt edits and deletion immediately", () => 
   }
 });
 
-void test("saves, loads, replaces, and deletes user prompts in the database", async () => {
+void test("saves, loads, and replaces user prompts in the database", async () => {
   const fixture = createFixture();
   try {
     const memory = createInMemoryAiUserPromptDb();
@@ -71,10 +71,6 @@ void test("saves, loads, replaces, and deletes user prompts in the database", as
 
     await store.save("1001", "   ");
     assert.equal(await store.load("1001"), "base prompt");
-
-    await store.delete("1001");
-    assert.equal(await store.load("1001"), "base prompt");
-    assert.equal(memory.rows.get("1001")?.prompt, "");
   } finally {
     fs.rmSync(fixture.rootDir, { recursive: true, force: true });
   }
@@ -128,7 +124,7 @@ void test("imports only user id files and warns once without names or contents",
   }
 });
 
-void test("does not overwrite existing rows and does not revive a deleted prompt on re-import", async () => {
+void test("does not overwrite existing or updated rows when files are imported again", async () => {
   const fixture = createFixture();
   try {
     const memory = createInMemoryAiUserPromptDb();
@@ -146,10 +142,12 @@ void test("does not overwrite existing rows and does not revive a deleted prompt
     assert.equal(await store.load("2002"), "second file prompt");
     assert.equal(warnings.length, 0);
 
-    await store.delete("2002");
-    assert.equal(await store.load("2002"), "base prompt");
+    await store.replaceRaw("2002", "updated prompt");
+    await store.save("1001", "saved prompt");
     await importUserPromptFiles({ db: memory.db, userPromptDir: fixture.userPromptDir, warn });
-    assert.equal(await store.load("2002"), "base prompt");
+    assert.equal(await store.load("2002"), "updated prompt");
+    assert.equal(await store.load("1001"), "saved prompt");
+    assert.equal(fs.readFileSync(path.join(fixture.userPromptDir, "2002_prompt.txt"), "utf8"), "second file prompt");
   } finally {
     fs.rmSync(fixture.rootDir, { recursive: true, force: true });
   }

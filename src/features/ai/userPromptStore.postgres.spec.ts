@@ -10,7 +10,7 @@ import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 import { ensurePostgresAiUserPromptSchema } from "./aiUserPromptSchema.js";
 import { importUserPromptFiles, UserPromptStore } from "./userPromptStore.js";
 
-test("UserPromptStore persists prompts and does not revive deleted rows on file import in PostgreSQL", async (t) => {
+test("UserPromptStore persists prompts and keeps updated rows on file re-import in PostgreSQL", async (t) => {
   const connectionString = getOptionalPostgresTestUrl(
     "TEST_DATABASE_URL",
     "userPromptStore.postgres.spec.ts",
@@ -58,16 +58,14 @@ test("UserPromptStore persists prompts and does not revive deleted rows on file 
     assert.equal(warnings.length, 1);
     assert.deepEqual(warnings[0]!.meta, { count: 1, failed: 0 });
 
-    await store.delete("2002");
-    assert.equal(await store.load("2002"), "base prompt");
-    const deletedRow = await pool.query<{ prompt: string }>(
+    await store.replaceRaw("2002", "updated prompt");
+    await importUserPromptFiles({ db, userPromptDir, warn });
+    assert.equal(await store.load("2002"), "updated prompt");
+    const updatedRow = await pool.query<{ prompt: string }>(
       "SELECT prompt FROM ai_user_prompts WHERE user_id = $1",
       ["2002"],
     );
-    assert.deepEqual(deletedRow.rows, [{ prompt: "" }]);
-
-    await importUserPromptFiles({ db, userPromptDir, warn });
-    assert.equal(await store.load("2002"), "base prompt");
+    assert.deepEqual(updatedRow.rows, [{ prompt: "updated prompt" }]);
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);
     await db.destroy();
