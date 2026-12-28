@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Kysely } from "kysely";
 import type { AppConfig } from "../../core/config.js";
 import type { AutomoderationDatabase, Database } from "../../core/db/types.js";
-import { getMergedAutoModSettings, updateAutoModSettings } from "./autoModerationSettings.js";
+import { getDefaultAutoModSettings, getMergedAutoModSettings, updateAutoModSettings } from "./autoModerationSettings.js";
 import { copyAutomodFromGuildSettingsIfMissing } from "./copyAutomodFromGuildSettings.js";
 
 type StoredAutomodRow = {
@@ -386,4 +386,30 @@ test("copyAutomodFromGuildSettingsIfMissing invalidates cached defaults after in
   assert.equal(fakeAutomod.selectAllCount, 2);
   assert.equal(fakeAutomod.writeCount, 1);
   assert.equal(Object.isFrozen(after), true);
+});
+
+test("getDefaultAutoModSettings resolves the AutoMod log channel with the shared fallback order", () => {
+  const resolve = (values: Partial<AppConfig>) =>
+    getDefaultAutoModSettings({ config: values as AppConfig }).modlogChannelId;
+
+  assert.equal(
+    resolve({
+      MOD_LOG_CHANNEL_ID: "111111111111111111",
+      LOG_CHANNEL_ID: "222222222222222222",
+      LOGGER_CHANNEL_ID: "333333333333333333",
+    }),
+    "111111111111111111",
+  );
+  assert.equal(
+    resolve({
+      LOG_CHANNEL_ID: "222222222222222222",
+      LOGGER_CHANNEL_ID: "333333333333333333",
+    }),
+    "222222222222222222",
+  );
+  assert.equal(
+    resolve({ LOG_CHANNEL_ID: "", LOGGER_CHANNEL_ID: "333333333333333333" }),
+    "333333333333333333",
+  );
+  assert.equal(resolve({ LOG_CHANNEL_ID: "not-a-channel", LOGGER_CHANNEL_ID: "abc" }), "");
 });
