@@ -52,11 +52,6 @@ export interface DetecterTimeoutRecordsRow {
   needs_refresh: Generated<boolean>;
 }
 
-export interface AuditLogCursorsRow {
-  guild_id: string;
-  last_snowflake: string;
-}
-
 export interface TicketsRow {
   id: Generated<string>;
   guild_id: string;
@@ -212,31 +207,6 @@ export interface RemindersRow {
   created_at: TimestampColumn;
 }
 
-export interface TodosRow {
-  id: string;
-  guild_id: string;
-  channel_id: string | null;
-  author_id: string;
-  title: string;
-  body: string | null;
-  status: string;
-  due_at: string | null;
-  created_at: TimestampColumn;
-}
-
-export interface AnnouncementsRow {
-  id: string;
-  guild_id: string;
-  channel_id: string;
-  author_id: string;
-  title: string;
-  body: string;
-  scheduled_at: string | null;
-  posted_at: string | null;
-  status: string;
-  created_at: TimestampColumn;
-}
-
 export interface AiHistoryRow {
   id: string;
   guild_id: string;
@@ -382,14 +352,11 @@ export interface Database {
   interaction_sessions: InteractionSessionsRow;
   detecter_incidents: DetecterIncidentsRow;
   detecter_timeout_records: DetecterTimeoutRecordsRow;
-  audit_log_cursors: AuditLogCursorsRow;
   werewolf_games: WerewolfGamesRow;
   reaction_role_messages: ReactionRoleMessagesRow;
   reaction_role_entries: ReactionRoleEntriesRow;
   panel_messages: PanelMessagesRow;
   stamp_usage: StampUsageRow;
-  todos: TodosRow;
-  announcements: AnnouncementsRow;
   polls: PollsRow;
   ai_r18_user_settings: AiR18UserSettingsRow;
   anonymous_survey_responses: AnonymousSurveyResponsesRow;

@@ -25,7 +25,10 @@ test("dropPostgresUnusedEmptyTables drops only empty unused tables and succeeds 
       `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = current_schema()
-         AND table_name IN ('economy_accounts', 'economy_ledger', 'keyword_stats', 'vc_panel_configs')
+         AND table_name IN (
+           'announcements', 'audit_log_cursors', 'economy_accounts', 'economy_ledger',
+           'keyword_stats', 'todos', 'vc_panel_configs'
+         )
        ORDER BY table_name`,
     );
     assert.deepEqual(tables.rows, [

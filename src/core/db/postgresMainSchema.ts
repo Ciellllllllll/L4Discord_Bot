@@ -223,9 +223,12 @@ export async function dropPostgresUnusedEmptyTables(pool: PgQueryable): Promise<
       has_rows boolean;
     BEGIN
       FOREACH target_table IN ARRAY ARRAY[
+        'announcements',
+        'audit_log_cursors',
         'economy_accounts',
         'economy_ledger',
         'keyword_stats',
+        'todos',
         'vc_panel_configs'
       ] LOOP
         IF to_regclass(format('%I.%I', current_schema(), target_table)) IS NULL THEN
