@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PermissionFlagsBits } from "discord.js";
+import {
+  PermissionFlagsBits,
+  type ButtonInteraction,
+  type ChannelSelectMenuInteraction,
+  type ModalSubmitInteraction,
+} from "discord.js";
 import type { Selectable } from "kysely";
 import type { RemindersRow } from "../../core/db/types.js";
+import type { ReminderSchedulerContext } from "./reminderDispatch.js";
 import { withReminderDispatchLock } from "./reminderDispatchLock.js";
 import {
   clearPendingDispatchUpdate,
@@ -29,6 +35,113 @@ import { sendReminderHubMessage, StructuralReminderDeliveryError } from "./remin
 import { startReminderScheduler, stopReminderScheduler } from "./reminderScheduler.js";
 
 type ReminderRow = Selectable<RemindersRow>;
+type ReminderSendDeps = Parameters<typeof sendReminderHubMessage>[0];
+type TestLogger = Pick<ReminderSchedulerContext["log"], "debug" | "info" | "warn" | "error">;
+
+function createLogger(overrides: Partial<TestLogger> = {}): TestLogger {
+  return {
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+    ...overrides,
+  };
+}
+
+function createReminderContext(
+  options: { log?: Partial<TestLogger> } = {},
+): ReminderSchedulerContext {
+  const log = createLogger(options.log);
+  const fields = { log } satisfies Record<keyof Pick<ReminderSchedulerContext, "log">, unknown>;
+  return fields as never;
+}
+
+type FakeSendClient = {
+  guilds: { fetch: () => Promise<unknown> };
+  channels: { fetch: () => Promise<unknown> };
+  users: { fetch: () => Promise<unknown> };
+};
+
+function createSendContext(options: { client: FakeSendClient }): ReminderSendDeps {
+  const fields = options satisfies Record<keyof Pick<ReminderSendDeps, "client">, unknown>;
+  return fields as never;
+}
+
+type FakeGuild = {
+  id: string;
+  premiumTier?: number;
+  members?: {
+    me?: { id: string } | null;
+    fetchMe?: () => Promise<{ id: string }>;
+  };
+  channels?: {
+    cache?: Map<string, unknown>;
+    fetch?: (id: string) => Promise<unknown>;
+  };
+};
+
+type FakeInteractionBase = {
+  customId: string;
+  guild: FakeGuild;
+  user?: { id: string };
+  deferUpdate?: () => Promise<unknown>;
+  editReply?: (payload: unknown) => Promise<unknown>;
+  reply?: (payload: unknown) => Promise<unknown>;
+  followUp?: (payload: unknown) => Promise<unknown>;
+};
+
+function createButtonInteraction(options: FakeInteractionBase & {
+  showModal?: (modal: { toJSON(): unknown }) => Promise<unknown>;
+}): ButtonInteraction {
+  const interaction = {
+    customId: options.customId,
+    guild: options.guild,
+    user: options.user ?? { id: "user-1" },
+    ...(options.deferUpdate ? { deferUpdate: options.deferUpdate } : {}),
+    ...(options.editReply ? { editReply: options.editReply } : {}),
+    ...(options.reply ? { reply: options.reply } : {}),
+    ...(options.followUp ? { followUp: options.followUp } : {}),
+    ...(options.showModal ? { showModal: options.showModal } : {}),
+  };
+  return interaction as never;
+}
+
+function createChannelSelectInteraction(options: FakeInteractionBase & {
+  values: string[];
+}): ChannelSelectMenuInteraction {
+  const interaction = {
+    customId: options.customId,
+    guild: options.guild,
+    user: options.user ?? { id: "user-1" },
+    values: options.values,
+    ...(options.deferUpdate ? { deferUpdate: options.deferUpdate } : {}),
+    ...(options.editReply ? { editReply: options.editReply } : {}),
+    ...(options.reply ? { reply: options.reply } : {}),
+    ...(options.followUp ? { followUp: options.followUp } : {}),
+  };
+  return interaction as never;
+}
+
+function createModalInteraction(options: {
+  customId: string;
+  guild: FakeGuild;
+  user?: { id: string };
+  fields?: { getTextInputValue: (key: string) => string };
+  deferReply?: (options?: unknown) => Promise<unknown>;
+  editReply?: (payload: unknown) => Promise<unknown>;
+  reply?: (payload: unknown) => Promise<unknown>;
+}): ModalSubmitInteraction {
+  const interaction = {
+    customId: options.customId,
+    guild: options.guild,
+    user: options.user ?? { id: "user-1" },
+    ...(options.fields ? { fields: options.fields } : {}),
+    ...(options.deferReply ? { deferReply: options.deferReply } : {}),
+    ...(options.editReply ? { editReply: options.editReply } : {}),
+    ...(options.reply ? { reply: options.reply } : {}),
+  };
+  return interaction as never;
+}
 
 function makeReminderRow(
   id: string,
@@ -44,7 +157,7 @@ function makeReminderRow(
     body: `body-${id}`,
     fire_at: fireAt,
     status: "pending",
-    data: { ev_type: "reminder", title: `title-${id}`, recurrence } as never,
+    data: { ev_type: "reminder", title: `title-${id}`, recurrence },
     created_at: new Date("2026-01-01T00:00:00.000Z"),
   };
 }
@@ -86,11 +199,11 @@ test("startReminderScheduler skips overlapping ticks while previous tick is in f
     releaseQuery = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
-  const scheduler = startReminderScheduler(ctx as never, 15, undefined, {
+  const scheduler = startReminderScheduler(ctx, 15, undefined, {
     fetchDuePending: async () => {
       queryCalls += 1;
       if (queryCalls === 1) await firstQueryGate;
@@ -140,7 +253,7 @@ test("startReminderScheduler sends before updating DB, handles permanent failure
     secondTickDoneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -151,9 +264,9 @@ test("startReminderScheduler sends before updating DB, handles permanent failure
         loggedErrors.push(args);
       },
     },
-  };
+  });
 
-  const timer = startReminderScheduler(ctx as never, 15, undefined, {
+  const timer = startReminderScheduler(ctx, 15, undefined, {
     now: () => nowMs,
     fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
       ticks += 1;
@@ -245,7 +358,7 @@ test("startReminderScheduler retries single reminders for 24h with capped backof
     doneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -262,9 +375,9 @@ test("startReminderScheduler retries single reminders for 24h with capped backof
         }
       },
     },
-  };
+  });
 
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => nowMs,
     fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
       const excluded = new Set(excludeIds);
@@ -337,11 +450,11 @@ test("startReminderScheduler queues pending DB updates on applyResult error with
     doneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => nowMs,
     fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
       ticks += 1;
@@ -389,10 +502,10 @@ test("rem_manage_post records pending DB update on applyDispatch failure, preven
   const applyCalls: Array<{ forceNow: boolean; fixedNextFireAt?: string | null }> = [];
   const editReplies: unknown[] = [];
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
-  const makeInteraction = () => ({
+  });
+  const makeInteraction = () => createButtonInteraction({
     customId: `rem_manage_post:${row.id}`,
     guild: { id: "guild-1" },
     user: { id: "user-1" },
@@ -403,7 +516,7 @@ test("rem_manage_post records pending DB update on applyDispatch failure, preven
   });
 
   // First manual post: send succeeds, DB update fails
-  await handleReminderHubButton(makeInteraction() as never, ctx as never, {
+  await handleReminderHubButton(makeInteraction(), ctx, {
     now: () => sendNowMs,
     getReminderRowForAuthor: async () => row,
     sendReminderHubMessage: async () => {
@@ -422,7 +535,7 @@ test("rem_manage_post records pending DB update on applyDispatch failure, preven
   assert.equal(hasPendingDispatchUpdate(row.id, row.fire_at), true);
 
   // Second manual post before DB update succeeds must not resend
-  await handleReminderHubButton(makeInteraction() as never, ctx as never, {
+  await handleReminderHubButton(makeInteraction(), ctx, {
     now: () => sendNowMs + 5 * 60_000,
     getReminderRowForAuthor: async () => row,
     sendReminderHubMessage: async () => {
@@ -445,7 +558,7 @@ test("rem_manage_post records pending DB update on applyDispatch failure, preven
   const tickDone = new Promise<void>((resolve) => {
     resolvedTick = resolve;
   });
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => sendNowMs + 20 * 60_000,
     fetchDuePending: async () => {
       resolvedTick();
@@ -488,12 +601,12 @@ test("startReminderScheduler prunes stale retryState entries at tick start", asy
     tickDoneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
   // 60 minutes after staleId.nextRetryAtMs -> staleId must be pruned, freshId kept
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => baseMs + 60 * 60_000,
     fetchDuePending: async () => {
       tickDoneResolve();
@@ -525,17 +638,17 @@ test("rem_manage_post and scheduler do not double-post when competing for the sa
     tickSentOrSkipped = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
       warn: () => undefined,
       error: () => undefined,
     },
-  };
+  });
 
   const editReplies: unknown[] = [];
-  const interaction = {
+  const interaction = createButtonInteraction({
     customId: "rem_manage_post:rem-race",
     guild: { id: "guild-1" },
     user: { id: "user-1" },
@@ -543,7 +656,7 @@ test("rem_manage_post and scheduler do not double-post when competing for the sa
     editReply: async (payload: unknown) => {
       editReplies.push(payload);
     },
-  };
+  });
 
   const getCurrentRow = async () => (status === "pending" ? { ...row, status } : null);
   const markFired = async () => {
@@ -552,7 +665,7 @@ test("rem_manage_post and scheduler do not double-post when competing for the sa
   };
 
   let fetched = false;
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => Date.parse("2026-01-01T00:05:00.000Z"),
     fetchDuePending: async () => {
       if (fetched) return [];
@@ -574,7 +687,7 @@ test("rem_manage_post and scheduler do not double-post when competing for the sa
 
   try {
     await Promise.all([
-      handleReminderHubButton(interaction as never, ctx as never, {
+      handleReminderHubButton(interaction, ctx, {
         getReminderRowForAuthor: getCurrentRow,
         applyDispatchResult: markFired,
         sendReminderHubMessage: async () => {
@@ -600,7 +713,7 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
 
   // 1. Channel fails (50013) -> DM succeeds
   let dmSent = false;
-  const ctxDmOk = {
+  const ctxDmOk = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -621,13 +734,13 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const dmOkResult = await sendReminderHubMessage(ctxDmOk as never, row);
+  });
+  const dmOkResult = await sendReminderHubMessage(ctxDmOk, row);
   assert.deepEqual(dmOkResult, { delivered: true, via: "dm" });
   assert.equal(dmSent, true);
 
   // 2. Channel fails (10003) AND DM fails (50007) -> permanent: true
-  const ctxBothPerm = {
+  const ctxBothPerm = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -643,13 +756,13 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const bothPermResult = await sendReminderHubMessage(ctxBothPerm as never, row);
+  });
+  const bothPermResult = await sendReminderHubMessage(ctxBothPerm, row);
   assert.equal(bothPermResult.delivered, false);
   assert.equal(bothPermResult.permanent, true);
 
   // 3. Channel fails (50001 Missing Access) AND DM fails (50007) -> permanent: false (transient permission loss)
-  const ctxAccessAndDmPerm = {
+  const ctxAccessAndDmPerm = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -665,13 +778,13 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const accessResult = await sendReminderHubMessage(ctxAccessAndDmPerm as never, row);
+  });
+  const accessResult = await sendReminderHubMessage(ctxAccessAndDmPerm, row);
   assert.equal(accessResult.delivered, false);
   assert.equal(accessResult.permanent, false);
 
   // 4. Channel fails (50013 Missing Permissions) AND DM fails (50007) -> permanent: false (transient permission loss)
-  const ctxPermAndDmPerm = {
+  const ctxPermAndDmPerm = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -687,13 +800,13 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const permResult = await sendReminderHubMessage(ctxPermAndDmPerm as never, row);
+  });
+  const permResult = await sendReminderHubMessage(ctxPermAndDmPerm, row);
   assert.equal(permResult.delivered, false);
   assert.equal(permResult.permanent, false);
 
   // 5. Structural channel error (guild not found) AND DM fails (50007) -> permanent: true
-  const ctxGuildMissing = {
+  const ctxGuildMissing = createSendContext({
     client: {
       guilds: { fetch: async () => null },
       channels: { fetch: async () => null },
@@ -705,15 +818,15 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const guildMissingResult = await sendReminderHubMessage(ctxGuildMissing as never, row);
+  });
+  const guildMissingResult = await sendReminderHubMessage(ctxGuildMissing, row);
   assert.equal(guildMissingResult.delivered, false);
   assert.equal(guildMissingResult.permanent, true);
   assert.ok(guildMissingResult.channelError instanceof StructuralReminderDeliveryError);
   assert.equal(guildMissingResult.channelError.code, "GUILD_NOT_FOUND");
 
   // 6. Structural channel error (channel not text-sendable) AND DM fails (50007) -> permanent: true
-  const ctxChannelNotSendable = {
+  const ctxChannelNotSendable = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -730,15 +843,15 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const notSendableResult = await sendReminderHubMessage(ctxChannelNotSendable as never, row);
+  });
+  const notSendableResult = await sendReminderHubMessage(ctxChannelNotSendable, row);
   assert.equal(notSendableResult.delivered, false);
   assert.equal(notSendableResult.permanent, true);
   assert.ok(notSendableResult.channelError instanceof StructuralReminderDeliveryError);
   assert.equal(notSendableResult.channelError.code, "CHANNEL_NOT_SENDABLE");
 
   // 7. Structural channel error AND DM fails (503 transient) -> permanent: false
-  const ctxStructuralAndTransient = {
+  const ctxStructuralAndTransient = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -755,8 +868,8 @@ test("sendReminderHubMessage falls back to DM on channel failure and marks perma
         }),
       },
     },
-  };
-  const transientResult = await sendReminderHubMessage(ctxStructuralAndTransient as never, row);
+  });
+  const transientResult = await sendReminderHubMessage(ctxStructuralAndTransient, row);
   assert.equal(transientResult.delivered, false);
   assert.equal(transientResult.permanent, false);
 });
@@ -766,10 +879,10 @@ test("rem_manage_post leaves DB unchanged and shows failure notice when send fai
   let applyCalls = 0;
   const editReplies: unknown[] = [];
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
-  const interaction = {
+  });
+  const interaction = createButtonInteraction({
     customId: "rem_manage_post:rem-manual-fail",
     guild: { id: "guild-1" },
     user: { id: "user-1" },
@@ -777,9 +890,9 @@ test("rem_manage_post leaves DB unchanged and shows failure notice when send fai
     editReply: async (payload: unknown) => {
       editReplies.push(payload);
     },
-  };
+  });
 
-  await handleReminderHubButton(interaction as never, ctx as never, {
+  await handleReminderHubButton(interaction, ctx, {
     getReminderRowForAuthor: async () => row,
     applyDispatchResult: async () => {
       applyCalls += 1;
@@ -801,9 +914,29 @@ test("rem_manage_post leaves DB unchanged and shows failure notice when send fai
   assert.doesNotMatch(JSON.stringify(editReplies[0]), /即時投稿しました/);
 });
 
+type ReminderRepoContext = Parameters<typeof applyDispatchResult>[0];
+type ReminderDb = NonNullable<Parameters<typeof applyDispatchResult>[3]>;
+
+function createUpdateOnlyDb(onSet: (values: Record<string, unknown>) => void): ReminderDb {
+  const db = {
+    updateTable: () => {
+      const builder = {
+        set: (values: Record<string, unknown>) => {
+          onSet(values);
+          return builder;
+        },
+        where: () => builder,
+        executeTakeFirst: async () => ({ numUpdatedRows: 1n }),
+      };
+      return builder;
+    },
+  };
+  return db as never;
+}
+
 test("applyDispatchResult and cancelUndeliverableReminder guard updates with status='pending' and pre-send fire_at", async () => {
   type RowState = { id: string; status: string; fire_at: string };
-  const makeFakeDbCtx = (state: RowState) => {
+  const makeFakeDbCtx = (state: RowState): { ctx: ReminderRepoContext; db: ReminderDb } => {
     const db = {
       updateTable: () => {
         let patch: Partial<RowState> = {};
@@ -827,20 +960,20 @@ test("applyDispatchResult and cancelUndeliverableReminder guard updates with sta
         return builder;
       },
     };
-    return { db, reminderDb: db };
+    return { ctx: createReminderContext(), db: db as never };
   };
 
   // Single reminder edited/cancelled while send was in flight -> applyDispatchResult does not overwrite
   const singleRow = makeReminderRow("rem-single-guard");
   const singleState: RowState = { id: singleRow.id, status: "cancelled", fire_at: singleRow.fire_at };
   const singleCtx = makeFakeDbCtx(singleState);
-  const cancelledRes = await applyDispatchResult(singleCtx as never, singleRow, false, singleCtx.db as never);
+  const cancelledRes = await applyDispatchResult(singleCtx.ctx, singleRow, false, singleCtx.db);
   assert.equal(cancelledRes.updated, 0);
   assert.equal(singleState.status, "cancelled");
 
   // Pending single reminder with matching fire_at -> cancelUndeliverableReminder succeeds
   singleState.status = "pending";
-  assert.equal(await cancelUndeliverableReminder(singleCtx as never, singleRow, singleCtx.db as never), 1);
+  assert.equal(await cancelUndeliverableReminder(singleCtx.ctx, singleRow, singleCtx.db), 1);
   assert.equal(singleState.status, "cancelled");
 
   // Recurring reminder: user edits fire_at while send is in flight -> applyDispatchResult does not overwrite
@@ -848,13 +981,13 @@ test("applyDispatchResult and cancelUndeliverableReminder guard updates with sta
   const userEditedFireAt = "2026-02-01T12:00:00.000Z";
   const recState: RowState = { id: recRow.id, status: "pending", fire_at: userEditedFireAt };
   const recCtx = makeFakeDbCtx(recState);
-  const recRes = await applyDispatchResult(recCtx as never, recRow, false, recCtx.db as never);
+  const recRes = await applyDispatchResult(recCtx.ctx, recRow, false, recCtx.db);
   assert.equal(recRes.updated, 0);
   assert.equal(recState.fire_at, userEditedFireAt);
 
   // Matching pending recurring reminder updates fire_at
   recState.fire_at = recRow.fire_at;
-  const recOk = await applyDispatchResult(recCtx as never, recRow, false, recCtx.db as never);
+  const recOk = await applyDispatchResult(recCtx.ctx, recRow, false, recCtx.db);
   assert.equal(recOk.updated, 1);
   assert.equal(recOk.recurring, true);
   assert.ok(recOk.nextFireAt);
@@ -882,11 +1015,11 @@ test("startReminderScheduler retains retry state and queues pending DB update wh
     doneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => nowMs,
     fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
       ticks += 1;
@@ -972,16 +1105,16 @@ test("startReminderScheduler does not count or log delivered/skipped when condit
     doneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: (...args: unknown[]) => { infos.push(args); },
       warn: (...args: unknown[]) => { warns.push(args); },
       error: () => undefined,
     },
-  };
+  });
 
-  const timer = startReminderScheduler(ctx as never, 10, undefined, {
+  const timer = startReminderScheduler(ctx, 10, undefined, {
     now: () => nowMs,
     fetchDuePending: async () => {
       ticks += 1;
@@ -1066,7 +1199,7 @@ test("startReminderScheduler stop waits for active tick, skips remaining rows, a
     releaseFirstSend = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -1076,9 +1209,9 @@ test("startReminderScheduler stop waits for active tick, skips remaining rows, a
       },
       error: () => undefined,
     },
-  };
+  });
 
-  const scheduler = startReminderScheduler(ctx as never, 10, undefined, {
+  const scheduler = startReminderScheduler(ctx, 10, undefined, {
     now: () => Date.parse("2026-01-01T00:05:00.000Z"),
     fetchDuePending: async () => [row1, row2],
     getReminderRowById: async (_ctx, id) => (id === row1.id ? row1 : id === row2.id ? row2 : null),
@@ -1133,7 +1266,7 @@ test("startReminderScheduler stop warns and proceeds when active tick exceeds ti
     releaseSend = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -1142,9 +1275,9 @@ test("startReminderScheduler stop warns and proceeds when active tick exceeds ti
       },
       error: () => undefined,
     },
-  };
+  });
 
-  const scheduler = startReminderScheduler(ctx as never, 10, undefined, {
+  const scheduler = startReminderScheduler(ctx, 10, undefined, {
     now: () => Date.parse("2026-01-01T00:05:00.000Z"),
     fetchDuePending: async () => [row],
     getReminderRowById: async () => row,
@@ -1181,7 +1314,7 @@ test("sendReminderHubMessage skips DM fallback on transient channel errors (5xx,
 
   for (const err of transientErrors) {
     let dmFetchCalled = false;
-    const ctx = {
+    const ctx = createSendContext({
       client: {
         guilds: { fetch: async () => ({ id: "guild-1" }) },
         channels: {
@@ -1201,8 +1334,8 @@ test("sendReminderHubMessage skips DM fallback on transient channel errors (5xx,
           },
         },
       },
-    };
-    const result = await sendReminderHubMessage(ctx as never, row);
+    });
+    const result = await sendReminderHubMessage(ctx, row);
     assert.equal(result.delivered, false);
     assert.equal(result.permanent, false);
     assert.equal(result.channelError, err);
@@ -1212,7 +1345,7 @@ test("sendReminderHubMessage skips DM fallback on transient channel errors (5xx,
 
   // 10004 Unknown Guild still falls back to DM
   let dmSentForUnknownGuild = false;
-  const ctxUnknownGuild = {
+  const ctxUnknownGuild = createSendContext({
     client: {
       guilds: {
         fetch: async () => {
@@ -1228,8 +1361,8 @@ test("sendReminderHubMessage skips DM fallback on transient channel errors (5xx,
         }),
       },
     },
-  };
-  const unknownGuildRes = await sendReminderHubMessage(ctxUnknownGuild as never, row);
+  });
+  const unknownGuildRes = await sendReminderHubMessage(ctxUnknownGuild, row);
   assert.deepEqual(unknownGuildRes, { delivered: true, via: "dm" });
   assert.equal(dmSentForUnknownGuild, true);
 });
@@ -1243,7 +1376,7 @@ test("isRecurringReminder and applyDispatchResult treat negative, zero, non-fini
     body: `body-${id}`,
     fire_at: "2026-01-01T00:00:00.000Z",
     status: "pending",
-    data: { ev_type: "reminder", title: `title-${id}`, recurrence } as never,
+    data: { ev_type: "reminder", title: `title-${id}`, recurrence },
     created_at: new Date("2026-01-01T00:00:00.000Z"),
   });
 
@@ -1262,20 +1395,10 @@ test("isRecurringReminder and applyDispatchResult treat negative, zero, non-fini
     makeRowWithRawRecurrence("r-apply-nonnum", { interval_sec: "not-a-number" }),
   ]) {
     let patched: Record<string, unknown> | undefined;
-    const fakeDb = {
-      updateTable: () => {
-        const builder = {
-          set: (values: Record<string, unknown>) => {
-            patched = values;
-            return builder;
-          },
-          where: () => builder,
-          executeTakeFirst: async () => ({ numUpdatedRows: 1n }),
-        };
-        return builder;
-      },
-    };
-    const res = await applyDispatchResult({} as never, invalidRow, false, fakeDb as never);
+    const fakeDb = createUpdateOnlyDb((values) => {
+      patched = values;
+    });
+    const res = await applyDispatchResult(createReminderContext(), invalidRow, false, fakeDb);
     assert.equal(res.recurring, false);
     assert.equal(res.nextFireAt, null);
     assert.deepEqual(patched, { status: "fired" });
@@ -1299,7 +1422,7 @@ test("startReminderScheduler applies 24h retry window for 1d-old single reminder
       doneResolve = resolve;
     });
 
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -1308,9 +1431,9 @@ test("startReminderScheduler applies 24h retry window for 1d-old single reminder
         },
         error: () => undefined,
       },
-    };
+    });
 
-    const timer = startReminderScheduler(ctx as never, 10, undefined, {
+    const timer = startReminderScheduler(ctx, 10, undefined, {
       now: () => nowMs,
       fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
         if (row.status !== "pending") return [];
@@ -1374,7 +1497,7 @@ test("startReminderScheduler applies 24h retry window for 1d-old single reminder
       doneResolve = resolve;
     });
 
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -1384,9 +1507,9 @@ test("startReminderScheduler applies 24h retry window for 1d-old single reminder
         },
         error: () => undefined,
       },
-    };
+    });
 
-    const timer = startReminderScheduler(ctx as never, 10, undefined, {
+    const timer = startReminderScheduler(ctx, 10, undefined, {
       now: () => nowMs,
       fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
         if (row.status !== "pending") return [];
@@ -1448,7 +1571,7 @@ test("startReminderScheduler does not call sendReminder if stop() is called befo
     releaseReload = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -1457,9 +1580,9 @@ test("startReminderScheduler does not call sendReminder if stop() is called befo
       },
       error: () => undefined,
     },
-  };
+  });
 
-  const scheduler = startReminderScheduler(ctx as never, 10, undefined, {
+  const scheduler = startReminderScheduler(ctx, 10, undefined, {
     now: () => Date.parse("2026-01-01T00:05:00.000Z"),
     fetchDuePending: async () => [row],
     getReminderRowById: async () => {
@@ -1513,11 +1636,11 @@ test("startReminderScheduler preserves future saved nextFireAt on retry, and rec
       doneResolve = resolve;
     });
 
-    const ctx = {
+    const ctx = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
+    });
 
-    const timer = startReminderScheduler(ctx as never, 10, undefined, {
+    const timer = startReminderScheduler(ctx, 10, undefined, {
       now: () => nowMs,
       fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
         ticks += 1;
@@ -1566,11 +1689,11 @@ test("startReminderScheduler preserves future saved nextFireAt on retry, and rec
       doneResolve = resolve;
     });
 
-    const ctx = {
+    const ctx = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
+    });
 
-    const timer = startReminderScheduler(ctx as never, 10, undefined, {
+    const timer = startReminderScheduler(ctx, 10, undefined, {
       now: () => nowMs,
       fetchDuePending: async (_ctx, _nowIso, _limit, excludeIds = []) => {
         ticks += 1;
@@ -1616,10 +1739,10 @@ test("startReminderScheduler preserves future saved nextFireAt on retry, and rec
     const done = new Promise<void>((resolve) => {
       doneResolve = resolve;
     });
-    const ctx = {
+    const ctx = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
-    const timer = startReminderScheduler(ctx as never, 10, undefined, {
+    });
+    const timer = startReminderScheduler(ctx, 10, undefined, {
       now: () => Date.parse("2026-01-01T02:05:00.000Z"),
       fetchDuePending: async () => {
         doneResolve();
@@ -1649,20 +1772,10 @@ test("applyDispatchResult uses fixedNextFireAt when provided", async () => {
   const recRow = makeReminderRow("rem-fixed-next-db", "ch-1", { interval_sec: 3600 }, "2026-01-01T00:00:00.000Z");
   const fixedIso = "2026-01-01T01:05:00.000Z";
   let patched: Record<string, unknown> | undefined;
-  const fakeDb = {
-    updateTable: () => {
-      const builder = {
-        set: (values: Record<string, unknown>) => {
-          patched = values;
-          return builder;
-        },
-        where: () => builder,
-        executeTakeFirst: async () => ({ numUpdatedRows: 1n }),
-      };
-      return builder;
-    },
-  };
-  const res = await applyDispatchResult({} as never, recRow, true, fakeDb as never, fixedIso);
+  const fakeDb = createUpdateOnlyDb((values) => {
+    patched = values;
+  });
+  const res = await applyDispatchResult(createReminderContext(), recRow, true, fakeDb, fixedIso);
   assert.equal(res.updated, 1);
   assert.equal(res.recurring, true);
   assert.equal(res.nextFireAt, fixedIso);
@@ -1670,9 +1783,9 @@ test("applyDispatchResult uses fixedNextFireAt when provided", async () => {
 });
 
 test("reminder edit, channel change, and delete handlers defer before waiting on dispatch lock", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
   // 1. Delete handler waits on dispatch lock after deferUpdate
   {
@@ -1696,7 +1809,7 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
 
     await lockEntered;
 
-    const interaction = {
+    const interaction = createButtonInteraction({
       customId: `rem_manage_delete:${rowId}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -1706,9 +1819,9 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
       editReply: async () => {
         events.push("editReply");
       },
-    };
+    });
 
-    const handlerPromise = handleReminderHubButton(interaction as never, ctx as never, {
+    const handlerPromise = handleReminderHubButton(interaction, ctx, {
       getActiveForAuthor: async () => ({
         id: rowId,
         ev_type: "reminder",
@@ -1776,7 +1889,7 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
       isThread: () => false,
       permissionsFor: () => ({ has: () => true }),
     };
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${rowId}`,
       guild: {
         id: "guild-1",
@@ -1791,9 +1904,9 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
       editReply: async () => {
         events.push("editReply");
       },
-    };
+    });
 
-    const handlerPromise = handleReminderHubChannelSelect(interaction as never, ctx as never, {
+    const handlerPromise = handleReminderHubChannelSelect(interaction, ctx, {
       getActiveForAuthor: async () => view,
       updateReminderHubChannel: async () => {
         events.push("updateChannel");
@@ -1856,7 +1969,7 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
       isTextBased: () => true,
       isSendable: () => true,
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${rowId}:${Date.parse(view.fire_at)}`,
       guild: {
         id: "guild-1",
@@ -1875,9 +1988,9 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
       editReply: async () => {
         events.push("editReply");
       },
-    };
+    });
 
-    const handlerPromise = handleReminderHubModal(interaction as never, ctx as never, {
+    const handlerPromise = handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => view,
       updateReminderHubContentAndChannel: async () => {
         events.push("updateContentAndChannel");
@@ -1902,9 +2015,9 @@ test("reminder edit, channel change, and delete handlers defer before waiting on
 });
 
 test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user leaves due_at unchanged, and applies user due_at when changed", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const modalFireAt = "2026-01-01T00:00:00.000Z";
   const advancedFireAt = "2026-01-01T01:00:00.000Z";
   const userChangedFireAt = "2026-01-01T03:30:00.000Z";
@@ -1927,7 +2040,7 @@ test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user
       recurrence: "1h",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${rowId}:${Date.parse(modalFireAt)}`,
       guild: {
         id: "guild-1",
@@ -1940,9 +2053,9 @@ test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user
       fields: { getTextInputValue: (key: string) => fieldsMap[key] ?? "" },
       deferReply: async () => undefined,
       editReply: async () => undefined,
-    };
+    });
 
-    await handleReminderHubModal(interaction as never, ctx as never, {
+    await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => ({
         id: rowId,
         ev_type: "reminder",
@@ -1976,7 +2089,7 @@ test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user
       recurrence: "1h",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${rowId}:${Date.parse(modalFireAt)}`,
       guild: {
         id: "guild-1",
@@ -1989,9 +2102,9 @@ test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user
       fields: { getTextInputValue: (key: string) => fieldsMap[key] ?? "" },
       deferReply: async () => undefined,
       editReply: async () => undefined,
-    };
+    });
 
-    await handleReminderHubModal(interaction as never, ctx as never, {
+    await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => ({
         id: rowId,
         ev_type: "reminder",
@@ -2016,9 +2129,9 @@ test("handleReminderHubModal edit preserves scheduler-advanced fire_at when user
 });
 
 test("handleReminderHubModal rejects channels outside guild or non-sendable, and sendReminderHubMessage treats cross-guild channel as CHANNEL_NOT_SENDABLE", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const nonSendableChannel = {
     id: "777777",
     guildId: "guild-1",
@@ -2044,7 +2157,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
       recurrence: "",
       channel_id: badChannelId,
     };
-    const editInteraction = {
+    const editInteraction = createModalInteraction({
       customId: "rem_manage_edit_modal:rem-bad-ch:1767225600000",
       guild: {
         id: "guild-1",
@@ -2068,8 +2181,8 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
         editOrder.push("editReply");
         editReplies.push(payload);
       },
-    };
-    await handleReminderHubModal(editInteraction as never, ctx as never, {
+    });
+    await handleReminderHubModal(editInteraction, ctx, {
       getActiveForAuthor: async () => ({
         id: "rem-bad-ch",
         ev_type: "reminder",
@@ -2097,7 +2210,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
     // Create modal must also deferReply before fetching channel, then reject via editReply
     const createOrder: string[] = [];
     const createReplies: unknown[] = [];
-    const createInteraction = {
+    const createInteraction = createModalInteraction({
       customId: "reminder_modal:reminder",
       guild: {
         id: "guild-1",
@@ -2121,8 +2234,8 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
         createOrder.push("editReply");
         createReplies.push(payload);
       },
-    };
-    await handleReminderHubModal(createInteraction as never, ctx as never);
+    });
+    await handleReminderHubModal(createInteraction, ctx);
     assert.equal(createReplies.length, 1);
     assert.match(JSON.stringify(createReplies[0]), /このサーバー内の送信可能なテキストチャンネル/);
     if (badChannelId === "111111") {
@@ -2141,7 +2254,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
       recurrence: "",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: "rem_manage_edit_modal:rem-same-ch:1767225600000",
       guild: {
         id: "guild-1",
@@ -2156,7 +2269,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     const currentView = {
       id: "rem-same-ch",
       ev_type: "reminder" as const,
@@ -2168,7 +2281,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
       status: "pending",
       recurrence_json: null,
     };
-    await handleReminderHubModal(interaction as never, ctx as never, {
+    await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => currentView,
       updateReminderHubContentAndChannel: async () => {
         contentUpdated = true;
@@ -2183,7 +2296,7 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
   // sendReminderHubMessage must reject cross-guild channel as StructuralReminderDeliveryError(CHANNEL_NOT_SENDABLE)
   const row = makeReminderRow("rem-cross-guild", "888888");
   let foreignSendCalled = false;
-  const ctxForeign = {
+  const ctxForeign = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -2204,8 +2317,8 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
         }),
       },
     },
-  };
-  const result = await sendReminderHubMessage(ctxForeign as never, row);
+  });
+  const result = await sendReminderHubMessage(ctxForeign, row);
   assert.equal(foreignSendCalled, false);
   assert.equal(result.delivered, false);
   assert.equal(result.permanent, true);
@@ -2214,9 +2327,9 @@ test("handleReminderHubModal rejects channels outside guild or non-sendable, and
 });
 
 test("handleReminderHubModal edit applies pending dispatch update first, and aborts without saving if pending apply fails", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
 
   // Case 1: Single reminder has pending delivered DB update -> applied first -> becomes fired -> edit reports already processed and does not overwrite
   {
@@ -2232,7 +2345,7 @@ test("handleReminderHubModal edit applies pending dispatch update first, and abo
       recurrence: "",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${row.id}:${Date.parse(row.fire_at)}`,
       guild: { id: "guild-1", channels: { cache: new Map(), fetch: async () => null } },
       user: { id: "user-1" },
@@ -2241,9 +2354,9 @@ test("handleReminderHubModal edit applies pending dispatch update first, and abo
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubModal(interaction as never, ctx as never, {
+      await handleReminderHubModal(interaction, ctx, {
         now: () => Date.parse("2026-01-01T00:01:00.000Z"),
         getActiveForAuthor: async () =>
           dbStatus === "pending"
@@ -2290,7 +2403,7 @@ test("handleReminderHubModal edit applies pending dispatch update first, and abo
       recurrence: "1h",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${row.id}:${Date.parse(row.fire_at)}`,
       guild: { id: "guild-1", channels: { cache: new Map(), fetch: async () => null } },
       user: { id: "user-1" },
@@ -2299,9 +2412,9 @@ test("handleReminderHubModal edit applies pending dispatch update first, and abo
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubModal(interaction as never, ctx as never, {
+      await handleReminderHubModal(interaction, ctx, {
         now: () => Date.parse("2026-01-01T00:05:00.000Z"),
         getActiveForAuthor: async () => ({
           id: row.id,
@@ -2334,7 +2447,7 @@ test("handleReminderHubModal edit applies pending dispatch update first, and abo
 
 test("delete, manual post, and channel change handlers catch DB errors after deferUpdate and recover with V2 editReply or ephemeral followUp", async () => {
   const loggedErrors: unknown[][] = [];
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -2343,7 +2456,7 @@ test("delete, manual post, and channel change handlers catch DB errors after def
         loggedErrors.push(args);
       },
     },
-  };
+  });
 
   // 1. Delete button DB error -> refreshes list and V2 editReply with existing rows + error notice
   {
@@ -2360,7 +2473,7 @@ test("delete, manual post, and channel change handlers catch DB errors after def
       status: "pending",
       recurrence_json: null,
     };
-    const interaction = {
+    const interaction = createButtonInteraction({
       customId: "rem_manage_delete:rem-err-del",
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -2371,8 +2484,8 @@ test("delete, manual post, and channel change handlers catch DB errors after def
       followUp: async (payload: unknown) => {
         followUps.push(payload);
       },
-    };
-    const handled = await handleReminderHubButton(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubButton(interaction, ctx, {
       getActiveForAuthor: async () => existingRow,
       cancelReminderForAuthor: async () => {
         throw new Error("db write failed");
@@ -2393,7 +2506,7 @@ test("delete, manual post, and channel change handlers catch DB errors after def
     const editReplies: unknown[] = [];
     const followUps: unknown[] = [];
     let getRowCalls = 0;
-    const interaction = {
+    const interaction = createButtonInteraction({
       customId: `rem_manage_post:${row.id}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -2404,8 +2517,8 @@ test("delete, manual post, and channel change handlers catch DB errors after def
       followUp: async (payload: unknown) => {
         followUps.push(payload);
       },
-    };
-    const handled = await handleReminderHubButton(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubButton(interaction, ctx, {
       getReminderRowForAuthor: async () => {
         getRowCalls += 1;
         if (getRowCalls === 1) return row;
@@ -2426,7 +2539,7 @@ test("delete, manual post, and channel change handlers catch DB errors after def
     const row = makeReminderRow("rem-err-post-edit-fail", "123");
     const followUps: unknown[] = [];
     let getRowCalls = 0;
-    const interaction = {
+    const interaction = createButtonInteraction({
       customId: `rem_manage_post:${row.id}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -2437,8 +2550,8 @@ test("delete, manual post, and channel change handlers catch DB errors after def
       followUp: async (payload: unknown) => {
         followUps.push(payload);
       },
-    };
-    const handled = await handleReminderHubButton(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubButton(interaction, ctx, {
       getReminderRowForAuthor: async () => {
         getRowCalls += 1;
         if (getRowCalls === 1) return row;
@@ -2473,7 +2586,7 @@ test("delete, manual post, and channel change handlers catch DB errors after def
       isThread: () => false,
       permissionsFor: () => ({ has: () => true }),
     };
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: "rem_manage_channel_pick:rem-err-ch",
       guild: {
         id: "guild-1",
@@ -2487,8 +2600,8 @@ test("delete, manual post, and channel change handlers catch DB errors after def
         editReplies.push(payload);
       },
       followUp: async () => undefined,
-    };
-    const handled = await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubChannelSelect(interaction, ctx, {
       getActiveForAuthor: async () => existingTodo,
       updateReminderHubChannel: async () => {
         throw new Error("db update failed");
@@ -2519,10 +2632,10 @@ test("rem_manage_post skips sending as already_processed when recurring fire_at 
   let sendCount = 0;
   const editReplies: unknown[] = [];
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
-  const interaction = {
+  });
+  const interaction = createButtonInteraction({
     customId: `rem_manage_post:${initialRow.id}`,
     guild: { id: "guild-1" },
     user: { id: "user-1" },
@@ -2530,9 +2643,9 @@ test("rem_manage_post skips sending as already_processed when recurring fire_at 
     editReply: async (payload: unknown) => {
       editReplies.push(payload);
     },
-  };
+  });
 
-  await handleReminderHubButton(interaction as never, ctx as never, {
+  await handleReminderHubButton(interaction, ctx, {
     getReminderRowForAuthor: async () => {
       getRowCalls += 1;
       return getRowCalls === 1 ? initialRow : advancedRow;
@@ -2570,7 +2683,7 @@ test("sendReminderHubMessage falls back to DM on non-transient DiscordAPIError 4
 
   // 1. 50083 -> DM fallback succeeds
   let dmSent = false;
-  const ctxDmOk = {
+  const ctxDmOk = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -2591,8 +2704,8 @@ test("sendReminderHubMessage falls back to DM on non-transient DiscordAPIError 4
         }),
       },
     },
-  };
-  const dmOkResult = await sendReminderHubMessage(ctxDmOk as never, row);
+  });
+  const dmOkResult = await sendReminderHubMessage(ctxDmOk, row);
   assert.deepEqual(dmOkResult, { delivered: true, via: "dm" });
   assert.equal(dmSent, true);
 
@@ -2603,7 +2716,7 @@ test("sendReminderHubMessage falls back to DM on non-transient DiscordAPIError 4
     code: 50_007,
     status: 403,
   });
-  const ctxDmFail = {
+  const ctxDmFail = createSendContext({
     client: {
       guilds: { fetch: async () => ({ id: "guild-1" }) },
       channels: {
@@ -2625,8 +2738,8 @@ test("sendReminderHubMessage falls back to DM on non-transient DiscordAPIError 4
         }),
       },
     },
-  };
-  const dmFailResult = await sendReminderHubMessage(ctxDmFail as never, row);
+  });
+  const dmFailResult = await sendReminderHubMessage(ctxDmFail, row);
   assert.equal(dmAttempted, true);
   assert.equal(dmFailResult.delivered, false);
   assert.equal(dmFailResult.channelError, archivedThreadErr);
@@ -2664,7 +2777,7 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
   {
     const loggedErrors: unknown[][] = [];
     const editReplies: unknown[] = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -2673,8 +2786,8 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
           loggedErrors.push(args);
         },
       },
-    };
-    const interaction = {
+    });
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${currentView.id}:${Date.parse(currentView.fire_at)}`,
       guild: {
         id: "guild-1",
@@ -2686,8 +2799,8 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
-    const handled = await handleReminderHubModal(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => currentView,
       updateReminderHubContentAndChannel: async () => {
         throw new Error("db write failed during edit");
@@ -2703,7 +2816,7 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
   // Case 2: Both DB error and editReply fail -> does not throw, logs both errors
   {
     const loggedErrors: unknown[][] = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -2712,8 +2825,8 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
           loggedErrors.push(args);
         },
       },
-    };
-    const interaction = {
+    });
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${currentView.id}:${Date.parse(currentView.fire_at)}`,
       guild: {
         id: "guild-1",
@@ -2725,9 +2838,9 @@ test("handleReminderHubModal edit catches errors after deferReply, replies with 
       editReply: async () => {
         throw new Error("editReply failed");
       },
-    };
+    });
     let getActiveCalls = 0;
-    const handled = await handleReminderHubModal(interaction as never, ctx as never, {
+    const handled = await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => {
         getActiveCalls += 1;
         if (getActiveCalls === 1) return currentView;
@@ -2748,7 +2861,7 @@ test("rem_manage_post and startReminderScheduler leave dmError undefined when se
   {
     const row = makeReminderRow("rem-manual-throw", "ch-1");
     const errorMetas: Array<Record<string, unknown>> = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -2757,16 +2870,16 @@ test("rem_manage_post and startReminderScheduler leave dmError undefined when se
           errorMetas.push(meta);
         },
       },
-    };
-    const interaction = {
+    });
+    const interaction = createButtonInteraction({
       customId: `rem_manage_post:${row.id}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
       deferUpdate: async () => undefined,
       editReply: async () => undefined,
-    };
+    });
 
-    await handleReminderHubButton(interaction as never, ctx as never, {
+    await handleReminderHubButton(interaction, ctx, {
       getReminderRowForAuthor: async () => row,
       sendReminderHubMessage: async () => {
         throw thrownErr;
@@ -2788,7 +2901,7 @@ test("rem_manage_post and startReminderScheduler leave dmError undefined when se
     const loggedDone = new Promise<void>((resolve) => {
       loggedResolve = resolve;
     });
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -2798,9 +2911,9 @@ test("rem_manage_post and startReminderScheduler leave dmError undefined when se
           loggedResolve();
         },
       },
-    };
+    });
     let fetched = false;
-    const scheduler = startReminderScheduler(ctx as never, 10, undefined, {
+    const scheduler = startReminderScheduler(ctx, 10, undefined, {
       now: () => Date.parse("2026-01-01T00:05:00.000Z"),
       fetchDuePending: async () => {
         if (fetched) return [];
@@ -2841,7 +2954,7 @@ test("startReminderScheduler skips recurring reminder on permanent failure witho
     doneResolve = resolve;
   });
 
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: (...args: unknown[]) => {
         debugs.push(args);
@@ -2852,9 +2965,9 @@ test("startReminderScheduler skips recurring reminder on permanent failure witho
       },
       error: () => undefined,
     },
-  };
+  });
 
-  const scheduler = startReminderScheduler(ctx as never, 10, undefined, {
+  const scheduler = startReminderScheduler(ctx, 10, undefined, {
     now: () => nowMs,
     fetchDuePending: async () => {
       phase += 1;
@@ -2918,14 +3031,14 @@ test("startReminderScheduler skips recurring reminder on permanent failure witho
     assert.equal(hasRecurringPermanentSkipWarned(row.id), true);
 
     // Deleting the reminder via manage button clears the warned flag
-    const deleteInteraction = {
+    const deleteInteraction = createButtonInteraction({
       customId: `rem_manage_delete:${row.id}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
       deferUpdate: async () => undefined,
       editReply: async () => undefined,
-    };
-    await handleReminderHubButton(deleteInteraction as never, ctx as never, {
+    });
+    await handleReminderHubButton(deleteInteraction, ctx, {
       getActiveForAuthor: async () => ({
         id: row.id,
         ev_type: "reminder",
@@ -2950,7 +3063,7 @@ test("startReminderScheduler skips recurring reminder on permanent failure witho
 
 test("handleReminderHubModal rejects legacy edit modal customId without fire_at, and rem_manage_edit replies with error instead of opening modal when customId exceeds 100 chars", async () => {
   const loggedErrors: unknown[][] = [];
-  const ctx = {
+  const ctx = createReminderContext({
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -2959,21 +3072,21 @@ test("handleReminderHubModal rejects legacy edit modal customId without fire_at,
         loggedErrors.push(args);
       },
     },
-  };
+  });
 
   // 1. Legacy edit modal customId (without fire_at) is rejected without saving
   {
     let saved = false;
     const replies: unknown[] = [];
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: "rem_manage_edit_modal:rem-legacy-id",
       guild: { id: "guild-1" },
       user: { id: "user-1" },
       reply: async (payload: unknown) => {
         replies.push(payload);
       },
-    };
-    const handled = await handleReminderHubModal(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubModal(interaction, ctx, {
       getActiveForAuthor: async () => {
         throw new Error("should not query DB for legacy modal customId");
       },
@@ -2996,7 +3109,7 @@ test("handleReminderHubModal rejects legacy edit modal customId without fire_at,
     let showModalCalled = false;
     const replies: unknown[] = [];
     const oversizedRowId = "r".repeat(80);
-    const buttonInteraction = {
+    const buttonInteraction = createButtonInteraction({
       customId: `rem_manage_edit:${oversizedRowId}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -3006,8 +3119,8 @@ test("handleReminderHubModal rejects legacy edit modal customId without fire_at,
       reply: async (payload: unknown) => {
         replies.push(payload);
       },
-    };
-    const handled = await handleReminderHubButton(buttonInteraction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubButton(buttonInteraction, ctx, {
       getActiveForAuthor: async () => ({
         id: oversizedRowId,
         ev_type: "reminder",
@@ -3041,9 +3154,9 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
 
   // 1. Standard channel missing SendMessages -> rejected on both create and edit
   {
-    const ctx = {
+    const ctx = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
+    });
     const ch = {
       id: "555555",
       guildId: "guild-1",
@@ -3061,7 +3174,7 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
     let created = false;
     const createReplies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild,
         user: { id: "user-1" },
@@ -3070,8 +3183,8 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
         editReply: async (p: unknown) => {
           createReplies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         createReminderHubEntry: async () => {
           created = true;
@@ -3085,7 +3198,7 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
     let updated = false;
     const editReplies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "rem_manage_edit_modal:rem-perm-edit:1767225600000",
         guild,
         user: { id: "user-1" },
@@ -3094,8 +3207,8 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
         editReply: async (p: unknown) => {
           editReplies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => ({
           id: "rem-perm-edit",
@@ -3120,9 +3233,9 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
 
   // 2. Thread channel checks SendMessagesInThreads (not SendMessages)
   {
-    const ctx = {
+    const ctx = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
+    });
     const threadCh = {
       id: "555555",
       guildId: "guild-1",
@@ -3135,7 +3248,7 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
     let created = false;
     const replies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild: {
           id: "guild-1",
@@ -3148,8 +3261,8 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
         editReply: async (p: unknown) => {
           replies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         createReminderHubEntry: async () => {
           created = true;
@@ -3172,13 +3285,13 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
       isThread: () => false,
       permissionsFor: () => makePerms([]),
     };
-    const ctxOkFetchMe = {
+    const ctxOkFetchMe = createReminderContext({
       log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-    };
+    });
     let createdOnFetchMe = false;
     const repliesFetchMe: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild: {
           id: "guild-1",
@@ -3197,8 +3310,8 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
         editReply: async (p: unknown) => {
           repliesFetchMe.push(p);
         },
-      } as never,
-      ctxOkFetchMe as never,
+      }),
+      ctxOkFetchMe,
       {
         createReminderHubEntry: async () => {
           createdOnFetchMe = true;
@@ -3214,7 +3327,7 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
     const warns: unknown[][] = [];
     let createdWhenFetchMeFails = false;
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild: {
           id: "guild-1",
@@ -3230,8 +3343,8 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
         fields: { getTextInputValue: (k: string) => fieldsMap[k] ?? "" },
         deferReply: async () => undefined,
         editReply: async () => undefined,
-      } as never,
-      {
+      }),
+      createReminderContext({
         log: {
           debug: () => undefined,
           info: () => undefined,
@@ -3240,7 +3353,7 @@ test("handleReminderHubModal checks bot channel permissions (including threads a
           },
           error: () => undefined,
         },
-      } as never,
+      }),
       {
         createReminderHubEntry: async () => {
           createdWhenFetchMeFails = true;
@@ -3282,7 +3395,7 @@ test("updateReminderHubContentAndChannel updates body, fire_at, data, and channe
   };
 
   const updated = await updateReminderHubContentAndChannel(
-    {} as never,
+    createReminderContext(),
     {
       guildId: "guild-1",
       authorId: "user-1",
@@ -3293,6 +3406,7 @@ test("updateReminderHubContentAndChannel updates body, fire_at, data, and channe
       recurrence: { interval_sec: 1800 },
       channelId: "ch-new",
     },
+    // Kysely の型を満たすには全クエリビルダーが必要なため、この処理が使う連鎖だけを持つ偽 DB を型で消して渡す。
     fakeDb as never,
   );
 
@@ -3309,9 +3423,9 @@ test("updateReminderHubContentAndChannel updates body, fire_at, data, and channe
 });
 
 test("rem_manage_channel_pick rejects unsendable or missing-permission channels without saving", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const current = {
     id: "rem-ch-perm",
     ev_type: "reminder" as const,
@@ -3335,7 +3449,7 @@ test("rem_manage_channel_pick rejects unsendable or missing-permission channels 
       isSendable: () => false,
     };
     const handled = await handleReminderHubChannelSelect(
-      {
+      createChannelSelectInteraction({
         customId: `rem_manage_channel_pick:${current.id}`,
         guild: {
           id: "guild-1",
@@ -3348,8 +3462,8 @@ test("rem_manage_channel_pick rejects unsendable or missing-permission channels 
         editReply: async (payload: unknown) => {
           editReplies.push(payload);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => current,
         updateReminderHubChannel: async () => {
@@ -3378,7 +3492,7 @@ test("rem_manage_channel_pick rejects unsendable or missing-permission channels 
       permissionsFor: () => ({ has: (flag: bigint) => flag === PermissionFlagsBits.ViewChannel }),
     };
     const handled = await handleReminderHubChannelSelect(
-      {
+      createChannelSelectInteraction({
         customId: `rem_manage_channel_pick:${current.id}`,
         guild: {
           id: "guild-1",
@@ -3391,8 +3505,8 @@ test("rem_manage_channel_pick rejects unsendable or missing-permission channels 
         editReply: async (payload: unknown) => {
           editReplies.push(payload);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => current,
         updateReminderHubChannel: async () => {
@@ -3410,9 +3524,9 @@ test("rem_manage_channel_pick rejects unsendable or missing-permission channels 
 });
 
 test("rem_manage_channel_pick applies pending dispatch update first, blocks when already sent or apply fails, and updates recurring when still pending", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const sendableCh = {
     id: "999999",
     guildId: "guild-1",
@@ -3434,7 +3548,7 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
     let dbStatus = "pending";
     let channelUpdated = false;
     const editReplies: unknown[] = [];
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${row.id}`,
       guild: makeGuild(),
       user: { id: "user-1" },
@@ -3443,9 +3557,9 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+      await handleReminderHubChannelSelect(interaction, ctx, {
         now: () => Date.parse("2026-01-01T00:01:00.000Z"),
         getActiveForAuthor: async () =>
           dbStatus === "pending"
@@ -3486,7 +3600,7 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
     recordPendingDispatchUpdate(row, false, "delivered", "2026-01-01T01:00:00.000Z");
     let channelUpdated = false;
     const editReplies: unknown[] = [];
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${row.id}`,
       guild: makeGuild(),
       user: { id: "user-1" },
@@ -3495,9 +3609,9 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+      await handleReminderHubChannelSelect(interaction, ctx, {
         now: () => Date.parse("2026-01-01T00:05:00.000Z"),
         getActiveForAuthor: async () => ({
           id: row.id,
@@ -3537,7 +3651,7 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
     let currentChannelId = "111111";
     let channelUpdated = false;
     const editReplies: unknown[] = [];
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${row.id}`,
       guild: makeGuild(),
       user: { id: "user-1" },
@@ -3546,9 +3660,9 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+      await handleReminderHubChannelSelect(interaction, ctx, {
         now: () => Date.parse("2026-01-01T00:05:00.000Z"),
         getActiveForAuthor: async () => ({
           id: row.id,
@@ -3585,15 +3699,15 @@ test("rem_manage_channel_pick applies pending dispatch update first, blocks when
 });
 
 test("rem_manage_edit opens modal with sentinel 0 when fire_at is unparseable, and modal submit with modalFireAtMs === 0 skips rewind check and uses user input", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const rowId = "rem-unparseable-fire-at";
 
   // 1. Edit button opens modal with customId ending in :0
   {
     let shownModal: { toJSON(): unknown } | null = null;
-    const buttonInteraction = {
+    const buttonInteraction = createButtonInteraction({
       customId: `rem_manage_edit:${rowId}`,
       guild: { id: "guild-1" },
       user: { id: "user-1" },
@@ -3603,8 +3717,8 @@ test("rem_manage_edit opens modal with sentinel 0 when fire_at is unparseable, a
       reply: async () => {
         throw new Error("should not reply with error for unparseable fire_at");
       },
-    };
-    const handled = await handleReminderHubButton(buttonInteraction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubButton(buttonInteraction, ctx, {
       getActiveForAuthor: async () => ({
         id: rowId,
         ev_type: "reminder",
@@ -3635,7 +3749,7 @@ test("rem_manage_edit opens modal with sentinel 0 when fire_at is unparseable, a
       channel_id: "999999",
     };
     const editReplies: unknown[] = [];
-    const modalInteraction = {
+    const modalInteraction = createModalInteraction({
       customId: `rem_manage_edit_modal:${rowId}:0`,
       guild: { id: "guild-1", channels: { cache: new Map(), fetch: async () => null } },
       user: { id: "user-1" },
@@ -3647,8 +3761,8 @@ test("rem_manage_edit opens modal with sentinel 0 when fire_at is unparseable, a
       reply: async () => {
         throw new Error("should not reject sentinel :0 as legacy customId");
       },
-    };
-    const handled = await handleReminderHubModal(modalInteraction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubModal(modalInteraction, ctx, {
       getActiveForAuthor: async () => ({
         id: rowId,
         ev_type: "reminder",
@@ -3675,9 +3789,9 @@ test("rem_manage_edit opens modal with sentinel 0 when fire_at is unparseable, a
 });
 
 test("channel change and edit modal clear recurringPermanentSkipWarned on success", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const sendableCh = {
     id: "999999",
     guildId: "guild-1",
@@ -3697,16 +3811,16 @@ test("channel change and edit modal clear recurringPermanentSkipWarned on succes
     const rowId = "rem-ch-clear-warn";
     markRecurringPermanentSkipWarned(rowId);
     let currentChannelId = "111111";
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${rowId}`,
       guild: makeGuild(),
       user: { id: "user-1" },
       values: ["999999"],
       deferUpdate: async () => undefined,
       editReply: async () => undefined,
-    };
+    });
     try {
-      await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+      await handleReminderHubChannelSelect(interaction, ctx, {
         getActiveForAuthor: async () => ({
           id: rowId,
           ev_type: "reminder",
@@ -3742,16 +3856,16 @@ test("channel change and edit modal clear recurringPermanentSkipWarned on succes
       recurrence: "1h",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${rowId}:${Date.parse(fireAt)}`,
       guild: makeGuild(),
       user: { id: "user-1" },
       fields: { getTextInputValue: (key: string) => fieldsMap[key] ?? "" },
       deferReply: async () => undefined,
       editReply: async () => undefined,
-    };
+    });
     try {
-      await handleReminderHubModal(interaction as never, ctx as never, {
+      await handleReminderHubModal(interaction, ctx, {
         getActiveForAuthor: async () => ({
           id: rowId,
           ev_type: "reminder",
@@ -3774,9 +3888,9 @@ test("channel change and edit modal clear recurringPermanentSkipWarned on succes
 });
 
 test("channel change and edit modal show cancelled notice when pending dispatch update action is cancel", async () => {
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const sendableCh = {
     id: "999999",
     guildId: "guild-1",
@@ -3798,7 +3912,7 @@ test("channel change and edit modal show cancelled notice when pending dispatch 
     let dbStatus = "pending";
     let channelUpdated = false;
     const editReplies: unknown[] = [];
-    const interaction = {
+    const interaction = createChannelSelectInteraction({
       customId: `rem_manage_channel_pick:${row.id}`,
       guild: makeGuild(),
       user: { id: "user-1" },
@@ -3807,9 +3921,9 @@ test("channel change and edit modal show cancelled notice when pending dispatch 
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubChannelSelect(interaction as never, ctx as never, {
+      await handleReminderHubChannelSelect(interaction, ctx, {
         getActiveForAuthor: async () =>
           dbStatus === "pending"
             ? {
@@ -3858,7 +3972,7 @@ test("channel change and edit modal show cancelled notice when pending dispatch 
       recurrence: "",
       channel_id: "999999",
     };
-    const interaction = {
+    const interaction = createModalInteraction({
       customId: `rem_manage_edit_modal:${row.id}:${Date.parse(row.fire_at)}`,
       guild: makeGuild(),
       user: { id: "user-1" },
@@ -3867,9 +3981,9 @@ test("channel change and edit modal show cancelled notice when pending dispatch 
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
+    });
     try {
-      await handleReminderHubModal(interaction as never, ctx as never, {
+      await handleReminderHubModal(interaction, ctx, {
         getActiveForAuthor: async () =>
           dbStatus === "pending"
             ? {
@@ -3972,7 +4086,7 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
 
   for (const tc of cases) {
     const warns: unknown[][] = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -3981,7 +4095,7 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
         },
         error: () => undefined,
       },
-    };
+    });
     const guild = {
       id: "guild-1",
       members: { me: { id: "bot-1" } },
@@ -3997,7 +4111,7 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
     let created = false;
     const createReplies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild,
         user: { id: "user-1" },
@@ -4006,8 +4120,8 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
         editReply: async (p: unknown) => {
           createReplies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         createReminderHubEntry: async () => {
           created = true;
@@ -4024,7 +4138,7 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
     let updated = false;
     const selectReplies: unknown[] = [];
     await handleReminderHubChannelSelect(
-      {
+      createChannelSelectInteraction({
         customId: "rem_manage_channel_pick:rem-fetch-err",
         guild,
         user: { id: "user-1" },
@@ -4033,8 +4147,8 @@ test("checkSendableGuildChannel classifies channel fetch errors into not_sendabl
         editReply: async (p: unknown) => {
           selectReplies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => ({
           id: "rem-fetch-err",
@@ -4079,7 +4193,7 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
   {
     const loggedErrors: unknown[][] = [];
     const editReplies: unknown[] = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -4088,8 +4202,8 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
           loggedErrors.push(args);
         },
       },
-    };
-    const interaction = {
+    });
+    const interaction = createModalInteraction({
       customId: "reminder_modal:reminder",
       guild: {
         id: "guild-1",
@@ -4101,8 +4215,8 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
       editReply: async (payload: unknown) => {
         editReplies.push(payload);
       },
-    };
-    const handled = await handleReminderHubModal(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubModal(interaction, ctx, {
       createReminderHubEntry: async () => {
         throw new Error("db insert failed");
       },
@@ -4116,7 +4230,7 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
   // Case 2: Both final editReply and fallback editReply fail -> does not throw, logs both errors
   {
     const loggedErrors: unknown[][] = [];
-    const ctx = {
+    const ctx = createReminderContext({
       log: {
         debug: () => undefined,
         info: () => undefined,
@@ -4125,8 +4239,8 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
           loggedErrors.push(args);
         },
       },
-    };
-    const interaction = {
+    });
+    const interaction = createModalInteraction({
       customId: "reminder_modal:reminder",
       guild: {
         id: "guild-1",
@@ -4138,8 +4252,8 @@ test("handleReminderHubModal create catches errors after deferReply, replies wit
       editReply: async () => {
         throw new Error("editReply failed");
       },
-    };
-    const handled = await handleReminderHubModal(interaction as never, ctx as never, {
+    });
+    const handled = await handleReminderHubModal(interaction, ctx, {
       createReminderHubEntry: async () => "created-id-1",
     });
     assert.equal(handled, true);
@@ -4179,9 +4293,9 @@ test("reminder create, edit, channel change, and manual post reject when actor l
       },
     };
   };
-  const ctx = {
+  const ctx = createReminderContext({
     log: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-  };
+  });
   const baseFields: Record<string, string> = {
     title: "title",
     body: "body",
@@ -4195,7 +4309,7 @@ test("reminder create, edit, channel change, and manual post reject when actor l
     let created = false;
     const replies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "reminder_modal:reminder",
         guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.ViewChannel]),
         user: { id: "user-1" },
@@ -4204,8 +4318,8 @@ test("reminder create, edit, channel change, and manual post reject when actor l
         editReply: async (p: unknown) => {
           replies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         createReminderHubEntry: async () => {
           created = true;
@@ -4222,7 +4336,7 @@ test("reminder create, edit, channel change, and manual post reject when actor l
     let updated = false;
     const replies: unknown[] = [];
     await handleReminderHubModal(
-      {
+      createModalInteraction({
         customId: "rem_manage_edit_modal:rem-edit-perm:1767225600000",
         guild: makeGuildWithActorPerms(
           "777777",
@@ -4235,8 +4349,8 @@ test("reminder create, edit, channel change, and manual post reject when actor l
         editReply: async (p: unknown) => {
           replies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => ({
           id: "rem-edit-perm",
@@ -4268,7 +4382,7 @@ test("reminder create, edit, channel change, and manual post reject when actor l
     let updated = false;
     const replies: unknown[] = [];
     await handleReminderHubChannelSelect(
-      {
+      createChannelSelectInteraction({
         customId: "rem_manage_channel_pick:rem-ch-perm",
         guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.SendMessages]),
         user: { id: "user-1" },
@@ -4277,8 +4391,8 @@ test("reminder create, edit, channel change, and manual post reject when actor l
         editReply: async (p: unknown) => {
           replies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getActiveForAuthor: async () => ({
           id: "rem-ch-perm",
@@ -4308,7 +4422,7 @@ test("reminder create, edit, channel change, and manual post reject when actor l
     const replies: unknown[] = [];
     const row = makeReminderRow("rem-post-perm", "777777");
     await handleReminderHubButton(
-      {
+      createButtonInteraction({
         customId: `rem_manage_post:${row.id}`,
         guild: makeGuildWithActorPerms("777777", [PermissionFlagsBits.ViewChannel]),
         user: { id: "user-1" },
@@ -4316,8 +4430,8 @@ test("reminder create, edit, channel change, and manual post reject when actor l
         editReply: async (p: unknown) => {
           replies.push(p);
         },
-      } as never,
-      ctx as never,
+      }),
+      ctx,
       {
         getReminderRowForAuthor: async () => row,
         getActiveForAuthor: async () => ({
