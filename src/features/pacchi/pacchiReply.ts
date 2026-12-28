@@ -3,12 +3,12 @@ import { sanitizeForReply } from "./pacchiFilters.js";
 import { BASE_REPLIES } from "./pacchiReplyData.js";
 import { WORD_REPLIES } from "./pacchiWordReplies.js";
 
-export const RATE_CONFIG: Record<PacchiRate, { chance: number; cooldownSeconds: number }> = {
-  silent: { chance: 0, cooldownSeconds: 60 },
-  low: { chance: 0.02, cooldownSeconds: 120 },
-  normal: { chance: 0.05, cooldownSeconds: 60 },
-  high: { chance: 0.1, cooldownSeconds: 30 },
-  unlimited: { chance: 1, cooldownSeconds: 0 },
+export const RATE_CONFIG: Record<PacchiRate, { cooldownSeconds: number }> = {
+  silent: { cooldownSeconds: 60 },
+  low: { cooldownSeconds: 120 },
+  normal: { cooldownSeconds: 60 },
+  high: { cooldownSeconds: 30 },
+  unlimited: { cooldownSeconds: 0 },
 };
 
 
