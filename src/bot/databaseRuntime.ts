@@ -17,6 +17,7 @@ import { applyPostgresMigrations, type PostgresMigration } from "../core/db/post
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
 import { ensurePostgresRuntimeUptimeSchema } from "./runtimeUptime.js";
 import { ensurePostgresAiHistorySchema } from "../features/ai/aiHistorySchema.js";
+import { ensurePostgresAiUserPromptSchema } from "../features/ai/aiUserPromptSchema.js";
 import { ensurePostgresAiProviderSchema, migratePostgresAiProviderGeminiSchema, migratePostgresAiProviderOpenRouterBudgetSchema, migratePostgresAiProviderOpenRouterSchema, PostgresAiProviderBudgetRepository, PostgresAiProviderSettingsRepository } from "../features/ai/postgresAiProviderRepository.js";
 import { AiProviderRouter } from "../features/ai/aiProviderRouter.js";
 import { ensurePostgresDetecterTimeoutRecordSchema, migratePostgresDetecterTimeoutBannedStatus, migratePostgresDetecterTimeoutNeedsRefresh } from "../features/detecter/detecterTimeoutRecordRepo.js";
@@ -176,6 +177,7 @@ async function createDatabaseRuntimeUnsafe(
     { version: 33, name: "model_tracker_releases", apply: migratePostgresModelTrackerReleases },
     { version: 34, name: "detecter_incidents_timeout_index", apply: migratePostgresDetecterIncidentsTimeoutIndex },
     { version: 35, name: "ai_provider_gemini", apply: (pool) => migratePostgresAiProviderGeminiSchema(pool, config.POSTGRES_MAIN_SCHEMA) },
+    { version: 37, name: "ai_user_prompts", apply: ensurePostgresAiUserPromptSchema },
   ]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [
     { version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema },

@@ -31,19 +31,18 @@ export async function optimizeUserPromptFromHistory(
   deps: OptimizeUserPromptDeps,
   guildId: string,
   userId: string,
-  resolvedUserName: string,
 ): Promise<void> {
   const uid = String(userId);
   if (optimizingUsers.has(uid)) return;
 
   optimizingUsers.add(uid);
   try {
-    const promptUpdatedAt = deps.promptStore.updatedAt(uid, resolvedUserName);
+    const promptUpdatedAt = await deps.promptStore.updatedAt(uid);
     const historyCountSincePrompt = await deps.historyStore.countSince(guildId, uid, promptUpdatedAt, "optimizer");
     if (!shouldOptimizePrompt(historyCountSincePrompt, deps.config)) return;
 
     const { resolved: basePrompt } = deps.promptStore.refreshBasePrompt();
-    const currentPrompt = deps.promptStore.load(uid, resolvedUserName);
+    const currentPrompt = await deps.promptStore.load(uid);
     const historyWindow = await deps.historyStore.loadWindowForOptimizer(
       guildId,
       uid,
@@ -87,7 +86,7 @@ export async function optimizeUserPromptFromHistory(
     });
 
     if (!String(optimized || "").trim()) return;
-    deps.promptStore.save(uid, resolvedUserName, optimized);
+    await deps.promptStore.save(uid, optimized);
   } catch (err) {
     deps.warn({ err: String(err) }, "prompt optimizer failed");
   } finally {
