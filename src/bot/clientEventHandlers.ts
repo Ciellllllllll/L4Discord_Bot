@@ -1,3 +1,4 @@
+import type { Message, PartialMessage } from "discord.js";
 import type { BotContext } from "./context.js";
 import type { createRuntimeResourceLifecycle } from "./runtimeLifecycle.js";
 import type { RuntimeHandlerHandle } from "./runtimeLifecycle.js";
@@ -180,8 +181,12 @@ export async function registerClientEventHandlers(
     }
   });
 
-  client.on("messageDelete", async (message) => {
-    void utilitiesBundle.expansions.onDelete(message).catch((err) => log.warn({ err }, "link expansion delete failed"));
+  // 削除された1件分の後処理。リンク展開は対象サーバー以外でも動くため、ログや返信予約の前に必ず実行する。
+  // 1件の失敗を記録して終えることで、一括削除の残りのメッセージの処理を止めない。
+  const handleDeletedMessage = async (message: Message | PartialMessage): Promise<void> => {
+    void utilitiesBundle.expansions.onDelete(message).catch((err) => {
+      log.warn({ err }, "link expansion delete failed");
+    });
     try {
       if (!message.guildId || message.guildId !== config.GUILD_ID) return;
       const messageLogOptions = await getMessageLogOptions(message.guildId);
@@ -190,13 +195,19 @@ export async function registerClientEventHandlers(
       await ingestMessageDeletePostgres(messageLogPgPool, target, messageLogOptions);
       archiveAttachmentsIfEnabled(target);
     } catch (err) {
-      log.error({ err }, "messageDelete");
+      log.error({ err, messageId: message.id }, "messageDelete");
     }
+  };
+
+  client.on("messageDelete", async (message) => {
+    await handleDeletedMessage(message);
   });
 
   client.on("messageDeleteBulk", async (messages) => {
-    await Promise.all([...messages.values()].map((message) =>
-      utilitiesBundle.expansions.onDelete(message).catch((err) => log.warn({ err }, "link expansion bulk delete failed"))));
+    // 最大100件をまとめて処理すると DB 接続を使い切るため、1件ずつ順番に処理する。
+    for (const message of messages.values()) {
+      await handleDeletedMessage(message);
+    }
   });
 
   client.on("messageReactionAdd", async (reaction, user) => {
