@@ -184,6 +184,11 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
           envs: BOT_IMAGE,RELEASE_SHA,RELEASE_TAG,GHCR_TOKEN
+          # 配備判定は最長 455 秒（420 秒 + 安定確認 35 秒）。失敗後は前の版へ戻し、
+          # 前の版に healthcheck があれば同じ最長 455 秒、無くても running 確認まで待つ。
+          # そこへイメージの取得、DB バックアップ、compose 操作を足しても収まるよう 30 分にする。
+          # ssh-action の command_timeout は Go の duration 形式（未指定は 10m）。
+          command_timeout: 30m
           script: |
             set -Eeuo pipefail
 
@@ -238,9 +243,6 @@ jobs:
             run_git checkout --force --detach "$RELEASE_SHA"
 
             image_env=/opt/L4_DiscordBot/.deploy-bot-image.env
-            printf 'BOT_IMAGE=%s\n' "$BOT_IMAGE" > "$image_env"
-            chmod 0644 "$image_env"
-
             docker_cli() {
               sudo /usr/bin/docker "$@"
             }
@@ -249,6 +251,18 @@ jobs:
             }
             # shellcheck source=scripts/deploy-bot-health.sh
             . scripts/deploy-bot-health.sh
+            # shellcheck source=scripts/deploy-bot-release.sh
+            . scripts/deploy-bot-release.sh
+
+            # 戻す先は、配備前に動いているコンテナのイメージだけから決める。
+            # 前回の配備が途中で止まっていても、HEAD や .deploy-bot-image.env の古い情報に引きずられない。
+            previous_image=
+            if ! previous_image=$(capture_previous_bot_image); then
+              previous_image=
+            fi
+
+            printf 'BOT_IMAGE=%s\n' "$BOT_IMAGE" > "$image_env"
+            chmod 0644 "$image_env"
 
             postgres_container=$(compose ps -q postgres)
             test -n "$postgres_container"
@@ -271,32 +285,23 @@ jobs:
             printf '%s\n' '#!/usr/bin/env bash' 'exec sudo /usr/bin/docker "$@"' > "$backup_bin_dir/docker"
             chmod 0700 "$backup_bin_dir/docker"
             # Bot が使う DB 名は scripts/postgres-backup.sh の databases と揃える。
-            if ! PATH="$backup_bin_dir:$PATH" POSTGRES_CONTAINER="$postgres_container" \
-              bash scripts/pre-deploy-db-backup.sh l4discord; then
+            backup_output=
+            if ! backup_output=$(PATH="$backup_bin_dir:$PATH" POSTGRES_CONTAINER="$postgres_container" \
+              bash scripts/pre-deploy-db-backup.sh l4discord); then
+              printf '%s\n' "$backup_output" >&2 || true
               echo 'Pre-deploy database backup failed; keeping the current bot running.' >&2
               exit 1
             fi
-
-            compose up -d --no-deps --force-recreate bot
-
-            # 配備の成否はコンテナの健康状態と状態で判定し、ログの文言では判定しない。
-            bot_container=$(compose ps -q bot || true)
-            bot_deployment_ok=false
-            if [ -n "$bot_container" ]; then
-              if wait_for_bot_healthy "$bot_container" "$BOT_IMAGE"; then
-                bot_deployment_ok=true
-              fi
-            else
-              echo 'Bot container was not found after compose up.' >&2
+            printf '%s\n' "$backup_output"
+            pre_deploy_backup_path=${backup_output#pre-deploy db backup: created }
+            if [ "$pre_deploy_backup_path" = "$backup_output" ]; then
+              pre_deploy_backup_path='(path was not reported)'
             fi
 
-            if ! compose ps; then
-              bot_deployment_ok=false
-            fi
-            if [ -n "$bot_container" ]; then
-              bot_logs=$(docker_cli logs "$bot_container" 2>&1 || true)
-              printf '%s\n' "$bot_logs" | tail -n 200
-            fi
-            if [ "$bot_deployment_ok" != true ]; then
+            # compose up の失敗も判定の失敗と同じく、前の版へ戻してジョブを失敗で終える。
+            if ! deploy_bot_release \
+              "$BOT_IMAGE" \
+              "$previous_image" \
+              "$pre_deploy_backup_path"; then
               exit 1
             fi
