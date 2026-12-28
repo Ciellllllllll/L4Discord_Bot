@@ -186,6 +186,10 @@ async function ensureAppealRecord(
   if (pending.appealId) {
     const existing = await getAppealById(ctx, pending.appealId);
     if (existing) {
+      // 審査メッセージを投稿済みなら、審査者が見ている内容とずれるため理由は更新しない。
+      if (!existing.review_message_id && !pending.reviewMessageId) {
+        await patchAppeal(ctx, existing.id, { appeal_reason: reason });
+      }
       return { id: existing.id, code: existing.code };
     }
   }

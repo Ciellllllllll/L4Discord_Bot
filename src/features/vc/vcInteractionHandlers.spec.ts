@@ -57,12 +57,8 @@ function createContext(calls: string[]) {
     log: { warn: (_obj: unknown, msg: string) => { calls.push(`warn:${msg}`); } },
     client: { user: { id: "bot-1" } },
     vcTemp: {
-      createTemporaryVc: async (
-        _guild: unknown,
-        opts: { afterChannelCreate?: (channelId: string) => Promise<void> },
-      ) => {
+      createTemporaryVc: async () => {
         calls.push("create");
-        await opts.afterChannelCreate?.("vc-new");
         return { ok: true as const, channelId: "vc-new", name: "[ゲーム]:新VC" };
       },
       isTrackedTemporaryVc: () => true,
@@ -84,8 +80,8 @@ void test("VC create modal defers before creating the channel and edits the defe
   assert.deepEqual(calls, [
     "defer",
     "create",
-    "nolog-write",
     "edit:VC [ゲーム]:新VC を作成しました",
+    "nolog-write",
     "fetchCreated",
   ]);
 });
@@ -99,20 +95,21 @@ void test("VC create modal keeps post-create setup running when the completion r
   assert.deepEqual(calls, [
     "defer",
     "create",
-    "nolog-write",
     "edit:VC [ゲーム]:新VC を作成しました",
     "warn:temporary VC create reply failed",
+    "nolog-write",
     "fetchCreated",
   ]);
 });
 
-void test("VC create modal excludes the channel from logging even when fetching the created channel fails", async () => {
+void test("VC create modal excludes the channel from logging before fetching it", async () => {
   const calls: string[] = [];
   const interaction = createModalInteraction(`${VC_NAME_MODAL_PREFIX}ゲーム`, "新VC", calls);
   const context = createContext(calls);
   await handleVcCreateModal(interaction as never, context as never);
-  assert.deepEqual(calls.filter((entry) => entry === "nolog-write").length, 1);
+  assert.equal(calls.filter((entry) => entry === "nolog-write").length, 1);
   assert.equal(calls.includes("fetchCreated"), true);
+  assert.ok(calls.indexOf("nolog-write") < calls.indexOf("fetchCreated"));
 });
 
 void test("VC rename modal defers before renaming and edits the deferred reply", async () => {

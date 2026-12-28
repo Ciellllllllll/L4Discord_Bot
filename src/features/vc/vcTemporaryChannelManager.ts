@@ -350,13 +350,7 @@ export class VcTemporaryChannelManager {
 
   async createTemporaryVc(
     guild: Guild,
-    opts: {
-      name: string;
-      creatorUserId: string;
-      creatorTag: string;
-      // 追跡を保存する前に、作成したチャンネルを使う主スキーマ側の初期設定を済ませる。
-      afterChannelCreate?: (channelId: string) => Promise<void>;
-    },
+    opts: { name: string; creatorUserId: string; creatorTag: string },
   ): Promise<
     | { ok: true; channelId: string; name: string }
     | { ok: false; error: VcCreatorErrorKey }
@@ -384,16 +378,6 @@ export class VcTemporaryChannelManager {
         createdAtMs,
         userEverJoined: false,
       });
-      try {
-        await opts.afterChannelCreate?.(vc.id);
-      } catch (err) {
-        this.activeVcs.delete(vc.id);
-        await vc.delete("一時VC 初期設定失敗のため補償削除").catch((deleteErr) => {
-          this.log.error({ err: deleteErr, channelId: vc.id }, "temporary VC compensation delete failed");
-        });
-        this.log.warn({ err, channelId: vc.id }, "temporary VC post-create setup failed; compensated created channel");
-        return { ok: false, error: "api_error" };
-      }
       try {
         await this.persistence.insertTracked({
           channelId: vc.id,

@@ -66,6 +66,7 @@ export async function patchAppeal(
     review_note: string | null;
     review_message_id: string | null;
     hold_thread_id: string | null;
+    appeal_reason: string | null;
   }>,
 ): Promise<void> {
   await ctx.ticketDb

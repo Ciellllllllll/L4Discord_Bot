@@ -4,22 +4,15 @@ import { ChannelType, type Guild } from "discord.js";
 import { VcTemporaryChannelManager } from "./vcTemporaryChannelManager.js";
 import type { VcTempPersistence } from "./vcTempPersistence.js";
 
-function createFixture(options: {
-  deleteFails?: boolean;
-  trackingDeleteFails?: boolean;
-  trackingInsertFails?: boolean;
-} = {}) {
+function createFixture(options: { deleteFails?: boolean; trackingDeleteFails?: boolean } = {}) {
   let deleted = false;
   let trackingDeleteCalls = 0;
-  let trackingInsertCalls = 0;
-  const events: string[] = [];
   const errors: unknown[][] = [];
   const created = {
     id: "temporary-vc",
     type: ChannelType.GuildVoice,
     delete: async () => {
       deleted = true;
-      events.push("delete");
       if (options.deleteFails) throw new Error("delete failed");
     },
   };
@@ -27,21 +20,13 @@ function createFixture(options: {
     id: "guild",
     channels: {
       cache: new Map([["base-vc", { id: "base-vc", type: ChannelType.GuildVoice, rawPosition: 1, parentId: null }]]),
-      create: async () => {
-        events.push("create");
-        return created;
-      },
+      create: async () => created,
     },
   } as unknown as Guild;
   const persistence = {
-    insertTracked: async () => {
-      trackingInsertCalls += 1;
-      events.push("insertTracked");
-      if (options.trackingInsertFails ?? true) throw new Error("database unavailable");
-    },
+    insertTracked: async () => { throw new Error("database unavailable"); },
     deleteTracked: async () => {
       trackingDeleteCalls += 1;
-      events.push("deleteTracked");
       if (options.trackingDeleteFails) throw new Error("tracking delete failed");
     },
   } as unknown as VcTempPersistence;
@@ -51,15 +36,7 @@ function createFixture(options: {
     {} as never,
     persistence,
   );
-  return {
-    manager,
-    guild,
-    events,
-    errors,
-    wasDeleted: () => deleted,
-    trackingInsertCalls: () => trackingInsertCalls,
-    trackingDeleteCalls: () => trackingDeleteCalls,
-  };
+  return { manager, guild, errors, wasDeleted: () => deleted, trackingDeleteCalls: () => trackingDeleteCalls };
 }
 
 test("createTemporaryVc compensates a tracking persistence failure", async () => {
@@ -85,39 +62,6 @@ test("createTemporaryVc logs Discord compensation deletion failures without reta
   await fixture.manager.createTemporaryVc(fixture.guild, { name: "テストVC", creatorUserId: "user", creatorTag: "user" });
   assert.equal(fixture.manager.isTrackedTemporaryVc("temporary-vc"), false);
   assert.equal(fixture.errors.length, 1);
-});
-
-test("createTemporaryVc completes post-create setup before persisting tracking", async () => {
-  const fixture = createFixture({ trackingInsertFails: false });
-  const result = await fixture.manager.createTemporaryVc(fixture.guild, {
-    name: "テストVC",
-    creatorUserId: "user",
-    creatorTag: "user",
-    afterChannelCreate: async (channelId) => {
-      fixture.events.push(`afterChannelCreate:${channelId}`);
-    },
-  });
-  assert.deepEqual(result, { ok: true, channelId: "temporary-vc", name: "テストVC" });
-  assert.deepEqual(fixture.events, ["create", "afterChannelCreate:temporary-vc", "insertTracked"]);
-});
-
-test("createTemporaryVc deletes the channel without tracking when post-create setup fails", async () => {
-  const fixture = createFixture({ trackingInsertFails: false });
-  const result = await fixture.manager.createTemporaryVc(fixture.guild, {
-    name: "テストVC",
-    creatorUserId: "user",
-    creatorTag: "user",
-    afterChannelCreate: async () => {
-      fixture.events.push("afterChannelCreate");
-      throw new Error("main settings update failed");
-    },
-  });
-  assert.deepEqual(result, { ok: false, error: "api_error" });
-  assert.deepEqual(fixture.events, ["create", "afterChannelCreate", "delete"]);
-  assert.equal(fixture.wasDeleted(), true);
-  assert.equal(fixture.trackingInsertCalls(), 0);
-  assert.equal(fixture.trackingDeleteCalls(), 0);
-  assert.equal(fixture.manager.isTrackedTemporaryVc("temporary-vc"), false);
 });
 
 test("restoreFromDatabase and renameTemporaryVc retain tracking on transient fetch errors and remove on Unknown Channel", async () => {
