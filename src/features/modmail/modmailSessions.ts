@@ -1,8 +1,12 @@
 // メモリ上のワンショット／排他（DiscordBOTv2 ModmailCog の Map/Set 相当）
 
+import { TtlStore } from "../../core/ttlStore.js";
 
 const CLEAN_MS = 60 * 1000;
 const PENDING_MODMAIL_TICKET_MS = 30 * 60 * 1000;
+// 返信ボタンからモーダルを開いた記録は、DM のボタンを消すためだけに使う。
+// 期限切れ後もモーダルの送信自体はチケットの状態で判定するため、30分で消しても送信は続けられる。
+const PENDING_USER_REPLY_BUTTON_MS = 30 * 60 * 1000;
 
 export type PendingModmailTicketCtx = {
   createdAt: number;
@@ -23,13 +27,17 @@ type PendingUserReplyRef = {
   message_id: string;
   custom_id: string;
 };
-export const pendingUserReplyButtons = new Map<string, PendingUserReplyRef>();
+export const pendingUserReplyButtons = new TtlStore<PendingUserReplyRef>(
+  PENDING_USER_REPLY_BUTTON_MS,
+  () => Date.now(),
+);
 
 function cleanupPendingModmailTicketContexts(): void {
   const cutoff = Date.now() - PENDING_MODMAIL_TICKET_MS;
   for (const [key, value] of pendingModmailTicketContexts.entries()) {
     if (value.createdAt < cutoff) pendingModmailTicketContexts.delete(key);
   }
+  pendingUserReplyButtons.sweep();
 }
 
 let cleanupTimer: NodeJS.Timeout | null = null;

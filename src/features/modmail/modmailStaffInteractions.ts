@@ -24,8 +24,8 @@ import {
 import {
   cancelModmailIntake,
   getModmailTicketRow,
-  relayUserPayloadToThread,
-} from "./modmailService.js";
+} from "./modmailTicketDb.js";
+import { relayUserPayloadToThread } from "./modmailThreadRelay.js";
 import {
   approveModmailReply,
   closeModmailTicketFull,

@@ -1,9 +1,12 @@
 import { PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { TtlStore } from "../../core/ttlStore.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
 
-const userMessageTimes = new Map<string, number[]>();
+// 連投判定の窓（既定8秒）を過ぎた記録は判定に使わない。記録が増え続けないよう、十分な余裕を持たせた1日で期限切れにする。
+const SPAM_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+const userMessageTimes = new TtlStore<number[]>(SPAM_RECORD_TTL_MS, () => Date.now());
 const noticeTimers = new Set<NodeJS.Timeout>();
 
 // 自動モデレーション: 終了時に、違反通知の自動削除タイマーを止める。
@@ -24,12 +27,10 @@ function parseMessageTokens(content: string): { links: string[]; hasInvite: bool
 function trackSpam(guildId: string, userId: string): number[] {
   const key = `${guildId}:${userId}`;
   const now = Date.now();
-  if (!userMessageTimes.has(key)) {
-    userMessageTimes.set(key, []);
-  }
-  const arr = userMessageTimes.get(key)!;
-  arr.push(now);
-  return arr;
+  const times = userMessageTimes.get(key) ?? [];
+  times.push(now);
+  userMessageTimes.set(key, times);
+  return times;
 }
 
 type AutoModerationMessageDeps = Pick<CoreDeps, "config" | "automodDb" | "client" | "log">;
@@ -157,10 +158,19 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
   }
 }
 
+type AutoModerationMessageOptions = {
+  // 編集では同じ本文を再検査しても連投の回数に数えない。
+  isEdit?: boolean;
+};
+
 // ギルドメッセージの自動モデレーション（DiscordBOTv2 AutoModeration.js と同順序）
 // 違反として処理したときは true を返し、呼び出し側は後続の処理を止める。
-
-export async function handleAutoModerationMessage(message: Message, ctx: AutoModerationMessageDeps): Promise<boolean> {
+// 編集の検査（options.isEdit）では連投判定を行わず、リンクと招待だけを調べる。
+export async function handleAutoModerationMessage(
+  message: Message,
+  ctx: AutoModerationMessageDeps,
+  options: AutoModerationMessageOptions = {},
+): Promise<boolean> {
   if (!message.guild || message.author.bot) return false;
   if (message.guild.id !== ctx.config.GUILD_ID) return false;
 
@@ -181,7 +191,7 @@ export async function handleAutoModerationMessage(message: Message, ctx: AutoMod
     return true;
   }
 
-  if (settings.spamBlock) {
+  if (!options.isEdit && settings.spamBlock) {
     const times = trackSpam(message.guild.id, message.author.id);
     const cutoff = Date.now() - settings.spamWindowSec * 1000;
     while (times.length > 0 && times[0]! < cutoff) {

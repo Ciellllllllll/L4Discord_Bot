@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { RATE_CONFIG } from "./pacchiReply.js";
 import { ensurePostgresPacchiSchema } from "./pacchiSchema.js";
@@ -12,6 +12,14 @@ import {
   upsertPacchiUserDictionaryEntries,
   upsertPacchiWords,
 } from "./postgresPacchiBatchWrites.js";
+import {
+  bool,
+  toChannel,
+  toSettings,
+  type PgChannelRow,
+  type PgSettingsRow,
+} from "./postgresPacchiRows.js";
+import { nowIso, withTransaction } from "./postgresPacchiSql.js";
 import type {
   PacchiChannelSettings,
   PacchiEmojiRow,
@@ -30,63 +38,6 @@ import type {
   PacchiWordRow,
 } from "./pacchiTypes.js";
 
-type PgSettingsRow = {
-  guild_id: string;
-  enabled: boolean | number;
-  default_talk_enabled: boolean | number;
-  default_learn_enabled: boolean | number;
-  speak_rate: PacchiRate;
-  cooldown_seconds: number | string;
-  last_spoke_at: string | null;
-  last_learned_at: string | null;
-};
-
-type PgChannelRow = {
-  guild_id: string;
-  channel_id: string;
-  talk_enabled: boolean | number;
-  learn_enabled: boolean | number;
-};
-
-const bool = (value: unknown): boolean => value === true || value === 1 || value === "1" || value === "t";
-const nowIso = (): string => new Date().toISOString();
-
-function toSettings(row: PgSettingsRow): PacchiSettings {
-  return {
-    guildId: row.guild_id,
-    enabled: bool(row.enabled),
-    defaultTalkEnabled: bool(row.default_talk_enabled),
-    defaultLearnEnabled: bool(row.default_learn_enabled),
-    speakRate: row.speak_rate,
-    cooldownSeconds: Number(row.cooldown_seconds),
-    lastSpokeAt: row.last_spoke_at,
-    lastLearnedAt: row.last_learned_at,
-  };
-}
-
-function toChannel(row: PgChannelRow): PacchiChannelSettings {
-  return {
-    guildId: row.guild_id,
-    channelId: row.channel_id,
-    talkEnabled: bool(row.talk_enabled),
-    learnEnabled: bool(row.learn_enabled),
-  };
-}
-
-async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await fn(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
-}
 export class PostgresPacchiRepository {
   constructor(private readonly pool: Pool) {}
 

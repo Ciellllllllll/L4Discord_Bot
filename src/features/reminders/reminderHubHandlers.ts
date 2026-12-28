@@ -1,4 +1,5 @@
 import { ephemeralComponentPayload } from "../../core/componentCard.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import type { ButtonInteraction, Guild } from "discord.js";
 
 import { withReminderDispatchLock } from "./reminderDispatchLock.js";
@@ -250,7 +251,7 @@ export async function handleReminderHubButton(
   if (!isReminderSystemButtonId(interaction.customId)) return false;
 
   const id = interaction.customId;
-  const isCreateChannel = id.startsWith("rem_create_channel_id:");
+  const createChannelKind = getCustomIdSuffix(id, "rem_create_channel_id:");
   const createKind = CREATE_BUTTON_KINDS[id];
   const isOpenList = id === "reminder_manage" || id === "reminder_list";
   const isShowList =
@@ -264,7 +265,7 @@ export async function handleReminderHubButton(
       : id.startsWith("rem_manage_post:")
         ? postReminder
         : null;
-  if (!isCreateChannel && !createKind && !isOpenList && !isShowList && !manageAction) {
+  if (createChannelKind === null && !createKind && !isOpenList && !isShowList && !manageAction) {
     return false;
   }
 
@@ -274,8 +275,8 @@ export async function handleReminderHubButton(
     return true;
   }
 
-  if (isCreateChannel) {
-    const kind = normalizeEventType(id.slice("rem_create_channel_id:".length));
+  if (createChannelKind !== null) {
+    const kind = normalizeEventType(createChannelKind);
     await interaction.showModal(buildCreateModal(kind));
   } else if (createKind) {
     await interaction.reply(ephemeralComponentPayload(buildCreateChannelPayload(createKind)));

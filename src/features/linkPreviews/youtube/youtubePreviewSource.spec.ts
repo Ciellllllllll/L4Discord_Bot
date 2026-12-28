@@ -139,4 +139,36 @@ function untouchedBody(): { stream: ReadableStream<Uint8Array>; read: () => bool
   assert.equal(errorBody.read(), false);
 }
 
+// 期限切れのプレビューキャッシュは、別の URL を取得したときにまとめて消す
+{
+  let cacheNow = 10_000;
+  const deletedCacheKeys: string[] = [];
+  const mapPrototype = Map.prototype as unknown as {
+    delete(this: Map<unknown, unknown>, key: unknown): boolean;
+  };
+  const originalDelete = mapPrototype.delete;
+  mapPrototype.delete = function patchedDelete(this: Map<unknown, unknown>, key: unknown): boolean {
+    deletedCacheKeys.push(String(key));
+    return originalDelete.call(this, key);
+  };
+  try {
+    const staleTarget = parseYouTubeUrl("https://youtu.be/preview-cache-prune-stale");
+    const freshTarget = parseYouTubeUrl("https://youtu.be/preview-cache-prune-fresh");
+    assert.ok(staleTarget && freshTarget);
+    const fetcher = async () => new Response(
+      JSON.stringify({ title: "Title", author_name: "Author" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+    await fetchYouTubePreview(staleTarget, { fetcher, nowMs: () => cacheNow });
+    cacheNow += 30 * 60 * 1000 + 1;
+    await fetchYouTubePreview(freshTarget, { fetcher, nowMs: () => cacheNow });
+    assert.ok(
+      deletedCacheKeys.includes(`video:${staleTarget.canonicalUrl}`),
+      "期限切れのプレビューキャッシュが残っている",
+    );
+  } finally {
+    mapPrototype.delete = originalDelete;
+  }
+}
+
 console.log("youtubePreviewSource.spec.ts: all assertions passed");

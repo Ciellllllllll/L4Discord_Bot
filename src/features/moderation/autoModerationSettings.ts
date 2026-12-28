@@ -2,16 +2,11 @@ import type { Kysely } from "kysely";
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import type { AutomoderationDatabase } from "../../core/db/types.js";
+import { resolveModLogChannelId } from "../../core/modLogChannel.js";
 import { SettingsCache } from "../../core/settingsCache.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
 
-function defaultModlogChannelId(ctx: Pick<CoreDeps, "config">): string {
-  const c = ctx.config;
-  return String(c.MOD_LOG_CHANNEL_ID || c.LOGGER_CHANNEL_ID || c.LOG_CHANNEL_ID || "").trim();
-}
-
 export function getDefaultAutoModSettings(ctx: Pick<CoreDeps, "config">): AutoModSettings {
-  const modlogChannelId = defaultModlogChannelId(ctx);
   return {
     enabled: true,
     linkBlock: false,
@@ -20,7 +15,7 @@ export function getDefaultAutoModSettings(ctx: Pick<CoreDeps, "config">): AutoMo
     spamWindowSec: 8,
     spamThreshold: 6,
     timeoutSec: 600,
-    modlogChannelId: /^\d+$/.test(modlogChannelId) ? modlogChannelId : "",
+    modlogChannelId: resolveModLogChannelId(ctx.config),
   };
 }
 

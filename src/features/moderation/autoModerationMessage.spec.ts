@@ -12,6 +12,12 @@ function createViolationHarness(options: {
   timeoutSec?: number;
   noticeSendError?: unknown;
   modlogSendError?: unknown;
+  authorId?: string;
+  content?: string;
+  inviteBlock?: boolean;
+  spamBlock?: boolean;
+  spamThreshold?: number;
+  spamWindowSec?: number;
 }) {
   const noticePayloads: string[] = [];
   const modlogPayloads: string[] = [];
@@ -30,10 +36,11 @@ function createViolationHarness(options: {
     },
   };
 
+  const authorId = options.authorId ?? "user-1";
   const message = {
     id: "message-1",
     guild: { id: "guild-1" },
-    author: { bot: false, id: "user-1", tag: "user#0001", toString: () => "<@user-1>" },
+    author: { bot: false, id: authorId, tag: "user#0001", toString: () => `<@${authorId}>` },
     member: options.memberMissing
       ? null
       : {
@@ -46,7 +53,7 @@ function createViolationHarness(options: {
             }
           },
         },
-    content: "secret violation body discord.gg/test-invite",
+    content: options.content ?? "secret violation body discord.gg/test-invite",
     delete: async () => {
       if (options.deleteError) {
         throw options.deleteError;
@@ -76,10 +83,10 @@ function createViolationHarness(options: {
               data: {
                 enabled: true,
                 linkBlock: false,
-                inviteBlock: true,
-                spamBlock: false,
-                spamThreshold: 5,
-                spamWindowSec: 10,
+                inviteBlock: options.inviteBlock ?? true,
+                spamBlock: options.spamBlock ?? false,
+                spamThreshold: options.spamThreshold ?? 5,
+                spamWindowSec: options.spamWindowSec ?? 10,
                 timeoutSec: options.timeoutSec ?? 600,
                 modlogChannelId: "1234567890",
               },
@@ -295,6 +302,56 @@ test("AutoMod treats an already deleted message as not failed", async () => {
   }
 });
 
+test("AutoMod skips the spam count for edits and still counts normal posts", async () => {
+  const deletes: string[] = [];
+  const message = {
+    id: "edit-1",
+    guild: { id: "guild-edit-spam" },
+    author: { bot: false, id: "user-edit-spam", tag: "user#0001", toString: () => "<@user>" },
+    member: { moderatable: false, permissions: { has: () => false } },
+    content: "hello",
+    delete: async () => {
+      deletes.push("deleted");
+    },
+    channel: { isTextBased: () => false, isDMBased: () => false },
+  };
+  const ctx = {
+    config: { GUILD_ID: "guild-edit-spam" },
+    automodDb: {
+      selectFrom: () => ({
+        selectAll: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({
+              guild_id: "guild-edit-spam",
+              data: {
+                enabled: true,
+                linkBlock: false,
+                inviteBlock: false,
+                spamBlock: true,
+                spamThreshold: 1,
+                spamWindowSec: 10,
+                timeoutSec: 0,
+                modlogChannelId: "",
+              },
+              updated_at: "2026-01-01T00:00:00.000Z",
+            }),
+          }),
+        }),
+      }),
+    },
+    client: { channels: { cache: new Map(), fetch: async () => null } },
+    log: { warn: () => undefined },
+  };
+
+  const handledEdit = await handleAutoModerationMessage(message as never, ctx as never, { isEdit: true });
+  assert.equal(handledEdit, false);
+  assert.deepEqual(deletes, []);
+
+  const handledPost = await handleAutoModerationMessage(message as never, ctx as never);
+  assert.equal(handledPost, true);
+  assert.deepEqual(deletes, ["deleted"]);
+});
+
 test("AutoMod warns when notice and modlog sends fail", async () => {
   const noticeError = new Error("Missing Access");
   const modlogError = new Error("Missing Access");
@@ -313,6 +370,89 @@ test("AutoMod warns when notice and modlog sends fail", async () => {
     assert.equal(harness.warns[1]!.fields.guildId, "guild-1");
     assert.equal(harness.warns[1]!.fields.userId, "user-1");
     assert.equal(harness.warns[1]!.fields.messageId, "message-1");
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod counts messages inside the spam window and resets after a violation", async (t) => {
+  let now = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const harness = createViolationHarness({
+    authorId: "spam-user-1",
+    content: "hello",
+    inviteBlock: false,
+    spamBlock: true,
+    spamThreshold: 3,
+    spamWindowSec: 10,
+    timeoutSec: 0,
+  });
+
+  try {
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), false);
+    now += 1_000;
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), false);
+    now += 1_000;
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), true);
+    // 違反後は回数をリセットし、直後の1件では違反にしない。
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), false);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod keeps a spam message exactly at the window boundary and drops older ones", async (t) => {
+  let now = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const boundary = createViolationHarness({
+    authorId: "spam-user-boundary",
+    content: "hello",
+    inviteBlock: false,
+    spamBlock: true,
+    spamThreshold: 2,
+    spamWindowSec: 10,
+    timeoutSec: 0,
+  });
+  const outside = createViolationHarness({
+    authorId: "spam-user-outside",
+    content: "hello",
+    inviteBlock: false,
+    spamBlock: true,
+    spamThreshold: 2,
+    spamWindowSec: 10,
+    timeoutSec: 0,
+  });
+
+  try {
+    assert.equal(await handleAutoModerationMessage(boundary.message as never, boundary.ctx as never), false);
+    assert.equal(await handleAutoModerationMessage(outside.message as never, outside.ctx as never), false);
+    now += 10_000;
+    assert.equal(await handleAutoModerationMessage(boundary.message as never, boundary.ctx as never), true);
+    now += 1;
+    assert.equal(await handleAutoModerationMessage(outside.message as never, outside.ctx as never), false);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod forgets spam records after their expiry", async (t) => {
+  let now = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const harness = createViolationHarness({
+    authorId: "spam-user-expired",
+    content: "hello",
+    inviteBlock: false,
+    spamBlock: true,
+    spamThreshold: 2,
+    // 記録の保持期間（24時間）より長い判定窓でも、期限切れの記録は数えない。
+    spamWindowSec: 25 * 60 * 60,
+    timeoutSec: 0,
+  });
+
+  try {
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), false);
+    now += 24 * 60 * 60 * 1000 + 1;
+    assert.equal(await handleAutoModerationMessage(harness.message as never, harness.ctx as never), false);
   } finally {
     stopAutoModerationTimers();
   }

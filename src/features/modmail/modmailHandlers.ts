@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { MessageFlags, type ButtonInteraction } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { buildModmailTicketCreateRow } from "./modmailUi.js";
-import { openModmailByGuildUser, sendModmailStartDm, upsertModmailIntake } from "./modmailService.js";
+import { sendModmailStartDm } from "./modmailService.js";
+import { openModmailByGuildUser, upsertModmailIntake } from "./modmailTicketDb.js";
 import { pendingModmailTicketContexts } from "./modmailSessions.js";
 
 export async function handleUserPanelModmailStart(

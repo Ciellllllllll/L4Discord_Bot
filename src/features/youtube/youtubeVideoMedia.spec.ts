@@ -181,6 +181,39 @@ async function run(): Promise<void> {
   assert.equal(cacheFactoryCalls, 2);
   assert.equal(cacheClientCalls, 2);
 
+  // 期限切れの記録は、別の動画をキャッシュするときにまとめて消す
+  {
+    let pruneNow = 10_000;
+    const deletedCacheKeys: string[] = [];
+    const mapPrototype = Map.prototype as unknown as {
+      delete(this: Map<unknown, unknown>, key: unknown): boolean;
+    };
+    const originalDelete = mapPrototype.delete;
+    mapPrototype.delete = function patchedDelete(this: Map<unknown, unknown>, key: unknown): boolean {
+      deletedCacheKeys.push(String(key));
+      return originalDelete.call(this, key);
+    };
+    try {
+      const staleUrl = "https://www.youtube.com/watch?v=cache-prune-stale";
+      const freshUrl = "https://www.youtube.com/watch?v=cache-prune-fresh";
+      await resolveYouTubeVideoMedia(staleUrl, {
+        nowMs: () => pruneNow,
+        clientFactory: async () => cacheClient,
+      });
+      pruneNow += 5 * 60 * 1000 + 1;
+      await resolveYouTubeVideoMedia(freshUrl, {
+        nowMs: () => pruneNow,
+        clientFactory: async () => cacheClient,
+      });
+      assert.ok(
+        deletedCacheKeys.some((key) => key.includes("cache-prune-stale")),
+        "期限切れのメディアキャッシュが残っている",
+      );
+    } finally {
+      mapPrototype.delete = originalDelete;
+    }
+  }
+
   const bypassUrl = "https://www.youtube.com/watch?v=bypass-fallback-cache";
   const fallbackClient = makeClient({
     "best": {

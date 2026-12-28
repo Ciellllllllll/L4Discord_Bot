@@ -51,7 +51,9 @@ function ignoreMissingQuoteResource(error: unknown): null {
   throw error;
 }
 
-// メンバー退出通知は `MOD_LOG_CHANNEL_ID`（.env）のみへ送信
+// メンバー退出通知は `MOD_LOG_CHANNEL_ID`（.env）だけへ送信する。
+// 共通の代替順（LOG_CHANNEL_ID → LOGGER_CHANNEL_ID）へフォールバックすると、
+// MOD_LOG_CHANNEL_ID が未設定の環境で今まで送られていなかった通知が送られ始めるため、代替は見ない。
 
 type MessageLinkExpansionPayload = ComponentCardsPayload & {
   allowedMentions: { parse: []; repliedUser: false };

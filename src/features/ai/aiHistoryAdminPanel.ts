@@ -13,6 +13,7 @@ import {
 import type { CoreDeps } from "../../core/deps.js";
 import { getGuildSettingsData } from "../../core/guildSettings.js";
 import { isOwner } from "../../core/permission.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { getPermanentUiVersion } from "../../core/releaseVersions.js";
 import { AiHistoryStore } from "./aiHistoryStore.js";
 import { PANEL_KIND_AI_QUERY_HISTORY } from "../panels/constants.js";
@@ -363,13 +364,17 @@ export async function handleAiHistoryAdminStringSelect(
     return true;
   }
 
-  if (interaction.customId.startsWith(HISTORY_ADMIN_CONVERSATION_SELECT_PREFIX)) {
+  const selectedUserId = getCustomIdSuffix(
+    interaction.customId,
+    HISTORY_ADMIN_CONVERSATION_SELECT_PREFIX,
+  );
+  if (selectedUserId !== null) {
     if (!isOwner(interaction.user.id, ctx.config)) {
       await interaction.reply({ content: "OWNER 専用です。", flags: MessageFlags.Ephemeral });
       return true;
     }
 
-    const userId = interaction.customId.slice(HISTORY_ADMIN_CONVERSATION_SELECT_PREFIX.length);
+    const userId = selectedUserId;
     if (!/^\d+$/.test(String(userId))) {
       await interaction.reply({ content: "対象ユーザーが不正です。", flags: MessageFlags.Ephemeral });
       return true;

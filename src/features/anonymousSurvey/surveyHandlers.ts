@@ -1,5 +1,6 @@
 import { MessageFlags, type ButtonInteraction, type ModalSubmitInteraction } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import {
   consumeAnonymousSurveySession,
@@ -35,8 +36,11 @@ export type ReplaySlashCommand = (
 ) => Promise<void>;
 
 function parseActionId(customId: string, prefix: string): string | null {
-  if (!customId.startsWith(prefix)) return null;
-  const sessionId = customId.slice(prefix.length).trim();
+  const rest = getCustomIdSuffix(customId, prefix);
+  if (rest === null) {
+    return null;
+  }
+  const sessionId = rest.trim();
   return sessionId || null;
 }
 
