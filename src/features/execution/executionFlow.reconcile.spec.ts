@@ -107,9 +107,22 @@ function createContext(rows: PollRow[], options: { channel: "missing" | "text"; 
     },
   };
 
+  const edits: Array<{ id: string; payload: unknown }> = [];
+  const sends: unknown[] = [];
   const textChannel = {
     isTextBased: () => true,
-    messages: { fetch: async () => null },
+    send: async (payload: unknown) => {
+      sends.push(payload);
+      return { id: `sent-${sends.length}`, delete: async () => undefined };
+    },
+    messages: {
+      fetch: async (messageId: string) => ({
+        id: messageId,
+        edit: async (payload: unknown) => {
+          edits.push({ id: messageId, payload });
+        },
+      }),
+    },
   };
   const ctx = {
     db,
@@ -121,7 +134,7 @@ function createContext(rows: PollRow[], options: { channel: "missing" | "text"; 
       info: (details: Record<string, unknown>) => logs.push(details),
     },
   };
-  return { ctx, updates, logs };
+  return { ctx, updates, logs, edits, sends };
 }
 
 const originalSetTimeout = globalThis.setTimeout;
@@ -185,13 +198,24 @@ try {
 
   flowTargetLocks.clear();
   {
-    const claimed = { ...executionAdminState("target-claimed"), admin_button_fired: true };
+    const claimed = {
+      ...executionAdminState("target-claimed"),
+      admin_button_fired: true,
+      admin_message_id: "admin-claimed",
+    };
     const rows: PollRow[] = [{ id: "execution-claimed", guild_id: "guild-claimed", status: "open", message_id: null, state: claimed, updated_at: new Date(now) }];
-    const { ctx, updates, logs } = createContext(rows, { channel: "text" });
+    const { ctx, updates, logs, edits, sends } = createContext(rows, { channel: "text" });
     await reconcileExecutionFlows(ctx as never);
-    assert.equal(updates.length, 0, "claim済みのexecution flowは外部処理を再実行せず隔離する");
-    assert.equal(flowTargetLocks.has("execution", "guild-claimed", "target-claimed"), true);
+    assert.equal(updates.length, 1, "claim済みのexecution flowは中止として閉じる");
+    assert.equal(updates[0]?.id, "execution-claimed");
+    assert.equal(updates[0]?.values.status, "cancelled");
+    assert.equal(JSON.parse(String(updates[0]?.values.state)).phase, "cancelled");
+    assert.equal(flowTargetLocks.has("execution", "guild-claimed", "target-claimed"), false, "claim済みフローのロックを外す");
     assert.ok(logs.some((entry) => entry.flowId === "execution-claimed" && entry.guildId === "guild-claimed" && entry.phase === "admin_pending"));
+    assert.equal(sends.length, 0, "起動時は処罰を再実行しない");
+    const editText = JSON.stringify(edits);
+    assert.ok(editText.includes("承認処理の途中で Bot が停止"));
+    assert.ok(editText.includes("処罰が実行されたか確認"));
   }
 
   flowTargetLocks.clear();
@@ -231,13 +255,26 @@ try {
 
   flowTargetLocks.clear();
   {
-    const claimed = { ...timeoutExtendState("target-5", now + 60_000), phase: "admin_pending", admin_button_fired: true, resolved_extend: "extend", duration_seconds: 60 };
+    const claimed = {
+      ...timeoutExtendState("target-5", now + 60_000),
+      phase: "admin_pending",
+      admin_button_fired: true,
+      admin_message_id: "admin-timeout-claimed",
+      resolved_extend: "extend",
+      duration_seconds: 60,
+    };
     const rows: PollRow[] = [{ id: "timeout-claimed", guild_id: "guild-5", status: "open", message_id: null, state: claimed, updated_at: new Date(now) }];
-    const { ctx, updates, logs } = createContext(rows, { channel: "text" });
+    const { ctx, updates, logs, edits, sends } = createContext(rows, { channel: "text" });
     await reconcileTimeoutExtendFlows(ctx as never);
-    assert.equal(updates.length, 0, "claim済みのtimeout flowは再起動中止処理でcancelしない");
-    assert.equal(flowTargetLocks.has("timeout-extend", "guild-5", "target-5"), true);
+    assert.equal(updates.length, 1, "claim済みのtimeout flowも中止として閉じる");
+    assert.equal(updates[0]?.values.status, "cancelled");
+    assert.equal(JSON.parse(String(updates[0]?.values.state)).phase, "cancelled");
+    assert.equal(flowTargetLocks.has("timeout-extend", "guild-5", "target-5"), false, "claim済みタイムアウト延長フローのロックを外す");
     assert.ok(logs.some((entry) => entry.flowId === "timeout-claimed" && entry.guildId === "guild-5" && entry.phase === "admin_pending"));
+    assert.equal(sends.length, 0, "起動時は延長処理を再実行しない");
+    const editText = JSON.stringify(edits);
+    assert.ok(editText.includes("承認処理の途中で Bot が停止"));
+    assert.ok(editText.includes("タイムアウトの延長または解除が実行されたか確認"));
   }
 
   flowTargetLocks.clear();

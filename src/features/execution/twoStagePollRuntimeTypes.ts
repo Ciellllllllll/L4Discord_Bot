@@ -102,6 +102,7 @@ export type TwoStagePollRuntimeSpec<
   poll1Deadline(state: State): number | null;
   poll2Deadline(state: State): number | null;
   restoredDeadlineExpiredHeading: string;
+  restoredClaimedHeading: string;
   adminTimeoutHeading: string;
   duplicateTargetHeading: string;
   unpublishedHeading: string;

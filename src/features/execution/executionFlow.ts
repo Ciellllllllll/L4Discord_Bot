@@ -302,6 +302,7 @@ export const executionOrchestrator = createTwoStagePollRuntime<ExecutionFlowDeps
   poll1Deadline: (state) => state.phase === "poll1_pending" ? state.poll1_deadline_ms : null,
   poll2Deadline: (state) => state.phase === "poll2_pending" ? state.poll2_deadline_ms : null,
   restoredDeadlineExpiredHeading: "処刑フロー: 再起動後の復元時に期限切れを検出",
+  restoredClaimedHeading: "処刑フロー: 承認処理の途中で Bot が停止しました。処罰が実行されたか確認してください",
   adminTimeoutHeading: "処刑フロー: 承認がタイムアウトしました",
   duplicateTargetHeading: "処刑フロー: 同一対象の重複フローを中止しました",
   unpublishedHeading: "処刑フロー: 再起動後に未公開の遷移を中止しました",
