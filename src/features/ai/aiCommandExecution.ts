@@ -9,7 +9,6 @@ import type { VcRankingRepository, VcRankPeriod } from "../../adapters/legacyDb/
 import { vcCreatorErrText, type VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 
 const ALLOWED_ACTIONS = new Set(["create_vc", "vc_ranking"]);
-const CREATE_VC_GENRES = new Set(["雑談", "ゲーム", "作業"]);
 const VC_RANKING_PERIODS = new Set(["daily", "weekly", "monthly", "yearly"]);
 
 const RATE_WINDOW_MS = 60 * 1000;
@@ -35,12 +34,9 @@ function takeRateSlot(key: string, maxPerWindow: number): boolean {
   return true;
 }
 
-function validateCreateVcArgs(args: Record<string, unknown>): { ok: true; genre: string; name: string } | { ok: false; userMessage: string } {
-  const genre = args.genre;
+function validateCreateVcArgs(args: Record<string, unknown>): { ok: true; name: string } | { ok: false; userMessage: string } {
+  // VC 作成は名前だけを使う。AI が genre を返してきても失敗にせず無視する。
   const name = args.name;
-  if (typeof genre !== "string" || !CREATE_VC_GENRES.has(genre)) {
-    return { ok: false, userMessage: "ジャンルは「雑談」「ゲーム」「作業」のいずれかにしてください。" };
-  }
   if (typeof name !== "string") {
     return { ok: false, userMessage: "VC名が不正です。" };
   }
@@ -48,7 +44,7 @@ function validateCreateVcArgs(args: Record<string, unknown>): { ok: true; genre:
   if (trimmed.length < 2 || trimmed.length > 30) {
     return { ok: false, userMessage: "VC名は2〜30文字で指定してください。" };
   }
-  return { ok: true, genre, name: trimmed };
+  return { ok: true, name: trimmed };
 }
 
 function judgePeriodToRepo(period: string): VcRankPeriod {
@@ -108,13 +104,13 @@ export async function runAiSlashCommand(ctx: AiCommandExecutionDeps, params: {
     return { ok: false, userMessage: "この操作はチャットからは実行できません。" };
   }
 
-  let createNorm: { genre: string; name: string } | null = null;
+  let createNorm: { name: string } | null = null;
   let rankingNorm: { period: string } | null = null;
 
   if (action === "create_vc") {
     const v = validateCreateVcArgs(args);
     if (!v.ok) return { ok: false, userMessage: v.userMessage };
-    createNorm = { genre: v.genre, name: v.name };
+    createNorm = { name: v.name };
   } else if (action === "vc_ranking") {
     const v = validateVcRankingArgs(args);
     if (!v.ok) return { ok: false, userMessage: v.userMessage };
