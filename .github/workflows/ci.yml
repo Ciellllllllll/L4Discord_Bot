@@ -121,6 +121,7 @@ jobs:
           bash scripts/offsite-copy.spec.sh > /tmp/offsite-copy.log 2>&1 & pid_offsite=$!
           bash scripts/pre-deploy-db-backup.spec.sh > /tmp/pre-deploy-backup.log 2>&1 & pid_pre_deploy=$!
           bash scripts/alerts.spec.sh > /tmp/alerts.log 2>&1 & pid_alerts=$!
+          bash scripts/deploy-bot-health.spec.sh > /tmp/deploy-bot-health.log 2>&1 & pid_deploy_bot_health=$!
 
           status=0
           wait "$pid_typecheck" || status=$?
@@ -154,6 +155,10 @@ jobs:
           wait "$pid_alerts" || status=$?
           echo "=== Alert scripts ==="
           cat /tmp/alerts.log
+
+          wait "$pid_deploy_bot_health" || status=$?
+          echo "=== Deploy bot health check script ==="
+          cat /tmp/deploy-bot-health.log
 
           exit "$status"
 
