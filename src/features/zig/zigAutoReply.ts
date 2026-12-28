@@ -4,10 +4,6 @@ import type { CoreDeps } from "../../core/deps.js";
 // ZigAutoReply が使う依存。
 type ZigAutoReplyDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 
-
-const ZIG_MESSAGE_LINK = "https://discord.com/channels/1358626083364143215/1397231823968272607/1443064873146646609";
-const ZIG_REPLY = `zig←うおｗ\n${ZIG_MESSAGE_LINK}`;
-
 export function isZigTrigger(content: string): boolean {
   const normalized = content.trim().toLowerCase();
   return normalized === "zig" || normalized === ".zig";
@@ -20,7 +16,7 @@ export async function handleZigAutoReply(message: Message, ctx: ZigAutoReplyDeps
   if (!message.channel.isTextBased() || message.channel.isDMBased()) return false;
 
   await message.channel.send({
-    content: ZIG_REPLY,
+    content: `zig←うおｗ\n${ctx.config.ZIG_MESSAGE_LINK}`,
     allowedMentions: { parse: [] },
   });
   return true;

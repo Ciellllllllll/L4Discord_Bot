@@ -33,7 +33,7 @@ void test("runtime synchronizes edits and bulk deletions outside GUILD_ID, inclu
       } },
     };
     const client = Object.assign(new EventEmitter(), {
-      user: { id: "bot" },
+      user: { id: "bot" }, isReady: () => false,
       channels: { fetch: async () => channel }, destroy: () => undefined,
     });
     for (const id of ["source-edit", "source-quote", "source-delete", "source-bulk"]) {
@@ -113,7 +113,7 @@ void test("runtime rechecks completed expansions after a new shard session and r
       messages: { fetch: async () => { fetchCount += 1; notifyFetch(); return message; } },
     };
     const client = Object.assign(new EventEmitter(), {
-      user: { id: "bot" }, guilds: { cache: new Map() }, channels: { fetch: async () => channel }, destroy: () => undefined,
+      user: { id: "bot" }, isReady: () => false, guilds: { cache: new Map() }, channels: { fetch: async () => channel }, destroy: () => undefined,
     });
     const warn = (entry: unknown) => { throw new Error(`Unexpected runtime warning: ${JSON.stringify(entry)}`); };
     const ctx = {

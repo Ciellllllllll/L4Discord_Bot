@@ -11,7 +11,17 @@ import {
 } from "../core/db/kysely.js";
 import { migrateLegacyBooleanColumns } from "../core/db/legacyBooleanColumns.js";
 import { LEGACY_FLAG_COLUMNS } from "../core/db/legacyFlagColumns.js";
-import { createPgPool } from "../core/db/postgres.js";
+import {
+  createPgPool,
+  PG_AI_HISTORY_POOL_MAX,
+  PG_AUTOMOD_POOL_MAX,
+  PG_MAIN_POOL_MAX,
+  PG_MESSAGE_ATTACHMENT_POOL_MAX,
+  PG_MESSAGE_LOG_POOL_MAX,
+  PG_TEMPORARY_POOL_MAX,
+  PG_TICKET_POOL_MAX,
+  PG_VC_TIME_POOL_MAX,
+} from "../core/db/postgres.js";
 import { dropPostgresUnusedEmptyTables, ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { applyPostgresMigrations, type PostgresMigration } from "../core/db/postgresMigrations.js";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
@@ -38,6 +48,7 @@ import {
 import {
   ensurePostgresAutomoderationSchema,
   ensurePostgresRaidSessionSchema,
+  migratePostgresAutomodGuildSettingsRevision,
 } from "../features/moderation/automodSchema.js";
 import { ensurePostgresPacchiSchema, migratePostgresPacchiBooleanColumns } from "../features/pacchi/pacchiSchema.js";
 import { destroyReminderDb } from "../features/reminders/reminderDb.js";
@@ -126,7 +137,9 @@ export async function createDatabaseRuntimeWithCleanup<T>(
     return result;
   } catch (error) {
     // 解放の失敗で元の初期化エラーを隠さない。解放自体は1回だけ行う。
-    await release().catch(() => undefined);
+    await release().catch((cleanupError) => {
+      (error as Error & { cleanupErrors?: unknown[] }).cleanupErrors = [cleanupError];
+    });
     throw error;
   }
 }
@@ -143,7 +156,7 @@ async function pingPostgresKysely<T>(
 }
 
 async function migrateTemporarySchema(connectionString: string, schema: string, migrations: PostgresMigration[], log: pino.Logger): Promise<void> {
-  const pool = await createPgPool(connectionString, schema, log);
+  const pool = await createPgPool(connectionString, schema, log, PG_TEMPORARY_POOL_MAX);
   try { await applyPostgresMigrations(pool, migrations); } finally { await pool.end(); }
 }
 
@@ -178,22 +191,63 @@ async function createDatabaseRuntimeUnsafe(
     }
   };
 
-  const db = createPostgresMainKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_MAIN_SCHEMA, log });
-  keep(() => db.destroy());
-  const ticketDb = createPostgresTicketKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_TICKET_SCHEMA, log });
+  // main スキーマの Kysely と mainPgPool は1つのプールを共有する。
+  // 終了は mainPgPool.end() だけで行う。db.destroy() も呼ぶと二重に end して例外になる。
+  const mainPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MAIN_SCHEMA,
+    log,
+    PG_MAIN_POOL_MAX,
+  );
+  keep(() => mainPgPool.end());
+  const db = createPostgresMainKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_MAIN_SCHEMA,
+    log,
+    pool: mainPgPool,
+  });
+  const ticketDb = createPostgresTicketKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_TICKET_SCHEMA,
+    log,
+    max: PG_TICKET_POOL_MAX,
+  });
   keep(() => ticketDb.destroy());
-  const aiHistoryDb = createPostgresAiHistoryKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AI_HISTORY_SCHEMA, log });
+  const aiHistoryDb = createPostgresAiHistoryKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_AI_HISTORY_SCHEMA,
+    log,
+    max: PG_AI_HISTORY_POOL_MAX,
+  });
   keep(() => aiHistoryDb.destroy());
-  const automodDb = createPostgresAutomoderationKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AUTOMOD_SCHEMA, log });
+  const automodDb = createPostgresAutomoderationKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_AUTOMOD_SCHEMA,
+    log,
+    max: PG_AUTOMOD_POOL_MAX,
+  });
   keep(() => automodDb.destroy());
 
-  const messageLogPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_LOG_SCHEMA, log);
+  const messageLogPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MESSAGE_LOG_SCHEMA,
+    log,
+    PG_MESSAGE_LOG_POOL_MAX,
+  );
   keep(() => messageLogPgPool.end());
-  const mainPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MAIN_SCHEMA, log);
-  keep(() => mainPgPool.end());
-  const vcTimePgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_VC_TIME_SCHEMA, log);
+  const vcTimePgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_VC_TIME_SCHEMA,
+    log,
+    PG_VC_TIME_POOL_MAX,
+  );
   keep(() => vcTimePgPool.end());
-  const messageAttachmentPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA, log);
+  const messageAttachmentPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA,
+    log,
+    PG_MESSAGE_ATTACHMENT_POOL_MAX,
+  );
   keep(() => messageAttachmentPgPool.end());
   keep(() => destroyReminderDb());
 
@@ -266,6 +320,7 @@ async function createDatabaseRuntimeUnsafe(
     [
       { version: 1, name: "automod_initial", apply: ensurePostgresAutomoderationSchema },
       { version: 2, name: "raid_sessions", apply: ensurePostgresRaidSessionSchema },
+      { version: 3, name: "automod_guild_settings_revision", apply: migratePostgresAutomodGuildSettingsRevision },
     ],
     log,
   );

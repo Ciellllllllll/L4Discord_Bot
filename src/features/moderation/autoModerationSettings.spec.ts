@@ -9,13 +9,18 @@ import { copyAutomodFromGuildSettingsIfMissing } from "./copyAutomodFromGuildSet
 type StoredAutomodRow = {
   data: unknown;
   updated_at: Date;
+  revision: number;
 };
 
 type FakeAutomodDb = {
   db: Kysely<AutomoderationDatabase>;
   readonly selectAllCount: number;
+  readonly revisionSelectCount: number;
   readonly writeCount: number;
+  getData: (guildId: string) => unknown;
+  setData: (guildId: string, data: unknown) => void;
   holdNextSelectAll: () => () => void;
+  holdNextRevisionSelect: () => () => void;
 };
 
 type FakeGuildSettingsDb = {
@@ -29,28 +34,45 @@ function normalizeStoredData(value: unknown): unknown {
   return value;
 }
 
+function createHold(setGate: (gate: Promise<void> | undefined) => void): () => void {
+  let resolveGate: () => void = () => undefined;
+  setGate(
+    new Promise<void>((resolve) => {
+      resolveGate = resolve;
+    }),
+  );
+  return () => {
+    setGate(undefined);
+    resolveGate();
+  };
+}
+
 function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): FakeAutomodDb {
   const rows = new Map<string, StoredAutomodRow>();
   if (initial) {
     rows.set(initial.guildId, {
       data: normalizeStoredData(initial.data),
       updated_at: new Date(),
+      revision: 0,
     });
   }
   let selectAllCount = 0;
+  let revisionSelectCount = 0;
   let writeCount = 0;
-  let holdGate: Promise<void> | undefined;
+  let selectAllGate: Promise<void> | undefined;
+  let revisionSelectGate: Promise<void> | undefined;
 
   const selectFrom = () => {
-    let selectMode: "all" | "guild_id" = "all";
+    let selectMode: "all" | "guild_id" | "revision" = "all";
     let targetGuildId = "";
     const query: Record<string, unknown> = {};
     query.selectAll = () => {
       selectMode = "all";
       return query;
     };
-    query.select = () => {
-      selectMode = "guild_id";
+    query.select = (columns: string | string[]) => {
+      const firstColumn = Array.isArray(columns) ? columns[0] : columns;
+      selectMode = firstColumn === "guild_id" ? "guild_id" : "revision";
       return query;
     };
     query.where = (_column: string, _operator: string, value: string) => {
@@ -61,20 +83,31 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
       if (selectMode === "guild_id") {
         return rows.has(targetGuildId) ? { guild_id: targetGuildId } : undefined;
       }
-      selectAllCount += 1;
+      let gate: Promise<void> | undefined;
+      if (selectMode === "all") {
+        selectAllCount += 1;
+        gate = selectAllGate;
+        selectAllGate = undefined;
+      } else {
+        revisionSelectCount += 1;
+        gate = revisionSelectGate;
+        revisionSelectGate = undefined;
+      }
       const snapshot = rows.get(targetGuildId);
-      const gate = holdGate;
-      holdGate = undefined;
       if (gate) {
         await gate;
       }
       if (!snapshot) {
         return undefined;
       }
+      if (selectMode === "revision") {
+        return { data: snapshot.data, revision: snapshot.revision };
+      }
       return {
         guild_id: targetGuildId,
         data: snapshot.data,
         updated_at: snapshot.updated_at,
+        revision: snapshot.revision,
       };
     };
     return query;
@@ -82,7 +115,6 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
 
   const insertInto = () => {
     let insertValues: Record<string, unknown> = {};
-    let updateValues: Record<string, unknown> | undefined;
     const query: Record<string, unknown> = {};
     query.values = (values: Record<string, unknown>) => {
       insertValues = values;
@@ -90,27 +122,67 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
     };
     query.onConflict = (
       callback: (target: {
-        column: (name: string) => { doUpdateSet: (values: Record<string, unknown>) => void };
+        column: (name: string) => { doNothing: () => Record<string, unknown> };
       }) => unknown,
     ) => {
-      callback({
-        column: () => ({
-          doUpdateSet: (values: Record<string, unknown>) => {
-            updateValues = values;
-          },
-        }),
-      });
+      callback({ column: () => ({ doNothing: () => query }) });
       return query;
     };
-    query.execute = async () => {
+    const insertRow = (): boolean => {
       const guildId = String(insertValues.guild_id);
-      const existing = rows.get(guildId);
-      const values = existing && updateValues ? updateValues : insertValues;
+      if (rows.has(guildId)) {
+        return false;
+      }
       rows.set(guildId, {
-        data: normalizeStoredData(values.data),
-        updated_at: (values.updated_at as Date | undefined) ?? new Date(),
+        data: normalizeStoredData(insertValues.data),
+        updated_at: (insertValues.updated_at as Date | undefined) ?? new Date(),
+        revision: typeof insertValues.revision === "number" ? insertValues.revision : 0,
       });
       writeCount += 1;
+      return true;
+    };
+    query.executeTakeFirst = async () => {
+      const inserted = insertRow();
+      return { numInsertedOrUpdatedRows: inserted ? 1 : 0 };
+    };
+    query.execute = async () => {
+      insertRow();
+    };
+    return query;
+  };
+
+  const updateTable = () => {
+    let updateValues: Record<string, unknown> = {};
+    let targetGuildId = "";
+    let expectedRevision: number | undefined;
+    const query: Record<string, unknown> = {};
+    query.set = (values: Record<string, unknown>) => {
+      updateValues = values;
+      return query;
+    };
+    query.where = (column: string, _operator: string, value: unknown) => {
+      if (column === "revision") {
+        expectedRevision = value as number;
+      } else if (column === "guild_id") {
+        targetGuildId = String(value);
+      }
+      return query;
+    };
+    query.executeTakeFirst = async () => {
+      const existing = rows.get(targetGuildId);
+      if (!existing) {
+        return { numUpdatedRows: 0 };
+      }
+      if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+        return { numUpdatedRows: 0 };
+      }
+      rows.set(targetGuildId, {
+        data: normalizeStoredData(updateValues.data),
+        updated_at: (updateValues.updated_at as Date | undefined) ?? existing.updated_at,
+        revision: typeof updateValues.revision === "number" ? updateValues.revision : existing.revision,
+      });
+      writeCount += 1;
+      return { numUpdatedRows: 1 };
     };
     return query;
   };
@@ -118,6 +190,7 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
   const db = {
     selectFrom,
     insertInto,
+    updateTable,
   } as unknown as Kysely<AutomoderationDatabase>;
 
   return {
@@ -125,19 +198,23 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
     get selectAllCount() {
       return selectAllCount;
     },
+    get revisionSelectCount() {
+      return revisionSelectCount;
+    },
     get writeCount() {
       return writeCount;
     },
-    holdNextSelectAll: () => {
-      let resolveGate: () => void = () => undefined;
-      holdGate = new Promise<void>((resolve) => {
-        resolveGate = resolve;
+    getData: (guildId: string) => rows.get(guildId)?.data,
+    setData: (guildId: string, data: unknown) => {
+      const existing = rows.get(guildId);
+      rows.set(guildId, {
+        data: normalizeStoredData(data),
+        updated_at: new Date(),
+        revision: (existing?.revision ?? 0) + 1,
       });
-      return () => {
-        holdGate = undefined;
-        resolveGate();
-      };
     },
+    holdNextSelectAll: () => createHold((gate) => { selectAllGate = gate; }),
+    holdNextRevisionSelect: () => createHold((gate) => { revisionSelectGate = gate; }),
   };
 }
 
@@ -192,7 +269,7 @@ test("updateAutoModSettings invalidates cached settings immediately after update
 
   const after = await getMergedAutoModSettings(ctx, guildId);
   assert.equal(after.linkBlock, true);
-  assert.equal(fake.selectAllCount, 3);
+  assert.equal(fake.selectAllCount, 2);
 });
 
 test("an in-flight read does not cache a stale result after a concurrent update", async () => {
@@ -212,7 +289,72 @@ test("an in-flight read does not cache a stale result after a concurrent update"
 
   const freshResult = await getMergedAutoModSettings(ctx, guildId);
   assert.equal(freshResult.linkBlock, true);
-  assert.equal(fake.selectAllCount, 3);
+  assert.equal(fake.selectAllCount, 2);
+});
+
+test("updateAutoModSettings keeps both concurrent updates by retrying with the latest revision", async () => {
+  const guildId = "guild-automod-concurrent-update";
+  const fake = createFakeAutomodDb({ guildId, data: { linkBlock: false } });
+  const ctx = { config: {} as AppConfig, automodDb: fake.db };
+  const releaseFirstRead = fake.holdNextRevisionSelect();
+
+  const firstUpdate = updateAutoModSettings(ctx, guildId, { linkBlock: true });
+  await flushEventLoop();
+  assert.equal(fake.revisionSelectCount, 1);
+
+  await updateAutoModSettings(ctx, guildId, { inviteBlock: true });
+  releaseFirstRead();
+  await firstUpdate;
+
+  const stored = fake.getData(guildId) as Record<string, unknown>;
+  assert.equal(stored.linkBlock, true);
+  assert.equal(stored.inviteBlock, true);
+  assert.equal("enabled" in stored, false);
+  assert.equal(fake.writeCount, 2);
+});
+
+test("updateAutoModSettings saves only the changed values and adds defaults on read", async () => {
+  const guildId = "guild-automod-defaults-on-read";
+  const fake = createFakeAutomodDb();
+  const ctx = {
+    config: { MOD_LOG_CHANNEL_ID: "1234567890" } as AppConfig,
+    automodDb: fake.db,
+  };
+
+  const updated = await updateAutoModSettings(ctx, guildId, { linkBlock: true });
+
+  assert.equal(updated.linkBlock, true);
+  assert.equal(updated.enabled, true);
+  assert.equal(updated.modlogChannelId, "1234567890");
+  assert.deepEqual(fake.getData(guildId), { linkBlock: true });
+
+  const merged = await getMergedAutoModSettings(ctx, guildId);
+  assert.equal(merged.linkBlock, true);
+  assert.equal(merged.spamBlock, true);
+  assert.equal(merged.modlogChannelId, "1234567890");
+});
+
+test("getMergedAutoModSettings reads an existing row that contains every field", async () => {
+  const guildId = "guild-automod-all-fields";
+  const stored = {
+    enabled: false,
+    linkBlock: true,
+    inviteBlock: true,
+    spamBlock: false,
+    spamWindowSec: 15,
+    spamThreshold: 10,
+    timeoutSec: 300,
+    modlogChannelId: " 9876543210 ",
+  };
+  const fake = createFakeAutomodDb({ guildId, data: stored });
+  const ctx = {
+    config: { MOD_LOG_CHANNEL_ID: "1111111111" } as AppConfig,
+    automodDb: fake.db,
+  };
+
+  const result = await getMergedAutoModSettings(ctx, guildId);
+
+  assert.deepEqual(result, { ...stored, modlogChannelId: "9876543210" });
 });
 
 test("copyAutomodFromGuildSettingsIfMissing invalidates cached defaults after insert", async () => {

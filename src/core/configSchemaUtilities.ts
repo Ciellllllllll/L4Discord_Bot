@@ -3,6 +3,8 @@ import { envFlagFalseByDefault, envFlagTrueByDefault, envOptionalStringWithoutAs
 
 // 設定スキーマ: ユーティリティ (猫・犬・ボケて)・川柳・ぱっち・LoL 監視。
 
+const discordSnowflakeSchema = z.string().regex(/^\d{17,20}$/);
+
 export const utilitiesEnvShape = {
   // DiscordBOTv2 Utilities: 冷笑カウント JSON（既定: data/server/json/cold_laugh_counts.json）
   COLD_LAUGH_STORE_PATH: z.string().min(1).default("data/server/json/cold_laugh_counts.json"),
@@ -24,6 +26,23 @@ export const utilitiesEnvShape = {
     z.string().url().default("https://bokete-api-worker.cielgameee.workers.dev"),
   ),
   BOKETE_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(10_000),
+  // /bokete と /bokeru を使えるスレッドの ID（17〜20桁の数字）。未設定・空は本番のスレッド。
+  BOKETE_THREAD_ID: z.preprocess(
+    (v) => (v === "" || v === undefined ? undefined : v),
+    discordSnowflakeSchema.default("1530637445765398578"),
+  ),
+  // /bokeru で新しいお題を出したときにメンションするロールの ID（17〜20桁の数字）。未設定・空は本番のロール。
+  BOKERU_NOTIFY_ROLE_ID: z.preprocess(
+    (v) => (v === "" || v === undefined ? undefined : v),
+    discordSnowflakeSchema.default("1556559586956156990"),
+  ),
+  // 「zig」への自動返信に載せるメッセージリンク。未設定・空は本番のリンク。
+  ZIG_MESSAGE_LINK: z.preprocess(
+    (v) => (v === "" || v === undefined ? undefined : v),
+    z.string().startsWith("https://discord.com/channels/").default(
+      "https://discord.com/channels/1358626083364143215/1397231823968272607/1443064873146646609",
+    ),
+  ),
   // 川柳（5-7-5）検出（kuromoji）。未設定・空は false
   SENRYU_ENABLED: z.preprocess(envFlagFalseByDefault, z.boolean()),
   SENRYU_REPLY_ENABLED: z.preprocess(envFlagFalseByDefault, z.boolean()),

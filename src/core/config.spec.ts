@@ -163,6 +163,47 @@ assert.equal(boketeProductionConfig.BOKETE_API_BASE_URL, "https://production.bok
 assert.equal(boketeProductionConfig.BOKETE_REQUEST_TIMEOUT_MS, 12000);
 assert.throws(() => loadConfig(baseEnv({ BOKETE_API_BASE_URL: "not a url" })), /BOKETE_API_BASE_URL/);
 
+const defaultNotificationConfig = loadConfig(baseEnv());
+assert.equal(defaultNotificationConfig.BOKETE_THREAD_ID, "1530637445765398578");
+assert.equal(defaultNotificationConfig.BOKERU_NOTIFY_ROLE_ID, "1556559586956156990");
+assert.equal(
+  defaultNotificationConfig.ZIG_MESSAGE_LINK,
+  "https://discord.com/channels/1358626083364143215/1397231823968272607/1443064873146646609",
+);
+
+const emptyNotificationConfig = loadConfig(baseEnv({
+  BOKETE_THREAD_ID: "",
+  BOKERU_NOTIFY_ROLE_ID: "",
+  ZIG_MESSAGE_LINK: "",
+}));
+assert.equal(emptyNotificationConfig.BOKETE_THREAD_ID, "1530637445765398578");
+assert.equal(emptyNotificationConfig.BOKERU_NOTIFY_ROLE_ID, "1556559586956156990");
+assert.equal(
+  emptyNotificationConfig.ZIG_MESSAGE_LINK,
+  "https://discord.com/channels/1358626083364143215/1397231823968272607/1443064873146646609",
+);
+
+const customNotificationConfig = loadConfig(baseEnv({
+  BOT_PROFILE: "debug",
+  BOKETE_THREAD_ID: "12345678901234567",
+  BOKERU_NOTIFY_ROLE_ID: "12345678901234567890",
+  ZIG_MESSAGE_LINK: "https://discord.com/channels/111/222/333",
+  DEBUG_BOKETE_THREAD_ID: "987654321098765432",
+}));
+assert.equal(customNotificationConfig.BOKETE_THREAD_ID, "987654321098765432");
+assert.equal(customNotificationConfig.BOKERU_NOTIFY_ROLE_ID, "12345678901234567890");
+assert.equal(customNotificationConfig.ZIG_MESSAGE_LINK, "https://discord.com/channels/111/222/333");
+
+for (const [key, value] of [
+  ["BOKETE_THREAD_ID", "1234567890123456"],
+  ["BOKETE_THREAD_ID", "123456789012345678901"],
+  ["BOKETE_THREAD_ID", "12345678901234567a"],
+  ["BOKERU_NOTIFY_ROLE_ID", "not-a-role-id"],
+  ["ZIG_MESSAGE_LINK", "https://example.com/channels/111/222/333"],
+] as const) {
+  assert.throws(() => loadConfig(baseEnv({ [key]: value })), new RegExp(key));
+}
+
 for (const value of ["0", "false", "off", "no"]) {
   const youtubeDisabledConfig = loadConfig(
     baseEnv({

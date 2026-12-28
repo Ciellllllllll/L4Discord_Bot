@@ -10,6 +10,7 @@ import { stopAiHistoryAdminPanelUpdates } from "../features/ai/aiHistoryAdminPan
 import { createLinkPreviewRuntime } from "./linkPreviewRuntime.js";
 import { registerClientReadyHandler } from "./clientReadyHandler.js";
 import { registerClientEventHandlers } from "./clientEventHandlers.js";
+import { startHealthMonitor } from "./healthMonitor.js";
 
 export type { RuntimeHandlerHandle } from "./runtimeLifecycle.js";
 export {
@@ -67,6 +68,8 @@ export async function registerRuntimeHandlers(
     const eventHandle = await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
     if (!lifecycle.isClosed()) {
       startFeatureCleanupTimers();
+      const healthMonitor = startHealthMonitor({ client, pool: ctx.mainPgPool, log });
+      await lifecycle.setClientReadyResources({ healthMonitor });
     }
 
     log.debug(

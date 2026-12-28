@@ -19,6 +19,7 @@ import { registerRuntimeHandlers, type RuntimeHandlerHandle } from "./bot/regist
 import { initializeRuntimeHandlersWithCleanup } from "./bot/registerWithCleanup.js";
 import { loginWithCleanup } from "./bot/loginWithCleanup.js";
 import { createShutdownController, installShutdownSignalHandlers } from "./bot/shutdownWithCleanup.js";
+import { deleteExpiredSessionsOnStartup } from "./bot/startupSessionCleanup.js";
 import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
 import { getReleaseBundleForLog } from "./core/releaseVersions.js";
@@ -157,6 +158,10 @@ async function main(): Promise<void> {
     if (shutdownController.isShuttingDown()) return;
     log.warn({ err: e }, "user prompt import skipped or failed");
   }
+  if (shutdownController.isShuttingDown()) return;
+  // 停止が始まっていたら掃除を始めない。途中で停止した場合も、DB の解放は
+  // 実行中の問い合わせが終わってから pool.end() で閉じる。
+  await deleteExpiredSessionsOnStartup(db, log);
   if (shutdownController.isShuttingDown()) return;
 
   let runtimeHandlers: RuntimeHandlerHandle;

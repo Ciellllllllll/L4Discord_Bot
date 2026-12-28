@@ -1,8 +1,9 @@
-import type {
-  ButtonInteraction,
-  ChannelSelectMenuInteraction,
-  ModalSubmitInteraction,
-  StringSelectMenuInteraction,
+import {
+  MessageFlags,
+  type ButtonInteraction,
+  type ChannelSelectMenuInteraction,
+  type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
 } from "discord.js";
 import type { BotContext } from "../bot/context.js";
 import { handleSlashCommand } from "../commands/slashHandlers.js";
@@ -63,6 +64,43 @@ import { handleWebSummaryInteraction } from "../features/linkPreviews/web/webSum
 import { handleYouTubeMediaRefresh } from "../features/linkPreviews/youtube/youtubeMediaRefresh.js";
 import { handleWrappedButton, handleWrappedStringSelect } from "../features/wrapped/wrappedHandlers.js";
 
+type ComponentInteraction =
+  | ButtonInteraction
+  | ModalSubmitInteraction
+  | StringSelectMenuInteraction
+  | ChannelSelectMenuInteraction;
+
+const UNHANDLED_INTERACTION_MESSAGE =
+  "この操作は現在使えません。古いメッセージの場合は、もう一度コマンドを実行してください。";
+
+function getCustomIdPrefix(customId: string): string {
+  const separatorIndex = customId.indexOf(":");
+  return separatorIndex === -1 ? customId : customId.slice(0, separatorIndex);
+}
+
+// どの処理も受け取らなかった操作は、利用者に理由を返し、調査用のログを残す。
+async function replyToUnhandledInteraction(
+  interaction: ComponentInteraction,
+  ctx: Pick<BotContext, "log">,
+): Promise<void> {
+  ctx.log.warn(
+    {
+      customIdPrefix: getCustomIdPrefix(interaction.customId),
+      userId: interaction.user.id,
+      interactionId: interaction.id,
+    },
+    "unhandled component interaction",
+  );
+  // 処理側が応答済みの場合に返信すると二重応答になるため、返信だけを止める。
+  if (interaction.replied || interaction.deferred) {
+    return;
+  }
+  await interaction.reply({
+    content: UNHANDLED_INTERACTION_MESSAGE,
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
 export async function routeButton(interaction: ButtonInteraction, ctx: BotContext): Promise<void> {
   if (await handlePreviewInteraction(interaction, ctx, {
     refreshState: async ({ message, guildId, channelId }) => await refreshPreviewTranslationState(
@@ -102,6 +140,7 @@ export async function routeButton(interaction: ButtonInteraction, ctx: BotContex
   if (await handleVcCreatorButton(interaction, ctx)) return;
   if (await handleSetupUiOpenButton(interaction, ctx)) return;
   if (await handleWrappedButton(interaction, ctx)) return;
+  await replyToUnhandledInteraction(interaction, ctx);
 }
 
 export async function routeModal(interaction: ModalSubmitInteraction, ctx: BotContext): Promise<void> {
@@ -119,6 +158,7 @@ export async function routeModal(interaction: ModalSubmitInteraction, ctx: BotCo
   if (await handleDetecterModal(interaction, ctx)) return;
   if (await handleVcRenameModal(interaction, ctx)) return;
   if (await handleVcCreateModal(interaction, ctx)) return;
+  await replyToUnhandledInteraction(interaction, ctx);
 }
 
 export async function routeStringSelectMenu(
@@ -132,6 +172,7 @@ export async function routeStringSelectMenu(
   if (await handleReactionRoleStringSelect(interaction, ctx)) return;
   if (await handleVcGenreSelect(interaction, ctx)) return;
   if (await handleWrappedStringSelect(interaction, ctx)) return;
+  await replyToUnhandledInteraction(interaction, ctx);
 }
 
 export async function routeChannelSelectMenu(
@@ -140,4 +181,5 @@ export async function routeChannelSelectMenu(
 ): Promise<void> {
   if (await handleSetupChannelSelect(interaction, ctx)) return;
   if (await handleReminderHubChannelSelect(interaction, ctx)) return;
+  await replyToUnhandledInteraction(interaction, ctx);
 }
