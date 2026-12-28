@@ -5,6 +5,7 @@ import {
   type TextBasedChannel,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { TtlStore } from "../../core/ttlStore.js";
 import type { VcRankingRepository, VcRankPeriod } from "../../adapters/legacyDb/vcRankingRepository.js";
 import { vcCreatorErrText, type VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 
@@ -12,7 +13,8 @@ const ALLOWED_ACTIONS = new Set(["create_vc", "vc_ranking"]);
 const VC_RANKING_PERIODS = new Set(["daily", "weekly", "monthly", "yearly"]);
 
 const RATE_WINDOW_MS = 60 * 1000;
-const rateBuckets = new Map<string, number[]>();
+// 窓（60秒）を過ぎた記録は判定に影響しないため、同じ60秒で期限切れにして掃除する。
+const rateBuckets = new TtlStore<number[]>(RATE_WINDOW_MS, () => Date.now());
 
 function rateLimitKey(userId: string, guildId: string): string {
   return `${userId}:${guildId}`;
@@ -20,11 +22,7 @@ function rateLimitKey(userId: string, guildId: string): string {
 
 function takeRateSlot(key: string, maxPerWindow: number): boolean {
   const now = Date.now();
-  let arr = rateBuckets.get(key);
-  if (!arr) {
-    arr = [];
-    rateBuckets.set(key, arr);
-  }
+  const arr = rateBuckets.get(key) ?? [];
   const filtered = arr.filter((t) => now - t < RATE_WINDOW_MS);
   if (filtered.length >= maxPerWindow) {
     return false;

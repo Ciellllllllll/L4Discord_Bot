@@ -1,9 +1,12 @@
 import { PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { TtlStore } from "../../core/ttlStore.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
 
-const userMessageTimes = new Map<string, number[]>();
+// 連投判定の窓（既定8秒）を過ぎた記録は判定に使わない。記録が増え続けないよう、十分な余裕を持たせた1日で期限切れにする。
+const SPAM_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+const userMessageTimes = new TtlStore<number[]>(SPAM_RECORD_TTL_MS, () => Date.now());
 const noticeTimers = new Set<NodeJS.Timeout>();
 
 // 自動モデレーション: 終了時に、違反通知の自動削除タイマーを止める。
@@ -24,12 +27,10 @@ function parseMessageTokens(content: string): { links: string[]; hasInvite: bool
 function trackSpam(guildId: string, userId: string): number[] {
   const key = `${guildId}:${userId}`;
   const now = Date.now();
-  if (!userMessageTimes.has(key)) {
-    userMessageTimes.set(key, []);
-  }
-  const arr = userMessageTimes.get(key)!;
-  arr.push(now);
-  return arr;
+  const times = userMessageTimes.get(key) ?? [];
+  times.push(now);
+  userMessageTimes.set(key, times);
+  return times;
 }
 
 type AutoModerationMessageDeps = Pick<CoreDeps, "config" | "automodDb" | "client" | "log">;

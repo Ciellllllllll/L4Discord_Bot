@@ -199,11 +199,21 @@ function isSuitableFormat(format: YouTubeStreamingFormat, maxBytes: number): for
   return true;
 }
 
+// 期限切れのキーは同じ動画を呼ぶまで残るため、新しい結果を書くときにまとめて消す。
+function pruneExpiredCache(now: number): void {
+  for (const [key, entry] of cache) {
+    if (entry.expiresAt <= now) {
+      cache.delete(key);
+    }
+  }
+}
+
 function makeCacheResult(
   cacheKey: string,
   now: number,
   result: ResolveYouTubeVideoMediaResult,
 ): ResolveYouTubeVideoMediaResult {
+  pruneExpiredCache(now);
   cache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, result });
   return result;
 }
