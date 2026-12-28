@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DiscordAPIError, PermissionFlagsBits, PermissionsBitField } from "discord.js";
+import { createPinoCaptureLogger } from "../../test/pinoCapture.js";
 import { MM_IDS } from "./modmailIds.js";
 import { type ModmailReplyRow, REPLY_STATUS } from "./modmailRepliesDb.js";
-import { approveModmailReply } from "./modmailStaffFlow.js";
+import { approveModmailReply, routeModmailGuildThreadMessage } from "./modmailStaffFlow.js";
 
 const REPLY_ID = "11111111-1111-4111-8111-111111111111";
 const TICKET_ID = "22222222-2222-4222-8222-222222222222";
@@ -267,3 +269,104 @@ for (const mode of ["appeal", "ticket"] as const) {
     assert.deepEqual(harness.events, []);
   });
 }
+
+test("routeModmailGuildThreadMessage logs confirm send failure via pino without leaking DiscordAPIError requestBody", async () => {
+  const secretReply = "秘密のスタッフ確認本文";
+  const capture = createPinoCaptureLogger();
+  let storedReply: ModmailReplyRow | undefined;
+
+  const ticketDb = {
+    selectFrom: (table: string) => {
+      const query = {
+        selectAll: () => query,
+        where: () => query,
+        orderBy: () => query,
+        executeTakeFirst: async () => {
+          if (table === "modmail_threads") {
+            return {
+              id: TICKET_ID,
+              guild_id: "guild-1",
+              user_id: USER_ID,
+              channel_id: "parent-1",
+              thread_id: "thread-1",
+              status: "open",
+              data: {},
+              created_at: new Date("2026-01-01T00:00:00.000Z"),
+            };
+          }
+          if (table === "modmail_replies") {
+            return storedReply;
+          }
+          return undefined;
+        },
+      };
+      return query;
+    },
+    insertInto: (table: string) => ({
+      values: (row: ModmailReplyRow) => ({
+        execute: async () => {
+          if (table === "modmail_replies") {
+            storedReply = row;
+          }
+          return [];
+        },
+      }),
+    }),
+    updateTable: () => ({
+      set: () => ({
+        where: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({ numUpdatedRows: 1n }),
+          }),
+        }),
+      }),
+    }),
+  };
+
+  const discordError = new DiscordAPIError(
+    { message: "Invalid Form Body", code: 50035 },
+    50035,
+    400,
+    "POST",
+    "https://discord.com/api/v10/channels/thread-1/messages",
+    { body: { content: secretReply } },
+  );
+
+  const replies: unknown[] = [];
+  const message = {
+    id: "source-msg-1",
+    content: `!reply ${secretReply}`,
+    author: { id: STAFF_ID, bot: false },
+    guild: { id: "guild-1" },
+    member: {
+      roles: { cache: new Map() },
+      permissions: new PermissionsBitField([PermissionFlagsBits.Administrator]),
+    },
+    attachments: new Map(),
+    channel: {
+      id: "thread-1",
+      isThread: () => true,
+      send: async () => {
+        throw discordError;
+      },
+    },
+    reply: async (payload: unknown) => {
+      replies.push(payload);
+    },
+  };
+
+  const ctx = {
+    config: { ADMIN_ROLE_ID: "" },
+    ticketDb,
+    log: capture.log,
+  };
+
+  const handled = await routeModmailGuildThreadMessage(message as never, ctx as never);
+  assert.equal(handled, true);
+  assert.equal(replies.length, 1);
+
+  const rawOutput = capture.output();
+  assert.ok(rawOutput.includes("modmail confirm message failed"));
+  assert.ok(rawOutput.includes("50035"));
+  assert.ok(!rawOutput.includes(secretReply));
+});

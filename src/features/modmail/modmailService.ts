@@ -247,7 +247,7 @@ export async function relayUserPayloadToThread(
   try {
     await relayCh.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } });
   } catch (e) {
-    ctx.log.warn({ err: e, modmailId: row.id }, "relayUserPayloadToThread failed");
+    ctx.log.warn({ err: summarizeErrorForLog(e), modmailId: row.id }, "relayUserPayloadToThread failed");
     return false;
   }
   if (attach.length > 0) {
@@ -299,7 +299,7 @@ async function relayModalIntakeToThread(
     .setTimestamp(new Date());
 
   await relayCh.send({ ...componentCardsPayload([card]), allowedMentions: { parse: [] } }).catch((e) => {
-    ctx.log.warn({ err: e, modmailId: row.id }, "relayModalIntakeToThread embed failed");
+    ctx.log.warn({ err: summarizeErrorForLog(e), modmailId: row.id }, "relayModalIntakeToThread embed failed");
   });
 
   if (attach.length > 0) {
@@ -391,7 +391,7 @@ export async function createTicketFromIntakeForm(
   } catch (err) {
     await compensateStaffThread(ctx, created.thread);
     await deleteModmailSkeletonBestEffort(ctx, mmId, created.threadId);
-    ctx.log.warn({ err, modmailId: mmId, threadId: created.threadId }, "modmail ticket persistence failed after staff thread creation");
+    ctx.log.warn({ err: summarizeErrorForLog(err), modmailId: mmId, threadId: created.threadId }, "modmail ticket persistence failed after staff thread creation");
     return { ok: false, message: "チケット作成に失敗しました。時間をおいて再度お試しください。" };
   }
 

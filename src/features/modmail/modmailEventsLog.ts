@@ -1,5 +1,6 @@
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
+import { summarizeErrorForLog } from "../../core/logSafeError.js";
 
 export async function logModmailEvent(
   ctx: Pick<CoreDeps, "ticketDb" | "log">,
@@ -16,6 +17,6 @@ export async function logModmailEvent(
       })
       .execute();
   } catch (e) {
-    ctx.log.warn({ err: e, eventType }, "modmail event log failed");
+    ctx.log.warn({ err: summarizeErrorForLog(e), eventType }, "modmail event log failed");
   }
 }
