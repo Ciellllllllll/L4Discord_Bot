@@ -4,9 +4,9 @@ import { runAiSlashCommand } from "./aiCommandExecution.js";
 
 type CreateVcOptions = { name: string; creatorUserId: string; creatorTag: string };
 
-function createContext(calls: CreateVcOptions[]) {
+function createContext(calls: CreateVcOptions[], rateLimit = 10) {
   return {
-    config: { AI_COMMAND_EXECUTION_ENABLED: true, AI_ACTION_RATE_LIMIT: 10 },
+    config: { AI_COMMAND_EXECUTION_ENABLED: true, AI_ACTION_RATE_LIMIT: rateLimit },
     log: { warn: () => {} },
     vcTemp: {
       createTemporaryVc: async (_guild: unknown, opts: CreateVcOptions) => {
@@ -64,4 +64,51 @@ void test("create_vc は名前が不正なら VC を作成せずに断る", asyn
   assert.equal(tooShortName.userMessage, "VC名は2〜30文字で指定してください。");
 
   assert.equal(calls.length, 0);
+});
+
+void test("AI 操作の回数制限は同じ利用者・サーバーごとに60秒の窓で数える", async (t) => {
+  let now = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const calls: CreateVcOptions[] = [];
+  const ctx = createContext(calls, 2) as never;
+  const params = createParams("rate-limit-user-1", { name: "雑談部屋" });
+
+  assert.equal((await runAiSlashCommand(ctx, params)).ok, true);
+  assert.equal((await runAiSlashCommand(ctx, params)).ok, true);
+  const limited = await runAiSlashCommand(ctx, params);
+  assert.equal(limited.ok, false);
+  assert.equal(limited.userMessage, "操作が続いています。しばらく待ってから再試行してください。");
+
+  now += 59_999;
+  assert.equal((await runAiSlashCommand(ctx, params)).ok, false);
+
+  now += 2;
+  assert.equal((await runAiSlashCommand(ctx, params)).ok, true);
+});
+
+void test("期限切れになった AI 操作の記録は次の判定に使われず、削除される", async (t) => {
+  let now = 2_000_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const deletedKeys: string[] = [];
+  const mapPrototype = Map.prototype as unknown as {
+    delete(this: Map<unknown, unknown>, key: unknown): boolean;
+  };
+  const originalDelete = mapPrototype.delete;
+  mapPrototype.delete = function patchedDelete(this: Map<unknown, unknown>, key: unknown): boolean {
+    deletedKeys.push(String(key));
+    return originalDelete.call(this, key);
+  };
+  try {
+    const calls: CreateVcOptions[] = [];
+    const ctx = createContext(calls, 1) as never;
+    const userId = "rate-limit-user-2";
+    const params = createParams(userId, { name: "雑談部屋" });
+
+    assert.equal((await runAiSlashCommand(ctx, params)).ok, true);
+    now += 60 * 1000 + 1;
+    assert.equal((await runAiSlashCommand(ctx, params)).ok, true);
+    assert.ok(deletedKeys.includes(`${userId}:guild-1`));
+  } finally {
+    mapPrototype.delete = originalDelete;
+  }
 });

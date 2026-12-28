@@ -14,6 +14,7 @@ import {
 import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { randomUUID } from "node:crypto";
 import type { CoreDeps } from "../../core/deps.js";
+import { TtlStore } from "../../core/ttlStore.js";
 import type { AiProviderRouter } from "./aiProviderRouter.js";
 import { AiQueryService, type AiQueryServiceDeps } from "./aiQueryService.js";
 import type { ChatMessage } from "./chatTypes.js";
@@ -41,10 +42,10 @@ type PromptSession = {
   conditions: PromptConditions;
   prompt: string;
   previousPrompts: string[];
-  createdAt: number;
 };
 
-const sessions = new Map<string, PromptSession>();
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const sessions = new TtlStore<PromptSession>(SESSION_TTL_MS, () => Date.now());
 
 function clean(text: string): string {
   return String(text || "").trim();
@@ -225,22 +226,16 @@ async function generatePrompt(ctx: Pick<CreatePromptDeps, "config" | "aiRouter">
   return clean(content);
 }
 
-function createSession(session: Omit<PromptSession, "createdAt">): string {
+function createSession(session: PromptSession): string {
   const id = randomUUID().replace(/-/g, "").slice(0, 16);
-  sessions.set(id, { ...session, createdAt: Date.now() });
-  if (sessions.size > 200) {
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-    for (const [key, value] of sessions) {
-      if (value.createdAt < cutoff) sessions.delete(key);
-    }
-  }
+  sessions.set(id, session);
   return id;
 }
 
 function updateSession(id: string, patch: Partial<PromptSession>): PromptSession | null {
   const cur = sessions.get(id);
   if (!cur) return null;
-  const next = { ...cur, ...patch, createdAt: Date.now() };
+  const next = { ...cur, ...patch };
   sessions.set(id, next);
   return next;
 }

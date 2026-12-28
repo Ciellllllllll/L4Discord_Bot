@@ -246,6 +246,15 @@ async function fetchWithOEmbed(target: YouTubeReplyTarget, fetcher: NonNullable<
   return result.ok ? normalizeYouTubeOEmbedResponse(result.value, target.canonicalUrl) : { status: "fallback", reason: result.reason };
 }
 
+// 期限切れのキーは同じ URL を呼ぶまで残るため、新しい結果を書くときにまとめて消す。
+function pruneExpiredPreviewCache(now: number): void {
+  for (const [key, entry] of previewCache) {
+    if (entry.expiresAt <= now) {
+      previewCache.delete(key);
+    }
+  }
+}
+
 export async function fetchYouTubePreview(target: YouTubeReplyTarget, options: YouTubeSourceFetchOptions = {}): Promise<YouTubePreviewResult> {
   const now = options.nowMs?.() ?? Date.now();
   const cacheKey = `${target.kind}:${target.canonicalUrl}`;
@@ -259,6 +268,7 @@ export async function fetchYouTubePreview(target: YouTubeReplyTarget, options: Y
   const result = apiKey && target.kind === "video" && primary.status === "fallback"
     ? await fetchWithOEmbed(target, fetcher, timeout).then((fallback) => fallback.status === "ok" ? fallback : primary)
     : primary;
+  pruneExpiredPreviewCache(now);
   previewCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, result });
   return result;
 }
