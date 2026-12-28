@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ComponentType, MessageFlags } from "discord.js";
+import { ComponentType, MessageFlags, type Message } from "discord.js";
 import {
   LinkPreviewMessageHandler,
   extractXLinks,
@@ -8,6 +8,7 @@ import {
   extractGithubEmbedImageUrls,
   extractInstagramLinks,
   refreshPreviewTranslationState,
+  type LinkPreviewHandlerDeps,
 } from "./linkPreviewMessageHandler.js";
 import {
   buildYouTubeComponentsOnlyFallbackPayload,
@@ -15,8 +16,8 @@ import {
 import { buildGithubFailurePayload, type GithubPreviewPayload } from "./github/githubLinkExpansion.js";
 import { parseGithubUrl } from "./github/githubPreviewSource.js";
 
-function createDb(settings: Record<string, unknown> = {}): unknown {
-  return {
+function createDb(settings: Record<string, unknown> = {}): LinkPreviewHandlerDeps["db"] {
+  const db = {
     selectFrom: () => ({
       selectAll: () => ({
         where: () => ({
@@ -28,10 +29,11 @@ function createDb(settings: Record<string, unknown> = {}): unknown {
       }),
     }),
   };
+  return db as never;
 }
 
-function createCtx(overrides: Record<string, unknown> = {}): unknown {
-  return {
+function createCtx(overrides: Partial<LinkPreviewHandlerDeps["config"]> = {}): LinkPreviewHandlerDeps {
+  const fields = {
     config: {
       COLD_LAUGH_STORE_PATH: "NUL",
       GUILD_ID: "guild-1",
@@ -45,7 +47,27 @@ function createCtx(overrides: Record<string, unknown> = {}): unknown {
       error: () => {},
       warn: () => {},
     },
-  };
+  } satisfies Record<keyof Pick<LinkPreviewHandlerDeps, "config" | "db" | "log">, unknown>;
+  return fields as never;
+}
+
+type FakeMessageOptions = {
+  id?: string;
+  author?: { bot?: boolean; id?: string };
+  guild?: { id: string; premiumTier?: number } | null;
+  guildId?: string;
+  channelId?: string;
+  content?: string;
+  embeds?: Array<{ toJSON(): unknown }>;
+  components?: Array<{ toJSON(): unknown }>;
+  flags?: { has(flag: number): boolean };
+  suppressEmbeds?: (value: boolean) => Promise<unknown>;
+  reply?: (payload: unknown) => Promise<unknown>;
+  fetch?: (force?: boolean) => Promise<unknown>;
+};
+
+function createMessage(options: FakeMessageOptions): Message {
+  return options as never;
 }
 
 async function run(): Promise<void> {
@@ -137,7 +159,7 @@ async function run(): Promise<void> {
 
   const replies: unknown[] = [];
   let suppressCalls = 0;
-  const message = {
+  const messageOptions = {
     author: { bot: false, id: "user-1" },
     guild: { id: "guild-1", premiumTier: 3 },
     channelId: "channel-1",
@@ -150,7 +172,7 @@ async function run(): Promise<void> {
       replies.push(payload);
     },
   };
-  await new LinkPreviewMessageHandler(createCtx() as never).onMessage(message as never);
+  await new LinkPreviewMessageHandler(createCtx()).onMessage(createMessage(messageOptions));
   assert.equal(suppressCalls, 1);
   assert.equal((replies[0] as { content?: string }).content, "https://vxtwitter.com/profile");
   assert.equal((replies[1] as { flags?: number }).flags, MessageFlags.IsComponentsV2);
@@ -158,8 +180,8 @@ async function run(): Promise<void> {
 
   const mirrorReplies: unknown[] = [];
   let mirrorSuppressCalls = 0;
-  await new LinkPreviewMessageHandler(createCtx() as never).onMessage({
-    ...message,
+  await new LinkPreviewMessageHandler(createCtx()).onMessage(createMessage({
+    ...messageOptions,
     content: "https://fxtwitter.com/profile",
     suppressEmbeds: async (value: boolean) => {
       assert.equal(value, true);
@@ -168,14 +190,14 @@ async function run(): Promise<void> {
     reply: async (payload: unknown) => {
       mirrorReplies.push(payload);
     },
-  } as never);
+  }));
   assert.equal(mirrorSuppressCalls, 1);
   assert.equal((mirrorReplies[0] as { content?: string }).content, "https://vxtwitter.com/profile");
   assert.equal((mirrorReplies[0] as { flags?: number }).flags, MessageFlags.SuppressEmbeds);
 
   const mirrorStatusTargets: string[] = [];
   const mirrorStatusReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(createCtx() as never, {
+  await new LinkPreviewMessageHandler(createCtx(), {
     buildVxTwitterReplyPayloads: async (targets) => {
       mirrorStatusTargets.push(...targets.map((target) => typeof target === "string" ? target : target.vxUrl));
       return [{
@@ -185,8 +207,8 @@ async function run(): Promise<void> {
         allowedMentions: { parse: [], repliedUser: false },
       }];
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: [
       "https://vxtwitter.com/vx/status/201",
       "https://fxtwitter.com/fx/status/202",
@@ -196,7 +218,7 @@ async function run(): Promise<void> {
       mirrorStatusReplies.push(payload);
       return { id: "mirror-status-reply" };
     },
-  } as never);
+  }));
   assert.deepEqual(mirrorStatusTargets, [
     "https://vxtwitter.com/vx/status/201",
     "https://vxtwitter.com/fx/status/202",
@@ -205,8 +227,8 @@ async function run(): Promise<void> {
   assert.equal((mirrorStatusReplies[0] as { flags?: number }).flags, MessageFlags.IsComponentsV2);
 
   const youtubeDisabledReplies: unknown[] = [];
-  const youtubeDisabledMessage = {
-    ...message,
+  const youtubeDisabledMessage = createMessage({
+    ...messageOptions,
     content: "youtube.com/c/custom",
     suppressEmbeds: async () => {
       throw new Error("suppress should not be called");
@@ -214,23 +236,23 @@ async function run(): Promise<void> {
     reply: async (payload: unknown) => {
       youtubeDisabledReplies.push(payload);
     },
-  };
-  await new LinkPreviewMessageHandler(createCtx({ YOUTUBE_PREVIEW_ENABLED: false }) as never).onMessage(youtubeDisabledMessage as never);
+  });
+  await new LinkPreviewMessageHandler(createCtx({ YOUTUBE_PREVIEW_ENABLED: false })).onMessage(youtubeDisabledMessage);
   assert.deepEqual(youtubeDisabledReplies, []);
 
   const passedYoutubeOptions: unknown[] = [];
   const injectedReplies: unknown[] = [];
-  const injectedMessage = {
-    ...message,
+  const injectedMessage = createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=abc123",
     reply: async (payload: unknown) => {
       injectedReplies.push(payload);
     },
-  };
+  });
   const injectedCtx = createCtx();
   const injectedMediaResolver = async () => ({ status: "fallback" as const, reason: "test" });
   const injectedFetcher = async () => new Response(null, { status: 404 });
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async (_targets, options) => {
       passedYoutubeOptions.push(options);
       return [{
@@ -240,17 +262,17 @@ async function run(): Promise<void> {
     },
     mediaResolver: injectedMediaResolver,
     fetcher: injectedFetcher,
-  }).onMessage(injectedMessage as never);
+  }).onMessage(injectedMessage);
   assert.equal(passedYoutubeOptions.length, 1);
   assert.deepEqual(passedYoutubeOptions[0], {
     apiKey: "",
     requestTimeoutMs: 10,
     componentsOnly: true,
     attachmentSizeLimitBytes: 100_000_000,
-    config: (injectedCtx as { config: unknown }).config,
+    config: injectedCtx.config,
     aiRouter: undefined,
     guildId: "guild-1",
-    log: (injectedCtx as { log: unknown }).log,
+    log: injectedCtx.log,
     translate: undefined,
     mediaResolver: injectedMediaResolver,
     fetcher: injectedFetcher,
@@ -272,19 +294,19 @@ async function run(): Promise<void> {
       content_type: "video/mp4",
     },
   };
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async () => {
       nativeFallbackCalled = true;
       return [];
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=native-message",
     embeds: [{ toJSON: () => nativeEmbed }],
     reply: async (payload: unknown) => {
       nativeReplies.push(payload);
     },
-  } as never);
+  }));
   assert.equal(nativeFallbackCalled, false);
   assert.equal(nativeReplies.length, 1);
   const nativePayload = nativeReplies[0] as { flags?: number; embeds?: unknown[]; components?: Array<{ type?: number; components?: Array<{ type?: number }> }> };
@@ -297,7 +319,7 @@ async function run(): Promise<void> {
   let failedNativeResolverCalls = 0;
   let failedNativeSendAttempts = 0;
   const failedNativeReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async () => {
       failedNativeFallbackCalled = true;
       return [];
@@ -309,8 +331,8 @@ async function run(): Promise<void> {
     fetcher: async () => new Response(null, {
       headers: { "content-type": "video/mp4", "content-length": "100000001" },
     }),
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=native-send-failed",
     embeds: [{ toJSON: () => ({ ...nativeEmbed, url: "https://www.youtube.com/watch?v=native-send-failed" }) }],
     reply: async (payload: unknown) => {
@@ -318,7 +340,7 @@ async function run(): Promise<void> {
       if (failedNativeSendAttempts === 1) throw new Error("native payload rejected");
       failedNativeReplies.push(payload);
     },
-  } as never);
+  }));
   // native送信失敗時は同じ準備済み文書を再描画し、取得・翻訳をやり直さない。
   assert.equal(failedNativeFallbackCalled, false);
   assert.equal(failedNativeResolverCalls, 1);
@@ -329,7 +351,7 @@ async function run(): Promise<void> {
   let thumbnailNativeFallbackCalled = false;
   let thumbnailNativeResolverCalls = 0;
   const thumbnailNativeReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async () => {
       thumbnailNativeFallbackCalled = true;
       return [];
@@ -341,8 +363,8 @@ async function run(): Promise<void> {
     fetcher: async () => new Response(null, {
       headers: { "content-type": "video/mp4", "content-length": "100000001" },
     }),
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=thumbnail-native",
     embeds: [{
       toJSON: () => ({
@@ -356,7 +378,7 @@ async function run(): Promise<void> {
     reply: async (payload: unknown) => {
       thumbnailNativeReplies.push(payload);
     },
-  } as never);
+  }));
   // native Embedがあれば媒体種別と独立して同じ文書を翻訳し、Data APIを再取得しない。
   assert.equal(thumbnailNativeFallbackCalled, false);
   assert.equal(thumbnailNativeResolverCalls, 1);
@@ -366,19 +388,19 @@ async function run(): Promise<void> {
 
   const urllessNativeFallbackTargets: string[] = [];
   const urllessReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async (targets) => {
       urllessNativeFallbackTargets.push(...targets.map((target) => target.canonicalUrl));
       return [];
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=url-less-one youtube.com/watch?v=url-less-two",
     embeds: [{ toJSON: () => ({ type: "video", video: { url: "https://www.youtube.com/embed/unknown" } }) }],
     reply: async (payload: unknown) => {
       urllessReplies.push(payload);
     },
-  } as never);
+  }));
   assert.deepEqual(urllessNativeFallbackTargets, [
     "https://www.youtube.com/watch?v=url-less-one",
     "https://www.youtube.com/watch?v=url-less-two",
@@ -391,29 +413,29 @@ async function run(): Promise<void> {
 
   let delayedFallbackCalled = false;
   const delayedReplies: unknown[] = [];
-  const delayedMessage = {
-    ...message,
+  const delayedMessage = createMessage({
+    ...messageOptions,
     id: "delayed-native-message",
     content: "youtube.com/watch?v=delayed-native",
     embeds: [],
     reply: async (payload: unknown) => {
       delayedReplies.push(payload);
     },
-  };
+  });
   // 公式 Embed が後から付くのを待たず、すぐ自前のカードを作る
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async () => {
       delayedFallbackCalled = true;
       return [];
     },
     mediaResolver: async () => ({ status: "fallback", reason: "test_stub" }),
-  }).onMessage(delayedMessage as never);
+  }).onMessage(delayedMessage);
   assert.equal(delayedFallbackCalled, true);
   assert.equal(delayedReplies.length, 1);
 
   let dmYoutubeCalls = 0;
-  const dmMessage = {
-    ...message,
+  const dmMessage = createMessage({
+    ...messageOptions,
     guild: null,
     content: "youtube.com/watch?v=dm-test",
     suppressEmbeds: async () => {
@@ -422,45 +444,45 @@ async function run(): Promise<void> {
     reply: async () => {
       throw new Error("reply should not be called in dm");
     },
-  };
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  });
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async () => {
       dmYoutubeCalls += 1;
       return [];
     },
-  }).onMessage(dmMessage as never);
+  }).onMessage(dmMessage);
   assert.equal(dmYoutubeCalls, 0);
 
   const tier2Options: unknown[] = [];
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async (_targets, options) => {
       tier2Options.push(options);
       return [];
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     guild: { id: "guild-1", premiumTier: 2 },
     content: "youtube.com/watch?v=tier2",
-  } as never);
+  }));
   assert.equal((tier2Options[0] as { attachmentSizeLimitBytes?: number }).attachmentSizeLimitBytes, 50_000_000);
 
   const defaultLimitOptions: unknown[] = [];
-  await new LinkPreviewMessageHandler(injectedCtx as never, {
+  await new LinkPreviewMessageHandler(injectedCtx, {
     buildYouTubeReplyPayloads: async (_targets, options) => {
       defaultLimitOptions.push(options);
       return [];
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     guild: { id: "guild-1", premiumTier: 1 },
     content: "youtube.com/watch?v=default-limit",
-  } as never);
+  }));
   assert.equal((defaultLimitOptions[0] as { attachmentSizeLimitBytes?: number }).attachmentSizeLimitBytes, 10 * 1024 * 1024);
 
   const productionEvents: string[] = [];
   const productionReplies: unknown[] = [];
   const savedReferences: unknown[] = [];
-  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }) as never, {
+  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }), {
     cacheYouTubeVideoForPost: async (_ctx, target) => {
       productionEvents.push(`cache:${target.videoId}`);
       return { mediaMode: "vps", mediaUrl: `https://media.example/${target.videoId}.mp4`, lastError: null };
@@ -472,8 +494,8 @@ async function run(): Promise<void> {
     buildYouTubeReplyPayloads: async () => {
       throw new Error("VPS媒体ではnative Embedを使ってよい");
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=cache-before-native",
     embeds: [{ toJSON: () => ({ ...nativeEmbed, url: "https://www.youtube.com/watch?v=cache-before-native" }) }],
     reply: async (payload: unknown) => {
@@ -481,28 +503,28 @@ async function run(): Promise<void> {
       productionReplies.push(payload);
       return { id: "production-reply", components: [], edit: async () => undefined };
     },
-  } as never);
+  }));
   assert.deepEqual(productionEvents, ["cache:cache-before-native", "reply"]);
   assert.equal(JSON.stringify(productionReplies[0]).includes("https://media.example/cache-before-native.mp4"), true);
   assert.equal((savedReferences[0] as { notification: { message: { id: string } } }).notification.message.id, "production-reply");
 
   let recoveryReplyCount = 0;
   let recoveryFallbackBuilds = 0;
-  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }) as never, {
+  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }), {
     cacheYouTubeVideoForPost: async () => ({ mediaMode: "vps", mediaUrl: "https://media.example/recovery.mp4", lastError: null }),
     saveYouTubeVideoCacheReference: async () => { throw new Error("reference recovery failed"); },
     buildYouTubeReplyPayloads: async () => { recoveryFallbackBuilds += 1; return []; },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=reference-recovery",
     embeds: [{ toJSON: () => ({ ...nativeEmbed, url: "https://www.youtube.com/watch?v=reference-recovery" }) }],
     reply: async () => { recoveryReplyCount += 1; return { id: "recovery-reply", components: [], edit: async () => undefined }; },
-  } as never);
+  }));
   assert.equal(recoveryReplyCount, 1);
   assert.equal(recoveryFallbackBuilds, 0);
 
   const fallbackPayloads: unknown[] = [];
-  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }) as never, {
+  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }), {
     cacheYouTubeVideoForPost: async () => ({
       mediaMode: "google",
       mediaUrl: "https://rr.example.googlevideo.com/direct.mp4",
@@ -510,53 +532,53 @@ async function run(): Promise<void> {
     }),
     saveYouTubeVideoCacheReference: async (_ctx, _repo, _target, _input, notification) => notification.media,
     buildYouTubeReplyPayloads: async () => [buildYouTubeComponentsOnlyFallbackPayload("https://www.youtube.com/watch?v=google-fallback")],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=google-fallback",
     reply: async (payload: unknown) => {
       fallbackPayloads.push(payload);
       return { id: "google-reply", components: [], edit: async () => undefined };
     },
-  } as never);
+  }));
   const fallbackJson = JSON.stringify(fallbackPayloads[0]);
   assert.equal(fallbackJson.includes("rr.example.googlevideo.com/direct.mp4"), false);
   assert.equal(fallbackJson.includes("i.ytimg.com"), false);
   assert.equal(fallbackJson.includes("attachment://"), false);
 
   let nonVideoCacheCalls = 0;
-  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }) as never, {
+  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "production" }), {
     cacheYouTubeVideoForPost: async () => {
       nonVideoCacheCalls += 1;
       return { mediaMode: "none", lastError: null };
     },
     buildYouTubeReplyPayloads: async () => [],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/playlist?list=playlist-1 youtube.com/@channel-1",
     reply: async () => ({ id: "playlist-reply" }),
-  } as never);
+  }));
   assert.equal(nonVideoCacheCalls, 0);
 
   let debugCacheCalls = 0;
-  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "debug" }) as never, {
+  await new LinkPreviewMessageHandler(createCtx({ BOT_PROFILE: "debug" }), {
     cacheYouTubeVideoForPost: async () => {
       debugCacheCalls += 1;
       return { mediaMode: "none", lastError: null };
     },
     buildYouTubeReplyPayloads: async () => [],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "youtube.com/watch?v=debug-video",
     reply: async () => ({ id: "debug-reply" }),
-  } as never);
+  }));
   assert.equal(debugCacheCalls, 0);
 
   const githubTarget = parseGithubUrl("https://github.com/octo/hello/issues/42")!;
   const githubEmbedImageUrl = "https://opengraph.githubassets.com/abc/octo/hello";
-  assert.deepEqual(extractGithubEmbedImageUrls({ embeds: [
+  assert.deepEqual(extractGithubEmbedImageUrls(createMessage({ embeds: [
     { toJSON: () => ({ url: "https://github.com/octo/hello", image: { url: githubEmbedImageUrl } }) },
     { toJSON: () => ({ url: "https://example.com/not-github", image: { url: "https://example.com/ignored.png" } }) },
-  ] } as never), new Map([["https://github.com/octo/hello", githubEmbedImageUrl]]));
+  ] })), new Map([["https://github.com/octo/hello", githubEmbedImageUrl]]));
   const githubFailureResult = {
     target: githubTarget,
     status: "error" as const,
@@ -565,30 +587,30 @@ async function run(): Promise<void> {
   };
   let githubOnlySuppressCalls = 0;
   const githubOnlyReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(createCtx() as never, {
+  await new LinkPreviewMessageHandler(createCtx(), {
     buildGithubReplyPayloads: async () => [githubFailureResult],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: githubTarget.canonicalUrl,
     embeds: [],
     suppressEmbeds: async () => { githubOnlySuppressCalls += 1; },
     reply: async (payload: unknown) => { githubOnlyReplies.push(payload); },
-  } as never);
+  }));
   assert.equal(githubOnlySuppressCalls, 0);
   assert.equal(githubOnlyReplies.length, 0);
 
   // 一時的な失敗だけの GitHub 単独投稿は、カードを出さずに再試行対象として追跡側へ伝える
   const deferred: string[][] = [];
   for (const reason of ["rate_limited", "not_found"] as const) {
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       buildGithubReplyPayloads: async () => [{
         target: githubTarget, status: "error" as const, reason, payload: buildGithubFailurePayload(githubTarget, reason),
       }],
       deferExpansion: async (_message, key) => { deferred.push([reason, key]); },
-    }).onMessage({
-      ...message, content: githubTarget.canonicalUrl, embeds: [],
+    }).onMessage(createMessage({
+      ...messageOptions, content: githubTarget.canonicalUrl, embeds: [],
       suppressEmbeds: async () => undefined, reply: async () => undefined,
-    } as never);
+    }));
   }
   assert.deepEqual(deferred, [["rate_limited", "github:retry"]]);
 
@@ -608,22 +630,22 @@ async function run(): Promise<void> {
       allowedMentions: { parse: [], repliedUser: false },
     } satisfies GithubPreviewPayload,
   };
-  await new LinkPreviewMessageHandler(createCtx() as never, {
+  await new LinkPreviewMessageHandler(createCtx(), {
     buildGithubReplyPayloads: async () => [githubSuccessResult, githubFailureResult],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: "https://github.com/octo/hello https://github.com/octo/hello/issues/42",
     embeds: [],
     suppressEmbeds: async () => { githubMixedSuppressCalls += 1; },
     reply: async (payload: unknown) => { githubMixedReplies.push(payload); },
-  } as never);
+  }));
   assert.equal(githubMixedSuppressCalls, 1);
   assert.equal(githubMixedReplies.length, 2);
   assert.equal(JSON.stringify(githubMixedReplies[0]).includes("GitHub成功カード"), true);
   assert.equal(JSON.stringify(githubMixedReplies[1]).includes("GitHubリンクを取得できませんでした"), true);
 
   let githubMaxTargets: string[] = [];
-  await new LinkPreviewMessageHandler(createCtx() as never, {
+  await new LinkPreviewMessageHandler(createCtx(), {
     buildGithubReplyPayloads: async (targets) => {
       githubMaxTargets = targets.map((item) => item.canonicalUrl);
       return targets.map((item) => ({
@@ -633,31 +655,31 @@ async function run(): Promise<void> {
         payload: buildGithubFailurePayload(item, "not_found"),
       }));
     },
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: Array.from({ length: 6 }, (_, index) => `https://github.com/octo/hello/issues/${index + 1}`).join(" "),
     embeds: [],
     suppressEmbeds: async () => { throw new Error("GitHub-only failures must not suppress"); },
     reply: async () => { throw new Error("GitHub-only failures must not reply"); },
-  } as never);
+  }));
   assert.equal(githubMaxTargets.length, 5);
 
   let mixedWithExistingSuppressCalls = 0;
   const mixedWithExistingReplies: unknown[] = [];
-  await new LinkPreviewMessageHandler(createCtx() as never, {
+  await new LinkPreviewMessageHandler(createCtx(), {
     expandTwitterLinks: async () => [],
     buildGithubReplyPayloads: async () => [githubFailureResult],
-  }).onMessage({
-    ...message,
+  }).onMessage(createMessage({
+    ...messageOptions,
     content: `https://x.com/user/status/123 ${githubTarget.canonicalUrl}`,
     embeds: [],
     suppressEmbeds: async () => { mixedWithExistingSuppressCalls += 1; },
     reply: async (payload: unknown) => { mixedWithExistingReplies.push(payload); },
-  } as never);
+  }));
   assert.equal(mixedWithExistingSuppressCalls, 1);
   assert.equal(mixedWithExistingReplies.length, 1);
 
-  const refreshMessage = (url: string) => ({
+  const refreshMessage = (url: string) => createMessage({
     id: "message-1",
     components: [{
       toJSON: () => ({
@@ -670,8 +692,8 @@ async function run(): Promise<void> {
     }],
   });
   const refreshed = await refreshPreviewTranslationState(
-    refreshMessage("https://www.youtube.com/watch?v=video-1") as never,
-    { config: {}, log: { warn() {} } } as never,
+    refreshMessage("https://www.youtube.com/watch?v=video-1"),
+    createCtx(),
     "guild-1",
     "channel-1",
     {
@@ -689,7 +711,7 @@ async function run(): Promise<void> {
   );
   assert.equal(refreshed?.document.source, "youtube");
   assert.equal(refreshed?.messageId, "message-1");
-  const refreshGithubMessage = {
+  const refreshGithubMessage = createMessage({
     id: "message-2",
     components: [{
       toJSON: () => ({
@@ -706,11 +728,11 @@ async function run(): Promise<void> {
         ],
       }),
     }],
-  };
+  });
   let refreshedGithubImageOptions: ReadonlyMap<string, string> | undefined;
   const refreshedGithub = await refreshPreviewTranslationState(
-    refreshGithubMessage as never,
-    { config: { GITHUB_API_TOKEN: "test-token" }, log: { warn() {} } } as never,
+    refreshGithubMessage,
+    createCtx({ GITHUB_API_TOKEN: "test-token" }),
     "guild-1",
     "channel-1",
     {
@@ -754,8 +776,8 @@ async function run(): Promise<void> {
   // 専用の展開に当てはまらないリンクは汎用の展開として作り直す
   const refreshedWebUrls: string[] = [];
   assert.equal(await refreshPreviewTranslationState(
-    refreshMessage("https://example.com") as never,
-    {} as never,
+    refreshMessage("https://example.com"),
+    createCtx(),
     "guild-1",
     "channel-1",
     {
@@ -767,8 +789,8 @@ async function run(): Promise<void> {
   ), null);
   assert.deepEqual(refreshedWebUrls, ["https://example.com/"]);
   const refreshedWeb = await refreshPreviewTranslationState(
-    refreshMessage("https://example.com/article") as never,
-    {} as never,
+    refreshMessage("https://example.com/article"),
+    createCtx(),
     "guild-1",
     "channel-1",
     {
@@ -807,7 +829,7 @@ async function run(): Promise<void> {
     let release!: () => void;
     let started = 0;
     let suppressed = 0;
-    const tiktokMessage = {
+    const tiktokMessage = createMessage({
       id: "tiktok-1",
       author: { bot: false, id: "user-1" },
       guild: { id: "guild-1", premiumTier: 0 },
@@ -816,13 +838,13 @@ async function run(): Promise<void> {
       content: "https://www.tiktok.com/@user/video/123",
       suppressEmbeds: async () => { suppressed += 1; },
       reply: async () => undefined,
-    };
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    });
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTikTokLinks: async () => {
         started += 1;
         await new Promise<void>((resolve) => { release = resolve; });
       },
-    }).onMessage(tiktokMessage as never);
+    }).onMessage(tiktokMessage);
     assert.equal(started, 1);
     assert.equal(suppressed, 1);
     release();
@@ -847,12 +869,12 @@ async function run(): Promise<void> {
     let release!: () => void;
     const expanded: Array<{ shortcode: string; attachmentSizeLimitBytes: number }> = [];
     let suppressed = 0;
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandInstagramLinks: async (_message, targets, deps) => {
         expanded.push(...targets.map((t) => ({ shortcode: t.shortcode, attachmentSizeLimitBytes: deps.attachmentSizeLimitBytes })));
         await new Promise<void>((resolve) => { release = resolve; });
       },
-    }).onMessage({
+    }).onMessage(createMessage({
       id: "instagram-1",
       author: { bot: false, id: "user-1" },
       guild: { id: "guild-1", premiumTier: 0 },
@@ -861,7 +883,7 @@ async function run(): Promise<void> {
       content: "見て https://www.instagram.com/reel/DHVrPLrIyQ_/?igsh=abc と instagram.com/natgeo/reel/DHVrPLrIyQ_/",
       suppressEmbeds: async () => { suppressed += 1; },
       reply: async () => undefined,
-    } as never);
+    }));
     assert.deepEqual(expanded.map((e) => e.shortcode), ["DHVrPLrIyQ_"], "同じ投稿は1回だけ展開する");
     assert.ok((expanded[0]?.attachmentSizeLimitBytes ?? 0) > 0);
     assert.equal(suppressed, 1);
@@ -873,8 +895,8 @@ async function run(): Promise<void> {
     let refreshOptions: { attachmentSizeLimitBytes: number } | undefined;
     const instagramUrl = "https://www.instagram.com/reel/DHVrPLrIyQ_/";
     const refreshedInstagram = await refreshPreviewTranslationState(
-      refreshMessage(instagramUrl) as never,
-      { config: {}, log: { warn() {} } } as never,
+      refreshMessage(instagramUrl),
+      createCtx(),
       "guild-1",
       "channel-1",
       {
@@ -903,7 +925,7 @@ async function run(): Promise<void> {
   // 記事カードの「記事を開く」が Steam のページを指していても、X のプレビューは X として再構築する
   {
     const calls: string[] = [];
-    const xMessage = {
+    const xMessage = createMessage({
       id: "message-3",
       components: [{
         toJSON: () => ({
@@ -917,20 +939,26 @@ async function run(): Promise<void> {
           }],
         }),
       }],
-    };
+    });
     const refreshedX = await refreshPreviewTranslationState(
-      xMessage as never,
-      { config: {}, log: { warn() {} } } as never,
+      xMessage,
+      createCtx(),
       "guild-1",
       "channel-1",
       {
         buildSteam: async () => { calls.push("steam"); return []; },
         buildTwitter: async () => {
           calls.push("x");
-          return [{ previewState: {
-            document: { version: 1, source: "x", url: "https://x.com/user/status/123", openLabel: "Xで開く", blocks: [] },
-            translations: { translations: {} },
-          } }] as never;
+          return [{
+            embeds: [],
+            flags: MessageFlags.IsComponentsV2,
+            components: [],
+            allowedMentions: { parse: [], repliedUser: false },
+            previewState: {
+              document: { version: 1, source: "x", url: "https://x.com/user/status/123", openLabel: "Xで開く", blocks: [] },
+              translations: { translations: {} },
+            },
+          }];
         },
       },
     );
@@ -939,9 +967,14 @@ async function run(): Promise<void> {
   }
 
   // Discord の公式 Embed が抑制の後から生成された場合は、カードを送った後に取り直して、残っていればもう一度抑制する
-  const lateEmbedMessage = (options: { lateEmbeds: number; failFetch?: boolean; content?: string }) => {
+  const lateEmbedMessage = (options: {
+    lateEmbeds: number;
+    failFetch?: boolean;
+    failSuppress?: boolean;
+    content?: string;
+  }) => {
     const events: string[] = [];
-    const message = {
+    const message = createMessage({
       id: "late-1",
       author: { bot: false, id: "user-1" },
       guild: { id: "guild-1", premiumTier: 0 },
@@ -949,7 +982,10 @@ async function run(): Promise<void> {
       channelId: "channel-1",
       content: options.content ?? "https://x.com/user/status/123",
       embeds: [],
-      suppressEmbeds: async () => { events.push("suppress"); },
+      suppressEmbeds: async () => {
+        events.push("suppress");
+        if (options.failSuppress) throw new Error("Missing Permissions");
+      },
       reply: async () => { events.push("reply"); return { id: "reply-1" }; },
       fetch: async () => {
         events.push("fetch");
@@ -959,90 +995,88 @@ async function run(): Promise<void> {
           suppressEmbeds: async () => { events.push("suppress-late"); },
         };
       },
-    };
+    });
     return { message, events };
   };
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1 });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["suppress", "x-cards", "fetch", "suppress-late"]);
   }
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 0 });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["suppress", "x-cards", "fetch"], "Embed が無ければ抑制し直さない");
   }
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1, failFetch: true });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["suppress", "x-cards", "fetch"], "取り直しに失敗しても例外にしない");
   }
   {
     // 権限不足などで最初の抑制に失敗したときは、再確認しても抑制できないので取り直さない
-    const { message, events } = lateEmbedMessage({ lateEmbeds: 1 });
-    message.suppressEmbeds = async () => { events.push("suppress"); throw new Error("Missing Permissions"); };
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    const { message, events } = lateEmbedMessage({ lateEmbeds: 1, failSuppress: true });
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["suppress", "x-cards"]);
   }
   // 抑制の前に messageUpdate の監視を始め（抑制との間に付いた Embed も取りこぼさない）、抑制に失敗したら監視をやめる。
   // カードの送信は抑制の完了を待たない
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 0 });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
       lateEmbedWatcher: {
         watch: (watched) => { events.push(`watch:${watched.id}`); },
         unwatch: (id) => { events.push(`unwatch:${id}`); },
       },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["watch:late-1", "suppress", "x-cards", "fetch"]);
   }
   {
-    const { message, events } = lateEmbedMessage({ lateEmbeds: 0 });
-    message.suppressEmbeds = async () => { events.push("suppress"); throw new Error("Missing Permissions"); };
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    const { message, events } = lateEmbedMessage({ lateEmbeds: 0, failSuppress: true });
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTwitterLinks: async () => { events.push("x-cards"); return []; },
       lateEmbedWatcher: {
         watch: (watched) => { events.push(`watch:${watched.id}`); },
         unwatch: (id) => { events.push(`unwatch:${id}`); },
       },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, ["watch:late-1", "suppress", "x-cards", "unwatch:late-1"]);
   }
   {
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1, content: "ただの雑談です" });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       lateEmbedWatcher: {
         watch: (watched) => { events.push(`watch:${watched.id}`); },
         unwatch: (id) => { events.push(`unwatch:${id}`); },
       },
-    }).onMessage(message as never);
+    }).onMessage(message);
     assert.deepEqual(events, [], "プレビュー対象が無ければ監視しない");
   }
   {
     // プレビュー対象が無いメッセージは最初から抑制していないので、取り直しもしない
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1, content: "ただの雑談です" });
-    await new LinkPreviewMessageHandler(createCtx() as never).onMessage(message as never);
+    await new LinkPreviewMessageHandler(createCtx()).onMessage(message);
     assert.deepEqual(events, []);
   }
   {
     // TikTok は完了を待たずに展開するので、展開が終わった後にも取り直して確認する
     let release!: () => void;
     const { message, events } = lateEmbedMessage({ lateEmbeds: 1, content: "https://www.tiktok.com/@user/video/123" });
-    await new LinkPreviewMessageHandler(createCtx() as never, {
+    await new LinkPreviewMessageHandler(createCtx(), {
       expandTikTokLinks: async () => {
         await new Promise<void>((resolve) => { release = resolve; });
         events.push("tiktok-cards");
       },
-    }).onMessage(message as never);
+    }).onMessage(message);
     const beforeTikTok = events.length;
     // カードをまだ送っていない onMessage の終わりには取り直さない（展開が終わってから確認する）
     assert.deepEqual(events, ["suppress"]);
@@ -1055,7 +1089,7 @@ async function run(): Promise<void> {
   // カードを出すか決める前の build の失敗は、onMessage の呼び出し元へ返す
   {
     const events: string[] = [];
-    const handler = new LinkPreviewMessageHandler(createCtx() as never, { lateEmbedWatcher: null });
+    const handler = new LinkPreviewMessageHandler(createCtx(), { lateEmbedWatcher: null });
     (handler as unknown as { sites: unknown[] }).sites = [{
       hasLinks: () => true,
       open: () => ({
@@ -1072,14 +1106,14 @@ async function run(): Promise<void> {
       }),
     }];
     await assert.rejects(
-      handler.onMessage({
+      handler.onMessage(createMessage({
         id: "build-fails-early",
         content: "x",
         channelId: "channel",
         author: { bot: false },
         guild: { id: "guild-1" },
         guildId: "guild-1",
-      } as never),
+      })),
       /build failed early/,
     );
     assert.deepEqual(events, ["build"]);
@@ -1102,7 +1136,7 @@ async function run(): Promise<void> {
     const expandGate = new Promise<void>((resolve) => {
       releaseExpand = resolve;
     });
-    const handler = new LinkPreviewMessageHandler(createCtx() as never, { lateEmbedWatcher: null });
+    const handler = new LinkPreviewMessageHandler(createCtx(), { lateEmbedWatcher: null });
     (handler as unknown as { sites: unknown[] }).sites = [
       {
         hasLinks: () => true,
@@ -1135,7 +1169,7 @@ async function run(): Promise<void> {
     ];
     process.on("unhandledRejection", onUnhandled);
     try {
-      const handled = handler.onMessage({
+      const handled = handler.onMessage(createMessage({
         id: "build-fails-late",
         content: "x",
         channelId: "channel",
@@ -1143,7 +1177,7 @@ async function run(): Promise<void> {
         guild: { id: "guild-1" },
         guildId: "guild-1",
         suppressEmbeds: async () => undefined,
-      } as never).then(
+      })).then(
         () => "resolved",
         (error: unknown) => {
           events.push(String(error));
@@ -1173,26 +1207,27 @@ async function run(): Promise<void> {
     });
     const buildOne = (gate: Promise<void>) => async (
       targets: readonly unknown[],
-      options: { onInitial?: (results: unknown[]) => void },
+      options?: { onInitial?: (results: unknown[]) => void },
     ) => {
       const results = [{ target: targets[0], status: "success", payload: { components: [] } }];
-      options.onInitial?.(results);
+      options?.onInitial?.(results);
       await gate;
       return results;
     };
-    const handler = new LinkPreviewMessageHandler(createCtx() as never, {
+    const handler = new LinkPreviewMessageHandler(createCtx(), {
       lateEmbedWatcher: null,
       suppressLateEmbeds: async () => undefined,
       replyInitial: async () => false,
-      replyExpansion: async (_message: unknown, key: string) => {
+      replyExpansion: async (_message: Message, key: string) => {
         events.push(key);
-        return { id: key };
+        return createMessage({ id: key });
       },
       buildGithubReplyPayloads: buildOne(githubGate),
       buildWebReplyPayloads: buildOne(new Promise((resolve) => setTimeout(resolve, 5))),
+      // GitHub と Web で build 結果の型が異なるため、共通の偽 build 関数を両方の型に合わせて型を消す。
     } as never);
 
-    const handled = handler.onMessage({
+    const handled = handler.onMessage(createMessage({
       id: "rerender",
       content: "https://github.com/octo/hello https://a.example/",
       channelId: "channel",
@@ -1201,7 +1236,7 @@ async function run(): Promise<void> {
       guildId: "guild-1",
       embeds: [],
       suppressEmbeds: async () => undefined,
-    } as never);
+    }));
     await new Promise((resolve) => setTimeout(resolve, 100));
     const eventsBeforeGithub = [...events];
     releaseGithub();
@@ -1216,15 +1251,15 @@ async function run(): Promise<void> {
 {
   const unwatched: string[] = [];
   const suppressions: boolean[] = [];
-  const handler = new LinkPreviewMessageHandler(createCtx() as never, {
+  const handler = new LinkPreviewMessageHandler(createCtx(), {
     lateEmbedWatcher: { watch: () => undefined, unwatch: (id: string) => { unwatched.push(id); } },
   });
-  const messageWith = (suppressed: boolean) => ({
+  const messageWith = (suppressed: boolean) => createMessage({
     id: "m", flags: { has: (flag: number) => suppressed && flag === MessageFlags.SuppressEmbeds },
     suppressEmbeds: async (value: boolean) => { suppressions.push(value); },
   });
-  await handler.releaseEmbeds(messageWith(true) as never);
-  await handler.releaseEmbeds(messageWith(false) as never);
+  await handler.releaseEmbeds(messageWith(true));
+  await handler.releaseEmbeds(messageWith(false));
   assert.deepEqual(unwatched, ["m", "m"]);
   assert.deepEqual(suppressions, [false]);
 }
@@ -1234,8 +1269,8 @@ async function run(): Promise<void> {
   const events: string[] = [];
   let finish!: () => void;
   const background = new Promise<void>((resolve) => { finish = resolve; }).then(() => { events.push("background"); });
-  const handler = new LinkPreviewMessageHandler(createCtx() as never, {
-    replyExpansion: async () => ({ id: "reply" }) as never, lateEmbedWatcher: null,
+  const handler = new LinkPreviewMessageHandler(createCtx(), {
+    replyExpansion: async () => createMessage({ id: "reply" }), lateEmbedWatcher: null,
   });
   const session = (expand: (run: { backgroundTasks: Promise<void>[] }) => Promise<boolean>) => ({
     hasLinks: () => true, open: () => ({ hasTargets: true, shouldSuppress: () => false, expand }),
@@ -1244,9 +1279,9 @@ async function run(): Promise<void> {
     session(async (run) => { run.backgroundTasks.push(background); return false; }),
     session(async () => { throw new Error("expand failed"); }),
   ];
-  const handled = handler.onMessage({
+  const handled = handler.onMessage(createMessage({
     id: "failing", content: "x", channelId: "channel", author: { bot: false }, guild: { id: "guild-1" }, guildId: "guild-1",
-  } as never).catch((error: unknown) => { events.push(String(error)); });
+  })).catch((error: unknown) => { events.push(String(error)); });
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(events, []);
   finish();
