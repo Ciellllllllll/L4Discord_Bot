@@ -67,20 +67,83 @@ export type DatabaseRuntime = {
 
 export type DatabaseRuntimeCleanup = () => void | Promise<void>;
 
-/** Registers resources while initializing a database runtime and releases them if initialization fails. */
+export type CreateDatabaseRuntimeOptions = {
+  /** 停止時の解放処理を登録する。解放が始まっていれば false を返す。 */
+  registerShutdown?: (cleanup: DatabaseRuntimeCleanup) => boolean | void;
+};
+
+const DATABASE_RUNTIME_STOPPED_MESSAGE = "database runtime initialization stopped because shutdown started";
+
+/** Registers resources while initializing a database runtime and releases them if initialization fails or shutdown starts. */
 export async function createDatabaseRuntimeWithCleanup<T>(
-  create: (register: (cleanup: DatabaseRuntimeCleanup) => void) => Promise<T>,
+  create: (
+    register: (cleanup: DatabaseRuntimeCleanup) => boolean,
+    isStopping: () => boolean,
+  ) => Promise<T>,
+  registerShutdown?: (cleanup: DatabaseRuntimeCleanup) => boolean | void,
 ): Promise<T> {
   const cleanups: DatabaseRuntimeCleanup[] = [];
-  try {
-    return await create((cleanup) => { cleanups.push(cleanup); });
-  } catch (error) {
-    const cleanupErrors: unknown[] = [];
-    for (const cleanup of cleanups.reverse()) {
-      try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
+  const pendingCleanups = new Set<Promise<void>>();
+  const cleanupErrors: unknown[] = [];
+  const startup: { promise?: Promise<T> } = {};
+  let stopping = false;
+  let releasePromise: Promise<void> | undefined;
+
+  const runCleanup = async (cleanup: DatabaseRuntimeCleanup): Promise<void> => {
+    try {
+      await cleanup();
+    } catch (error) {
+      cleanupErrors.push(error);
     }
-    if (cleanupErrors.length > 0) {
-      (error as Error & { cleanupErrors?: unknown[] }).cleanupErrors = cleanupErrors;
+  };
+
+  const release = (): Promise<void> => releasePromise ??= (async () => {
+    stopping = true;
+    // 確保の途中で停止した場合は、実行中の確保が終わってから解放する。
+    // 先に資源を閉じると、確保中の処理と競合して解放漏れや二重解放になるため。
+    if (startup.promise) {
+      await startup.promise.catch(() => undefined);
+    }
+    while (cleanups.length > 0) {
+      await runCleanup(cleanups.pop()!);
+    }
+    while (pendingCleanups.size > 0) {
+      await Promise.all([...pendingCleanups]);
+    }
+    if (cleanupErrors.length > 0) throw cleanupErrors[0];
+  })();
+
+  const register = (cleanup: DatabaseRuntimeCleanup): boolean => {
+    if (!stopping) {
+      cleanups.push(cleanup);
+      return true;
+    }
+    // 停止開始後に確保された資源も残さない。解放処理の完了を待てるよう記録する。
+    const pending = runCleanup(cleanup);
+    pendingCleanups.add(pending);
+    void pending.then(() => { pendingCleanups.delete(pending); });
+    return false;
+  };
+
+  const accepted = registerShutdown ? registerShutdown(release) : true;
+  if (accepted === false) {
+    await release();
+    throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
+  }
+
+  startup.promise = create(register, () => stopping);
+  try {
+    const result = await startup.promise;
+    if (stopping) {
+      await release();
+      throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
+    }
+    return result;
+  } catch (error) {
+    try {
+      await release();
+    } catch {
+      (error as Error & { cleanupErrors?: unknown[] }).cleanupErrors = [...cleanupErrors];
     }
     throw error;
   }
@@ -102,32 +165,52 @@ async function migrateTemporarySchema(connectionString: string, schema: string, 
   try { await applyPostgresMigrations(pool, migrations); } finally { await pool.end(); }
 }
 
-export async function createDatabaseRuntime(config: AppConfig, log: pino.Logger): Promise<DatabaseRuntime> {
-  return createDatabaseRuntimeWithCleanup((register) => createDatabaseRuntimeUnsafe(config, log, register));
+export async function createDatabaseRuntime(
+  config: AppConfig,
+  log: pino.Logger,
+  options?: CreateDatabaseRuntimeOptions,
+): Promise<DatabaseRuntime> {
+  return createDatabaseRuntimeWithCleanup(
+    (register, isStopping) => createDatabaseRuntimeUnsafe(config, log, register, isStopping),
+    options?.registerShutdown,
+  );
 }
 
 async function createDatabaseRuntimeUnsafe(
   config: AppConfig,
   log: pino.Logger,
-  register: (cleanup: DatabaseRuntimeCleanup) => void,
+  register: (cleanup: DatabaseRuntimeCleanup) => boolean,
+  isStopping: () => boolean,
 ): Promise<DatabaseRuntime> {
+  const keep = (cleanup: DatabaseRuntimeCleanup): void => {
+    if (!register(cleanup)) {
+      throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
+    }
+  };
+  const throwIfStopping = (): void => {
+    if (isStopping()) {
+      throw new Error(DATABASE_RUNTIME_STOPPED_MESSAGE);
+    }
+  };
+
   const db = createPostgresMainKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_MAIN_SCHEMA, log });
-  register(() => db.destroy());
+  keep(() => db.destroy());
   const ticketDb = createPostgresTicketKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_TICKET_SCHEMA, log });
-  register(() => ticketDb.destroy());
+  keep(() => ticketDb.destroy());
   const aiHistoryDb = createPostgresAiHistoryKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AI_HISTORY_SCHEMA, log });
-  register(() => aiHistoryDb.destroy());
+  keep(() => aiHistoryDb.destroy());
   const automodDb = createPostgresAutomoderationKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AUTOMOD_SCHEMA, log });
-  register(() => automodDb.destroy());
+  keep(() => automodDb.destroy());
 
   const messageLogPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_LOG_SCHEMA, log);
-  register(() => messageLogPgPool.end());
+  keep(() => messageLogPgPool.end());
   const mainPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MAIN_SCHEMA, log);
-  register(() => mainPgPool.end());
+  keep(() => mainPgPool.end());
   const vcTimePgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_VC_TIME_SCHEMA, log);
-  register(() => vcTimePgPool.end());
+  keep(() => vcTimePgPool.end());
   const messageAttachmentPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA, log);
-  register(() => messageAttachmentPgPool.end());
+  keep(() => messageAttachmentPgPool.end());
+  keep(() => destroyReminderDb());
 
   await applyPostgresMigrations(mainPgPool, [
     { version: 1, name: "main_core_initial", apply: ensurePostgresMainSchema },
@@ -181,11 +264,16 @@ async function createDatabaseRuntimeUnsafe(
     { version: 35, name: "ai_provider_gemini", apply: (pool) => migratePostgresAiProviderGeminiSchema(pool, config.POSTGRES_MAIN_SCHEMA) },
     { version: 36, name: "drop_unused_empty_tables", apply: dropPostgresUnusedEmptyTables },
   ]);
+  // 停止が始まったら、次のスキーマの migration を始めない。
+  // 実行中の migration はトランザクション単位で完了またはロールバックしてから接続を閉じる。
+  throwIfStopping();
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [
     { version: 1, name: "ticket_initial", apply: ensurePostgresTicketDatabaseSchema },
     { version: 2, name: "modmail_threads_query_indexes", apply: migratePostgresModmailThreadIndexes },
   ], log);
+  throwIfStopping();
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_AI_HISTORY_SCHEMA, [{ version: 1, name: "ai_history_initial", apply: ensurePostgresAiHistorySchema }], log);
+  throwIfStopping();
   await migrateTemporarySchema(
     config.DATABASE_URL,
     config.POSTGRES_AUTOMOD_SCHEMA,
@@ -195,25 +283,31 @@ async function createDatabaseRuntimeUnsafe(
     ],
     log,
   );
+  throwIfStopping();
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_REMINDER_SCHEMA, [
     { version: 1, name: "reminder_initial", apply: ensurePostgresReminderSchema },
     { version: 2, name: "reminder_due_pending_index", apply: migratePostgresReminderDueIndex },
   ], log);
+  throwIfStopping();
   await applyPostgresMigrations(vcTimePgPool, [
     { version: 1, name: "vc_time_sessions_initial", apply: ensurePostgresVcTimeSchema },
     { version: 2, name: "vc_temp_initial", apply: ensurePostgresVcTempSchema },
     { version: 3, name: "vc_time_sessions_ended_at_index", apply: migratePostgresVcTimeRankingIndex },
   ]);
+  throwIfStopping();
   await applyPostgresMigrations(messageLogPgPool, [
     { version: 1, name: "message_logs_initial", apply: ensurePostgresMessageLogsSchema },
     { version: 2, name: "drop_redundant_message_log_indexes", apply: migratePostgresDropRedundantMessageLogIndexes },
   ]);
+  throwIfStopping();
   await applyPostgresMigrations(messageAttachmentPgPool, [{ version: 1, name: "message_attachments_initial", apply: prepareMessageAttachmentStorePostgres }]);
+  throwIfStopping();
 
   await pingPostgresKysely("main", db, config.POSTGRES_MAIN_SCHEMA);
   await pingPostgresKysely("ticket", ticketDb, config.POSTGRES_TICKET_SCHEMA);
   await pingPostgresKysely("aiHistory", aiHistoryDb, config.POSTGRES_AI_HISTORY_SCHEMA);
   await pingPostgresKysely("automod", automodDb, config.POSTGRES_AUTOMOD_SCHEMA);
+  throwIfStopping();
 
   const aiRouter = new AiProviderRouter(
     config,

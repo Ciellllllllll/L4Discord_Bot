@@ -20,6 +20,7 @@ import { ensurePostgresVcTimeSchema, migratePostgresVcTimeRankingIndex } from ".
 import { getOptionalPostgresTestUrl } from "../test/postgresTestEnv.js";
 import { closeDatabaseRuntime, createDatabaseRuntime, createDatabaseRuntimeWithCleanup } from "./databaseRuntime.js";
 import { startRuntimeUptime } from "./runtimeUptime.js";
+import { createShutdownController } from "./shutdownWithCleanup.js";
 
 const silentLogger = pino({ enabled: false });
 
@@ -611,4 +612,41 @@ test("createDatabaseRuntimeWithCleanup closes resources created before initializ
   );
 
   assert.deepEqual(calls, ["second", "first"]);
+});
+
+test("createDatabaseRuntimeWithCleanup releases acquired resources once when shutdown starts during acquisition", async () => {
+  const calls: string[] = [];
+  const controller = createShutdownController({ warn: () => undefined });
+  let finishAcquisition!: () => void;
+  const acquisitionGate = new Promise<void>((resolve) => { finishAcquisition = resolve; });
+
+  const initialization = createDatabaseRuntimeWithCleanup(
+    async (register, isStopping) => {
+      register(async () => {
+        calls.push("first:start");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        calls.push("first:end");
+      });
+      register(() => { calls.push("second"); });
+      await acquisitionGate;
+      assert.equal(isStopping(), true);
+      // 停止開始後に確保した資源も、その場で解放して残さない。
+      assert.equal(register(() => { calls.push("late"); }), false);
+      throw new Error("stopped during acquisition");
+    },
+    (cleanup) => controller.register(cleanup),
+  );
+  const shutdown = controller.shutdown();
+  assert.equal(calls.length, 0);
+
+  finishAcquisition();
+  await assert.rejects(initialization, /stopped during acquisition/);
+  await shutdown;
+  await controller.shutdown();
+
+  assert.deepEqual(calls.filter((call) => call === "second"), ["second"]);
+  assert.deepEqual(calls.filter((call) => call === "first:start"), ["first:start"]);
+  assert.deepEqual(calls.filter((call) => call === "first:end"), ["first:end"]);
+  assert.deepEqual(calls.filter((call) => call === "late"), ["late"]);
+  assert.ok(calls.indexOf("second") < calls.indexOf("first:start"));
 });

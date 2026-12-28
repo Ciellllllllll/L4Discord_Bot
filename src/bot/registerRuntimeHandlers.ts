@@ -27,18 +27,25 @@ export { respondToInteractionError } from "./interactionErrors.js";
 
 // 起動時のハンドラ登録。
 
-export async function registerRuntimeHandlers(ctx: BotContext): Promise<RuntimeHandlerHandle> {
+export async function registerRuntimeHandlers(
+  ctx: BotContext,
+  options?: { destroyClient?: () => void | Promise<void> },
+): Promise<RuntimeHandlerHandle> {
   const { log, client } = ctx;
   // リンクプレビュー関連オブジェクトの生成は linkPreviewRuntime モジュール (bot 側) で行う。
   // 生成の順番と、メッセージ処理の順番・条件は utilitiesMessage にあったときと同じ。
   const utilitiesBundle = createLinkPreviewRuntime(ctx);
-  const lifecycle = createRuntimeResourceLifecycle({ vcTemp: ctx.vcTemp, client, shutdownModerationFlows: async () => {
-    stopAiHistoryAdminPanelUpdates(ctx);
-    stopFeatureTimers();
-    await utilitiesBundle.coldLaugh.flushColdLaughCounts();
-    await utilitiesBundle.expansions.stop();
-    await shutdownModerationFlowRuntimes();
-  } });
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: ctx.vcTemp,
+    client: options?.destroyClient ? { destroy: options.destroyClient } : client,
+    shutdownModerationFlows: async () => {
+      stopAiHistoryAdminPanelUpdates(ctx);
+      stopFeatureTimers();
+      await utilitiesBundle.coldLaugh.flushColdLaughCounts();
+      await utilitiesBundle.expansions.stop();
+      await shutdownModerationFlowRuntimes();
+    },
+  });
 
   registerClientReadyHandler(ctx, lifecycle, utilitiesBundle);
   const eventHandle = await registerClientEventHandlers(ctx, lifecycle, utilitiesBundle);
