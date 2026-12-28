@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { UserPromptStore } from "./userPromptStore.js";
+import { createInMemoryAiUserPromptDb } from "../../test/inMemoryAiUserPromptDb.js";
+import { importUserPromptFiles, UserPromptStore } from "./userPromptStore.js";
 
 type PromptFixture = {
   rootDir: string;
   basePromptPath: string;
   userPromptDir: string;
-  userPromptPath: string;
 };
 
 function createFixture(): PromptFixture {
@@ -19,62 +18,15 @@ function createFixture(): PromptFixture {
   const userPromptDir = path.join(rootDir, "prompts");
   fs.mkdirSync(userPromptDir, { recursive: true });
   fs.writeFileSync(basePromptPath, "base prompt", "utf8");
-  const userPromptPath = path.join(userPromptDir, "1001_prompt.txt");
-  fs.writeFileSync(userPromptPath, "user prompt", "utf8");
-  return { rootDir, basePromptPath, userPromptDir, userPromptPath };
+  return { rootDir, basePromptPath, userPromptDir };
 }
 
-function createStore(fixture: PromptFixture): UserPromptStore {
+function createStore(fixture: PromptFixture, db = createInMemoryAiUserPromptDb().db): UserPromptStore {
   return new UserPromptStore({
+    db,
     basePromptPath: fixture.basePromptPath,
-    userPromptDir: fixture.userPromptDir,
   });
 }
-
-function trackReadFileSync(): { count: () => number; restore: () => void } {
-  const originalReadFileSync = fs.readFileSync;
-  let readCount = 0;
-
-  // モジュールが参照する node:fs の readFileSync を数えるため、組み込みの公開値を同期する
-  fs.readFileSync = ((...args: unknown[]) => {
-    readCount += 1;
-    return (originalReadFileSync as (...readArgs: unknown[]) => unknown)(...args);
-  }) as typeof fs.readFileSync;
-  syncBuiltinESMExports();
-
-  return {
-    count: () => readCount,
-    restore: () => {
-      fs.readFileSync = originalReadFileSync;
-      syncBuiltinESMExports();
-    },
-  };
-}
-
-void test("repeated reads reuse cached base and user prompts without readFileSync", () => {
-  const fixture = createFixture();
-  const tracker = trackReadFileSync();
-  try {
-    const store = createStore(fixture);
-
-    // 初回だけファイルを読み、2 回目以降はメタデータ確認だけで済むことを確かめる
-    assert.equal(store.load("1001", "alice"), "user prompt");
-    assert.equal(store.refreshBasePrompt().resolved, "base prompt");
-    assert.ok(store.updatedAt("1001", "alice") instanceof Date);
-    const readsAfterWarmup = tracker.count();
-
-    for (let i = 0; i < 5; i++) {
-      assert.ok(store.updatedAt("1001", "alice") instanceof Date);
-      assert.equal(store.refreshBasePrompt().resolved, "base prompt");
-      assert.equal(store.load("1001", "alice"), "user prompt");
-    }
-
-    assert.equal(tracker.count(), readsAfterWarmup);
-  } finally {
-    tracker.restore();
-    fs.rmSync(fixture.rootDir, { recursive: true, force: true });
-  }
-});
 
 void test("reflects external base prompt edits and deletion immediately", () => {
   const fixture = createFixture();
@@ -91,10 +43,6 @@ void test("reflects external base prompt edits and deletion immediately", () => 
     assert.equal(refreshed.template, "BASE PROMPT");
     assert.equal(refreshed.resolved, "BASE PROMPT");
 
-    assert.equal(store.load("2002", "bob"), "BASE PROMPT");
-    const created = fs.readFileSync(path.join(fixture.userPromptDir, "2002_prompt.txt"), "utf8");
-    assert.equal(created, "BASE PROMPT");
-
     fs.rmSync(fixture.basePromptPath);
     assert.equal(store.refreshBasePrompt().resolved, "You are a helpful assistant. 簡潔に日本語で答えてください。");
   } finally {
@@ -102,60 +50,140 @@ void test("reflects external base prompt edits and deletion immediately", () => 
   }
 });
 
-void test("reflects external user prompt edits and deletion immediately", () => {
+void test("saves, loads, and replaces user prompts in the database", async () => {
   const fixture = createFixture();
   try {
-    const store = createStore(fixture);
-    assert.equal(store.load("1001", "alice"), "user prompt");
+    const memory = createInMemoryAiUserPromptDb();
+    const store = createStore(fixture, memory.db);
 
-    // サイズが同じ外部編集でも、mtime の変化で読み直すことを確かめる
-    fs.writeFileSync(fixture.userPromptPath, "USER PROMPT", "utf8");
-    const bumpedTime = new Date(Date.now() + 60_000);
-    fs.utimesSync(fixture.userPromptPath, bumpedTime, bumpedTime);
-    assert.equal(store.load("1001", "alice"), "USER PROMPT");
+    assert.equal(await store.load("1001"), "base prompt");
+    assert.equal(await store.updatedAt("1001"), null);
 
-    fs.rmSync(fixture.userPromptPath);
-    assert.equal(store.load("1001", "alice"), "base prompt");
-    assert.equal(fs.existsSync(fixture.userPromptPath), true);
-    assert.equal(fs.readFileSync(fixture.userPromptPath, "utf8"), "base prompt");
+    await store.save("1001", "  saved prompt  ");
+    assert.equal(await store.load("1001"), "saved prompt");
+    assert.ok((await store.updatedAt("1001")) instanceof Date);
+
+    await store.replaceRaw("1001", "raw prompt");
+    assert.equal(await store.load("1001"), "raw prompt");
+
+    await store.replaceRaw("1001", "   ");
+    assert.equal(await store.load("1001"), "raw prompt");
+
+    await store.save("1001", "   ");
+    assert.equal(await store.load("1001"), "base prompt");
   } finally {
     fs.rmSync(fixture.rootDir, { recursive: true, force: true });
   }
 });
 
-void test("reflects save and replaceRaw immediately", () => {
+void test("imports only user id files and warns once without names or contents", async () => {
   const fixture = createFixture();
   try {
-    const store = createStore(fixture);
-    assert.equal(store.load("1001", "alice"), "user prompt");
-
-    store.save("1001", "alice", "saved prompt");
-    assert.equal(store.load("1001", "alice"), "saved prompt");
-
-    store.replaceRaw("1001", "raw prompt");
-    assert.equal(store.load("1001", "alice"), "raw prompt");
-
-    store.save("1001", "alice", "   ");
-    assert.equal(store.load("1001", "alice"), "base prompt");
-  } finally {
-    fs.rmSync(fixture.rootDir, { recursive: true, force: true });
-  }
-});
-
-void test("creates a missing prompt from the base and migrates a legacy file", () => {
-  const fixture = createFixture();
-  try {
+    const memory = createInMemoryAiUserPromptDb();
+    const importedPath = path.join(fixture.userPromptDir, "1001_prompt.txt");
+    const secondPath = path.join(fixture.userPromptDir, "2002_prompt.txt");
     const legacyPath = path.join(fixture.userPromptDir, "bob_prompt.txt");
-    fs.writeFileSync(legacyPath, "legacy prompt", "utf8");
-    const store = createStore(fixture);
+    const otherPath = path.join(fixture.userPromptDir, "notes.txt");
+    fs.writeFileSync(importedPath, "first prompt", "utf8");
+    fs.writeFileSync(secondPath, "second prompt", "utf8");
+    fs.writeFileSync(legacyPath, "legacy secret", "utf8");
+    fs.writeFileSync(otherPath, "other secret", "utf8");
+    const importedTime = new Date("2026-01-02T03:04:05.000Z");
+    fs.utimesSync(importedPath, importedTime, importedTime);
 
-    assert.equal(store.load("2002", "bob"), "legacy prompt");
-    const migrated = path.join(fixture.userPromptDir, "2002_prompt.txt");
-    assert.equal(fs.readFileSync(migrated, "utf8"), "legacy prompt");
+    const warnings: Array<{ meta: Record<string, unknown>; message: string }> = [];
+    const warn = (meta: Record<string, unknown>, message: string) => {
+      warnings.push({ meta, message });
+    };
+    await importUserPromptFiles({
+      db: memory.db,
+      userPromptDir: fixture.userPromptDir,
+      warn,
+    });
 
-    assert.equal(store.load("3003", "carol"), "base prompt");
-    const created = path.join(fixture.userPromptDir, "3003_prompt.txt");
-    assert.equal(fs.readFileSync(created, "utf8"), "base prompt");
+    const store = createStore(fixture, memory.db);
+    assert.equal(await store.load("1001"), "first prompt");
+    assert.equal(await store.load("2002"), "second prompt");
+    assert.equal(await store.load("bob"), "base prompt");
+    assert.equal(memory.rows.has("bob"), false);
+    assert.equal(memory.rows.has("notes"), false);
+    assert.ok(Math.abs((await store.updatedAt("1001"))!.getTime() - importedTime.getTime()) < 1000);
+
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0]!.meta, { count: 2, failed: 0 });
+    const logged = JSON.stringify(warnings[0]);
+    for (const secret of ["bob", "notes", "legacy secret", "other secret", "1001", "2002"]) {
+      assert.equal(logged.includes(secret), false);
+    }
+
+    assert.equal(fs.readFileSync(importedPath, "utf8"), "first prompt");
+    assert.equal(fs.readFileSync(legacyPath, "utf8"), "legacy secret");
+    assert.equal(fs.existsSync(secondPath), true);
+  } finally {
+    fs.rmSync(fixture.rootDir, { recursive: true, force: true });
+  }
+});
+
+void test("does not overwrite existing or updated rows when files are imported again", async () => {
+  const fixture = createFixture();
+  try {
+    const memory = createInMemoryAiUserPromptDb();
+    const store = createStore(fixture, memory.db);
+    await store.save("1001", "database prompt");
+    fs.writeFileSync(path.join(fixture.userPromptDir, "1001_prompt.txt"), "file prompt", "utf8");
+    fs.writeFileSync(path.join(fixture.userPromptDir, "2002_prompt.txt"), "second file prompt", "utf8");
+
+    const warnings: Array<{ meta: Record<string, unknown>; message: string }> = [];
+    const warn = (meta: Record<string, unknown>, message: string) => {
+      warnings.push({ meta, message });
+    };
+    await importUserPromptFiles({ db: memory.db, userPromptDir: fixture.userPromptDir, warn });
+    assert.equal(await store.load("1001"), "database prompt");
+    assert.equal(await store.load("2002"), "second file prompt");
+    assert.equal(warnings.length, 0);
+
+    await store.replaceRaw("2002", "updated prompt");
+    await store.save("1001", "saved prompt");
+    await importUserPromptFiles({ db: memory.db, userPromptDir: fixture.userPromptDir, warn });
+    assert.equal(await store.load("2002"), "updated prompt");
+    assert.equal(await store.load("1001"), "saved prompt");
+    assert.equal(fs.readFileSync(path.join(fixture.userPromptDir, "2002_prompt.txt"), "utf8"), "second file prompt");
+  } finally {
+    fs.rmSync(fixture.rootDir, { recursive: true, force: true });
+  }
+});
+
+void test("keeps importing other files when one file fails and tolerates a missing directory", async () => {
+  const fixture = createFixture();
+  try {
+    const memory = createInMemoryAiUserPromptDb({ failInsertsFor: ["1001"] });
+    fs.writeFileSync(path.join(fixture.userPromptDir, "1001_prompt.txt"), "first prompt", "utf8");
+    fs.writeFileSync(path.join(fixture.userPromptDir, "2002_prompt.txt"), "second prompt", "utf8");
+
+    const warnings: Array<{ meta: Record<string, unknown>; message: string }> = [];
+    const warn = (meta: Record<string, unknown>, message: string) => {
+      warnings.push({ meta, message });
+    };
+    await importUserPromptFiles({ db: memory.db, userPromptDir: fixture.userPromptDir, warn });
+
+    const store = createStore(fixture, memory.db);
+    assert.equal(await store.load("1001"), "base prompt");
+    assert.equal(await store.load("2002"), "second prompt");
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0]!.meta, { count: 1, failed: 1 });
+    const logged = JSON.stringify(warnings);
+    assert.equal(logged.includes("1001_prompt"), false);
+    assert.equal(logged.includes("first prompt"), false);
+
+    const missingWarnings: Array<{ meta: Record<string, unknown>; message: string }> = [];
+    await importUserPromptFiles({
+      db: memory.db,
+      userPromptDir: path.join(fixture.rootDir, "missing"),
+      warn: (meta, message) => {
+        missingWarnings.push({ meta, message });
+      },
+    });
+    assert.equal(missingWarnings.length, 0);
   } finally {
     fs.rmSync(fixture.rootDir, { recursive: true, force: true });
   }

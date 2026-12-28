@@ -59,7 +59,7 @@ export async function handleR18Command(interaction: SlashCommandInteraction, ctx
 // 適用ボタンは表示中の本文をそのまま使うため、本文を見出しと別のテキスト部品に入れる。
 export async function handleShowPromptCommand(interaction: SlashCommandInteraction, ctx: AiQueryServiceDeps): Promise<void> {
   const svc = new AiQueryService(ctx);
-  const prompt = svc.loadUserPrompt(interaction.user.id, interaction.user.username);
+  const prompt = await svc.loadUserPrompt(interaction.user.id);
   const card = new ComponentCardBuilder()
     .setTitle("現在の /q プロンプト")
     .addTextDisplays(prompt.slice(0, SHOW_PROMPT_MAX_CHARS) || "プロンプトが空です。");

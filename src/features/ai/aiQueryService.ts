@@ -113,39 +113,29 @@ export class AiQueryService {
 
   constructor(private readonly ctx: AiQueryServiceDeps) {
     this.promptStore = new UserPromptStore({
+      db: ctx.db,
       basePromptPath: ctx.config.PROMPT_FILE_PATH,
-      userPromptDir: ctx.config.USER_PROMPT_DIR,
-      warn: (meta, msg) => ctx.log.warn(meta, msg),
     });
     this.historyStore = new AiHistoryStore(ctx.aiHistoryDb);
   }
 
-  resolveUserName(userId: string, userName: string): string {
-    const fromArg = safeStrip(userName);
-    if (fromArg) return fromArg;
-    const fromCache = safeStrip(this.ctx.client.users.cache.get(userId)?.username ?? "");
-    if (fromCache) return fromCache;
-    return `user_${userId}`;
+  loadUserPrompt(userId: string): Promise<string> {
+    return this.promptStore.load(userId);
   }
 
-  loadUserPrompt(userId: string, userName: string): string {
-    return this.promptStore.load(userId, this.resolveUserName(userId, userName));
+  saveUserPrompt(userId: string, promptText: string): Promise<void> {
+    return this.promptStore.save(userId, promptText);
   }
 
-  saveUserPrompt(userId: string, userName: string, promptText: string): void {
-    this.promptStore.save(userId, this.resolveUserName(userId, userName), promptText);
-  }
-
-  replaceUserPromptFromChangePromptCommand(userId: string, _userName: string, fullPromptText: string): void {
-    this.promptStore.replaceRaw(userId, fullPromptText);
+  replaceUserPromptFromChangePromptCommand(userId: string, fullPromptText: string): Promise<void> {
+    return this.promptStore.replaceRaw(userId, fullPromptText);
   }
 
   async clearHistory(guildId: string, userId: string): Promise<void> {
     await this.historyStore.clear(guildId, userId);
   }
 
-  private schedulePromptOptimization(guildId: string, userId: string, userName: string): void {
-    const resolvedUserName = this.resolveUserName(userId, userName);
+  private schedulePromptOptimization(guildId: string, userId: string): void {
     void optimizeUserPromptFromHistory(
       {
         config: {
@@ -162,7 +152,6 @@ export class AiQueryService {
       },
       guildId,
       userId,
-      resolvedUserName,
     ).catch(() => undefined);
   }
 
@@ -175,13 +164,11 @@ export class AiQueryService {
   private async buildQuestionMessages(
     guildId: string,
     userId: string,
-    userName: string,
     question: string,
     r18: boolean,
     attachment?: PreparedQAttachment,
   ): Promise<ChatMessage[]> {
-    const resolvedUserName = this.resolveUserName(userId, userName);
-    const promptUpdatedAt = this.promptStore.updatedAt(userId, resolvedUserName);
+    const promptUpdatedAt = await this.promptStore.updatedAt(userId);
     const history = await this.historyStore.loadMessages(
       guildId,
       userId,
@@ -190,7 +177,7 @@ export class AiQueryService {
       this.ctx.config.AI_HISTORY_MAX_MESSAGES,
     );
     const { resolved: basePrompt } = this.promptStore.refreshBasePrompt();
-    const userPrompt = this.promptStore.load(userId, resolvedUserName);
+    const userPrompt = await this.promptStore.load(userId);
     const activePrompt = buildActivePromptMessage(userPrompt);
     return [
       { role: "system", content: basePrompt },
@@ -211,11 +198,10 @@ export class AiQueryService {
   private async askQuestion(
     guildId: string,
     userId: string,
-    userName: string,
     question: string,
     attachment?: PreparedQAttachment,
   ): Promise<QuestionAnswer> {
-    const messages = await this.buildQuestionMessages(guildId, userId, userName, question, false, attachment);
+    const messages = await this.buildQuestionMessages(guildId, userId, question, false, attachment);
     const thinking = await getAiThinkingEnabled(this.ctx, guildId, userId);
     const result = await this.ctx.aiRouter.chat(guildId, "answer", messages, {
       thinking,
@@ -227,7 +213,7 @@ export class AiQueryService {
       model: result.model,
       r18: false,
     });
-    this.schedulePromptOptimization(guildId, userId, userName);
+    this.schedulePromptOptimization(guildId, userId);
     this.touchHistoryAdminPanel();
     return { content: answer, provider: result.provider, model: result.model };
   }
@@ -236,7 +222,6 @@ export class AiQueryService {
     interaction: SlashCommandInteraction,
     guildId: string,
     userId: string,
-    userName: string,
     question: string,
     attachment?: PreparedQAttachment,
     editProgressReply?: AiQueryRouteOptions["editProgressReply"],
@@ -261,7 +246,7 @@ export class AiQueryService {
       return null;
     }
 
-    const messages = await this.buildQuestionMessages(guildId, userId, userName, question, true, attachment);
+    const messages = await this.buildQuestionMessages(guildId, userId, question, true, attachment);
     const queue = localLlmQueueForConfig(this.ctx.config);
     let started = false;
     let startNotice: Promise<unknown> = Promise.resolve();
@@ -325,7 +310,6 @@ export class AiQueryService {
     channel: TextBasedChannel;
     member: GuildMember | null;
     userId: string;
-    userName: string;
     text: string;
     replyCommand: (userMessage: string, cards?: ComponentCardBuilder[]) => Promise<void>;
   }): Promise<boolean> {
@@ -349,7 +333,7 @@ export class AiQueryService {
     });
     if (this.ctx.config.AI_LOG_COMMANDS_TO_HISTORY) {
       await this.historyStore.appendPair(params.guildId, params.userId, params.text, execResult.userMessage);
-      this.schedulePromptOptimization(params.guildId, params.userId, params.userName);
+      this.schedulePromptOptimization(params.guildId, params.userId);
       this.touchHistoryAdminPanel();
     }
     await params.replyCommand(execResult.userMessage, execResult.cards);
@@ -362,7 +346,6 @@ export class AiQueryService {
     const inputText = safeStrip(interaction.options.getString("text") ?? "");
     if (!inputText && !rawAttachment) throw new QAttachmentError("質問の本文か添付ファイルを指定してください。");
     const userId = interaction.user.id;
-    const userName = interaction.user.username;
     const noMentions = { parse: [] as const };
     const r18 = options.r18 ?? (await getAiR18Enabled(this.ctx, guildId, userId));
     if (r18 && rawAttachment && qAttachmentKind(rawAttachment) === "image") {
@@ -373,8 +356,8 @@ export class AiQueryService {
 
     const runQuestionFlow = async () => {
       const answer = r18
-        ? await this.askR18Question(interaction, guildId, userId, userName, text, attachment, options.editProgressReply)
-        : await this.askQuestion(guildId, userId, userName, text, attachment);
+        ? await this.askR18Question(interaction, guildId, userId, text, attachment, options.editProgressReply)
+        : await this.askQuestion(guildId, userId, text, attachment);
       if (answer === null) return;
       const questionDisplay = ["### 質問", text.slice(0, 2000)].join("\n");
       const metadata = formatModelMetadata(answer);
@@ -415,7 +398,6 @@ export class AiQueryService {
       channel: interaction.channel as TextBasedChannel,
       member,
       userId,
-      userName,
       text,
       replyCommand: async (userMessage, cards) => {
         if (cards && cards.length > 0) {
@@ -433,7 +415,6 @@ export class AiQueryService {
     if (!guild) return;
     const guildId = guild.id;
     const userId = message.author.id;
-    const userName = message.author.username;
 
     if (await getAiR18Enabled(this.ctx, guildId, userId)) {
       await message.reply({
@@ -449,7 +430,6 @@ export class AiQueryService {
       channel: message.channel as TextBasedChannel,
       member: message.member,
       userId,
-      userName,
       text,
       replyCommand: async (userMessage, cards) => {
         if (cards && cards.length > 0) {
@@ -467,7 +447,7 @@ export class AiQueryService {
     });
     if (handled) return;
 
-    const answer = await this.askQuestion(guildId, userId, userName, text);
+    const answer = await this.askQuestion(guildId, userId, text);
     await message.reply({
       content: answer.content.slice(0, 2000),
       allowedMentions: { parse: [], repliedUser: false },

@@ -10,13 +10,23 @@ import { youtubeEnvShape } from "./configSchemaYoutube.js";
 
 // 環境変数の合成と AppConfig の組み立て。
 
-const envSchema = z.object({
+const envShape = {
   ...baseEnvShape,
   ...aiEnvShape,
   ...moderationEnvShape,
   ...youtubeEnvShape,
   ...utilitiesEnvShape,
-});
+};
+
+const envSchema = z.object(envShape);
+
+// BOT_PROFILE はプロファイルの切り替えに使う値なので、接頭辞付きでも上書きさせない。
+// OPENAI_MODEL はスキーマには無いが、OPENAI_MODEL_GPT56 の旧名フォールバックとして読むため、これまでどおり上書き対象に残す。
+const profileOverrideNonSchemaKeys = ["OPENAI_MODEL"] as const;
+const profileOverridableKeys = [
+  ...Object.keys(envShape).filter((key) => key !== "BOT_PROFILE"),
+  ...profileOverrideNonSchemaKeys,
+];
 
 type ParsedEnvConfig = z.infer<typeof envSchema>;
 export type AppConfig = Omit<ParsedEnvConfig, "LOCAL_LLM_TEMPERATURE"> & {
@@ -24,7 +34,7 @@ export type AppConfig = Omit<ParsedEnvConfig, "LOCAL_LLM_TEMPERATURE"> & {
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const profiledEnv = applyProfileOverrides(env);
+  const profiledEnv = applyProfileOverrides(env, profileOverridableKeys);
   const japaneseWorkerEnabled =
     profiledEnv.JAPANESE_WORKER_ENABLED === undefined || profiledEnv.JAPANESE_WORKER_ENABLED === ""
       ? profiledEnv.WORKER_ENABLED

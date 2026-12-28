@@ -173,6 +173,30 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       { version: 34, name: "detecter_incidents_timeout_index" },
       { version: 35, name: "ai_provider_gemini" },
       { version: 36, name: "drop_unused_empty_tables" },
+      { version: 37, name: "ai_user_prompts" },
+    ]);
+    const automodMigrations = await adminPool.query<{ version: number; name: string }>(
+      `SELECT version, name
+       FROM ${quotePgIdent(schemas.automod)}.postgres_schema_migrations
+       ORDER BY version`,
+    );
+    assert.deepEqual(automodMigrations.rows, [
+      { version: 1, name: "automod_initial" },
+      { version: 2, name: "raid_sessions" },
+      { version: 3, name: "automod_guild_settings_revision" },
+    ]);
+    const automodRevisionColumn = await adminPool.query<{
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT data_type, is_nullable, column_default
+       FROM information_schema.columns
+       WHERE table_schema = $1 AND table_name = 'automod_guild_settings' AND column_name = 'revision'`,
+      [schemas.automod],
+    );
+    assert.deepEqual(automodRevisionColumn.rows, [
+      { data_type: "integer", is_nullable: "NO", column_default: "0" },
     ]);
     const indexMigrationVersions = await Promise.all([
       adminPool.query<{ version: number }>(
@@ -189,6 +213,9 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       ),
       adminPool.query<{ version: number }>(
         `SELECT version FROM ${quotePgIdent(schemas.messageLog)}.postgres_schema_migrations WHERE version = 2`,
+      ),
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.automod)}.postgres_schema_migrations WHERE version = 3`,
       ),
     ]);
     for (const result of indexMigrationVersions) {
