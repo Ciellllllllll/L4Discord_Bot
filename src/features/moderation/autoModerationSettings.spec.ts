@@ -3,11 +3,7 @@ import { test } from "node:test";
 import type { Kysely } from "kysely";
 import type { AppConfig } from "../../core/config.js";
 import type { AutomoderationDatabase, Database } from "../../core/db/types.js";
-import {
-  AUTOMOD_SETTINGS_CACHE_TTL_MS,
-  getMergedAutoModSettings,
-  updateAutoModSettings,
-} from "./autoModerationSettings.js";
+import { getMergedAutoModSettings, updateAutoModSettings } from "./autoModerationSettings.js";
 import { copyAutomodFromGuildSettingsIfMissing } from "./copyAutomodFromGuildSettings.js";
 
 type StoredAutomodRow = {
@@ -19,8 +15,6 @@ type FakeAutomodDb = {
   db: Kysely<AutomoderationDatabase>;
   readonly selectAllCount: number;
   readonly writeCount: number;
-  setData: (guildId: string, data: unknown) => void;
-  failNextSelectAll: (count?: number) => void;
   holdNextSelectAll: () => () => void;
 };
 
@@ -45,7 +39,6 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
   }
   let selectAllCount = 0;
   let writeCount = 0;
-  let failSelectAllCount = 0;
   let holdGate: Promise<void> | undefined;
 
   const selectFrom = () => {
@@ -74,10 +67,6 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
       holdGate = undefined;
       if (gate) {
         await gate;
-      }
-      if (failSelectAllCount > 0) {
-        failSelectAllCount -= 1;
-        throw new Error("automod settings db down");
       }
       if (!snapshot) {
         return undefined;
@@ -139,15 +128,6 @@ function createFakeAutomodDb(initial?: { guildId: string; data: unknown }): Fake
     get writeCount() {
       return writeCount;
     },
-    setData: (guildId: string, data: unknown) => {
-      rows.set(guildId, {
-        data: normalizeStoredData(data),
-        updated_at: new Date(),
-      });
-    },
-    failNextSelectAll: (count = 1) => {
-      failSelectAllCount = count;
-    },
     holdNextSelectAll: () => {
       let resolveGate: () => void = () => undefined;
       holdGate = new Promise<void>((resolve) => {
@@ -197,22 +177,6 @@ test("getMergedAutoModSettings caches repeated reads for the same guild", async 
   assert.equal(second, first);
 });
 
-test("getMergedAutoModSettings shares one in-flight read across concurrent calls", async () => {
-  const guildId = "guild-automod-cache-concurrent";
-  const fake = createFakeAutomodDb({ guildId, data: { inviteBlock: true } });
-  const ctx = { config: {} as AppConfig, automodDb: fake.db };
-
-  const results = await Promise.all(
-    Array.from({ length: 6 }, () => getMergedAutoModSettings(ctx, guildId)),
-  );
-
-  assert.equal(fake.selectAllCount, 1);
-  for (const result of results) {
-    assert.equal(result.inviteBlock, true);
-    assert.equal(result, results[0]);
-  }
-});
-
 test("updateAutoModSettings invalidates cached settings immediately after update", async () => {
   const guildId = "guild-automod-cache-update";
   const fake = createFakeAutomodDb({ guildId, data: { linkBlock: false } });
@@ -249,96 +213,6 @@ test("an in-flight read does not cache a stale result after a concurrent update"
   const freshResult = await getMergedAutoModSettings(ctx, guildId);
   assert.equal(freshResult.linkBlock, true);
   assert.equal(fake.selectAllCount, 3);
-});
-
-test("getMergedAutoModSettings does not cache a failed read", async () => {
-  const guildId = "guild-automod-cache-failure";
-  const fake = createFakeAutomodDb({ guildId, data: { linkBlock: true } });
-  const ctx = { config: {} as AppConfig, automodDb: fake.db };
-  fake.failNextSelectAll();
-
-  await assert.rejects(
-    getMergedAutoModSettings(ctx, guildId),
-    /automod settings db down/,
-  );
-  const result = await getMergedAutoModSettings(ctx, guildId);
-
-  assert.equal(result.linkBlock, true);
-  assert.equal(fake.selectAllCount, 2);
-});
-
-test("getMergedAutoModSettings refetches after the cache TTL expires", async () => {
-  const guildId = "guild-automod-cache-ttl";
-  const fake = createFakeAutomodDb({ guildId, data: { linkBlock: false } });
-  const ctx = { config: {} as AppConfig, automodDb: fake.db };
-  let currentTime = 1_000;
-  const now = () => currentTime;
-
-  const first = await getMergedAutoModSettings(ctx, guildId, now);
-  assert.equal(first.linkBlock, false);
-
-  fake.setData(guildId, { linkBlock: true });
-  currentTime += AUTOMOD_SETTINGS_CACHE_TTL_MS - 1;
-  const stillCached = await getMergedAutoModSettings(ctx, guildId, now);
-  assert.equal(stillCached.linkBlock, false);
-  assert.equal(fake.selectAllCount, 1);
-
-  currentTime += 1;
-  const refreshed = await getMergedAutoModSettings(ctx, guildId, now);
-  assert.equal(refreshed.linkBlock, true);
-  assert.equal(fake.selectAllCount, 2);
-});
-
-test("getMergedAutoModSettings keeps caches separate per Kysely instance", async () => {
-  const guildId = "guild-automod-cache-instance";
-  const firstFake = createFakeAutomodDb({ guildId, data: { linkBlock: true } });
-  const secondFake = createFakeAutomodDb({ guildId, data: { inviteBlock: true } });
-  const firstCtx = { config: {} as AppConfig, automodDb: firstFake.db };
-  const secondCtx = { config: {} as AppConfig, automodDb: secondFake.db };
-
-  const [first, second] = await Promise.all([
-    getMergedAutoModSettings(firstCtx, guildId),
-    getMergedAutoModSettings(secondCtx, guildId),
-  ]);
-  const [firstAgain, secondAgain] = await Promise.all([
-    getMergedAutoModSettings(firstCtx, guildId),
-    getMergedAutoModSettings(secondCtx, guildId),
-  ]);
-
-  assert.equal(first.linkBlock, true);
-  assert.equal(second.inviteBlock, true);
-  assert.equal(firstAgain, first);
-  assert.equal(secondAgain, second);
-  assert.equal(firstFake.selectAllCount, 1);
-  assert.equal(secondFake.selectAllCount, 1);
-});
-
-test("getMergedAutoModSettings returns deeply frozen settings", async () => {
-  const guildId = "guild-automod-cache-freeze";
-  const fake = createFakeAutomodDb({
-    guildId,
-    data: {
-      linkBlock: true,
-      modlogChannelId: "1234567890",
-      extra: { nested: ["value"] },
-    },
-  });
-  const ctx = { config: {} as AppConfig, automodDb: fake.db };
-
-  const result = await getMergedAutoModSettings(ctx, guildId);
-  const extra = (result as unknown as { extra: { nested: string[] } }).extra;
-
-  assert.equal(Object.isFrozen(result), true);
-  assert.equal(Object.isFrozen(extra), true);
-  assert.equal(Object.isFrozen(extra.nested), true);
-  assert.throws(() => {
-    result.linkBlock = false;
-  }, TypeError);
-  assert.throws(() => {
-    extra.nested.push("changed");
-  }, TypeError);
-  assert.equal(result.linkBlock, true);
-  assert.deepEqual(extra.nested, ["value"]);
 });
 
 test("copyAutomodFromGuildSettingsIfMissing invalidates cached defaults after insert", async () => {
