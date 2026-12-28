@@ -84,6 +84,63 @@ jobs:
           docker run --rm --network none -v "$PWD/experiments/tiny-ai:/tests:ro" l4-tiny-ai:ci python -m unittest discover -s /tests -p test_generation.py
           docker run --rm --network none --cpus 0.75 --memory 512m --memory-swap 512m --read-only --tmpfs /tmp:size=32m --cap-drop ALL --security-opt no-new-privileges -v "$PWD/experiments/tiny-ai:/tests:ro" l4-tiny-ai:ci python /tests/smoke_service.py
 
+  japanese-worker:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: workers/japanese-worker/go.mod
+          cache-dependency-path: workers/japanese-worker/go.sum
+
+      - name: Test Go worker
+        working-directory: workers/japanese-worker
+        run: go test ./...
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build worker image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: workers/japanese-worker
+          platforms: linux/amd64
+          load: true
+          tags: l4-japanese-worker:ci
+          cache-from: type=gha,scope=japanese-worker
+          cache-to: type=gha,mode=max,scope=japanese-worker
+
+      - name: Smoke test worker container
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # 辞書の読み込みで約 540MB 使う。GOMEMLIMIT=580MiB で GC が膨らむのを抑えつつ、
+          # 768m の上限で余裕を確保し、スワップで OOM が隠れないよう memory-swap も同じ値にする
+          container_id=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory 768m --memory-swap 768m --pids-limit 64 l4-japanese-worker:ci)
+          trap 'docker rm -f "$container_id" > /dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" != "true" ]]; then
+              docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container_id" >&2
+              docker logs "$container_id" >&2
+              exit 1
+            fi
+            if docker exec "$container_id" /japanese-worker -healthcheck; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Japanese worker healthcheck did not pass" >&2
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container_id" >&2
+          docker logs "$container_id" >&2
+          exit 1
+
   quality:
     needs: gate
     if: needs.gate.outputs.run == 'true'

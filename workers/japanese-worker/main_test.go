@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,13 +36,324 @@ func postJSON(handler http.HandlerFunc, body string) *httptest.ResponseRecorder 
 	return rec
 }
 
-func TestValidateLoopbackAddr(t *testing.T) {
-	if err := validateLoopbackAddr("127.0.0.1:8787"); err != nil {
-		t.Fatalf("loopback should be valid: %v", err)
+func TestValidateBindAddr(t *testing.T) {
+	tests := []struct {
+		name             string
+		addr             string
+		allowNonLoopback bool
+		wantErr          bool
+	}{
+		{
+			name:             "loopback is allowed by default",
+			addr:             "127.0.0.1:8787",
+			allowNonLoopback: false,
+			wantErr:          false,
+		},
+		{
+			name:             "ipv6 loopback is allowed by default",
+			addr:             "[::1]:8787",
+			allowNonLoopback: false,
+			wantErr:          false,
+		},
+		{
+			name:             "wildcard ipv4 is rejected by default",
+			addr:             "0.0.0.0:8787",
+			allowNonLoopback: false,
+			wantErr:          true,
+		},
+		{
+			name:             "empty host is rejected by default",
+			addr:             ":8787",
+			allowNonLoopback: false,
+			wantErr:          true,
+		},
+		{
+			name:             "wildcard ipv4 is allowed when enabled",
+			addr:             "0.0.0.0:8787",
+			allowNonLoopback: true,
+			wantErr:          false,
+		},
+		{
+			name:             "empty host is allowed when enabled",
+			addr:             ":8787",
+			allowNonLoopback: true,
+			wantErr:          false,
+		},
+		{
+			name:             "missing port is rejected even when enabled",
+			addr:             "127.0.0.1",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
+		{
+			name:             "empty port is rejected even when enabled",
+			addr:             "0.0.0.0:",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
+		{
+			name:             "invalid address is rejected by default",
+			addr:             "bad::addr",
+			allowNonLoopback: false,
+			wantErr:          true,
+		},
+		{
+			name:             "non-numeric port suffix is rejected even when enabled",
+			addr:             "0.0.0.0:80@evil.invalid",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
+		{
+			name:             "out of range port is rejected even when enabled",
+			addr:             "0.0.0.0:99999",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
+		{
+			name:             "zero port is rejected by default",
+			addr:             "127.0.0.1:0",
+			allowNonLoopback: false,
+			wantErr:          true,
+		},
+		{
+			name:             "alphabetic port is rejected even when enabled",
+			addr:             "0.0.0.0:abc",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
+		{
+			name:             "host with whitespace is rejected even when enabled",
+			addr:             "bad host:8787",
+			allowNonLoopback: true,
+			wantErr:          true,
+		},
 	}
-	if err := validateLoopbackAddr("0.0.0.0:8787"); err == nil {
-		t.Fatal("non-loopback should be invalid")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateBindAddr(test.addr, test.allowNonLoopback)
+			if test.wantErr && err == nil {
+				t.Fatalf("validateBindAddr(%q, %v) = nil, want error", test.addr, test.allowNonLoopback)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validateBindAddr(%q, %v) = %v, want nil", test.addr, test.allowNonLoopback, err)
+			}
+		})
 	}
+}
+
+func TestValidateBindAddrWithLookup(t *testing.T) {
+	tests := []struct {
+		name        string
+		addr        string
+		resolvedIPs []net.IP
+		lookupErr   error
+		wantErr     bool
+	}{
+		{
+			name:        "hostname resolving to non loopback is rejected",
+			addr:        "example.internal:8787",
+			resolvedIPs: []net.IP{net.ParseIP("192.168.1.10")},
+			wantErr:     true,
+		},
+		{
+			name:        "hostname resolving to loopback is allowed",
+			addr:        "localhost:8787",
+			resolvedIPs: []net.IP{net.ParseIP("127.0.0.1")},
+			wantErr:     false,
+		},
+		{
+			name:        "mixed loopback and non loopback is rejected",
+			addr:        "localhost:8787",
+			resolvedIPs: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("10.0.0.5")},
+			wantErr:     true,
+		},
+		{
+			name:      "lookup failure is returned",
+			addr:      "missing.internal:8787",
+			lookupErr: fmt.Errorf("lookup failed"),
+			wantErr:   true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			lookup := func(string) ([]net.IP, error) {
+				return test.resolvedIPs, test.lookupErr
+			}
+			err := validateBindAddrWithLookup(test.addr, false, lookup)
+			if test.wantErr && err == nil {
+				t.Fatalf("validateBindAddrWithLookup(%q) = nil, want error", test.addr)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validateBindAddrWithLookup(%q) = %v, want nil", test.addr, err)
+			}
+		})
+	}
+}
+
+func TestIsNonLoopbackAllowed(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{value: "1", want: true},
+		{value: "true", want: true},
+		{value: " TRUE ", want: true},
+		{value: "0", want: false},
+		{value: "false", want: false},
+		{value: "", want: false},
+	}
+	for _, test := range tests {
+		if got := isNonLoopbackAllowed(test.value); got != test.want {
+			t.Fatalf("isNonLoopbackAllowed(%q) = %v, want %v", test.value, got, test.want)
+		}
+	}
+}
+
+func TestBuildHealthcheckURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		addr    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "wildcard host",
+			addr: "0.0.0.0:8787",
+			want: "http://127.0.0.1:8787/health",
+		},
+		{
+			name: "empty host",
+			addr: ":8787",
+			want: "http://127.0.0.1:8787/health",
+		},
+		{
+			name: "custom port",
+			addr: "127.0.0.1:9123",
+			want: "http://127.0.0.1:9123/health",
+		},
+		{
+			name:    "missing port",
+			addr:    "127.0.0.1",
+			wantErr: true,
+		},
+		{
+			name:    "empty port",
+			addr:    "0.0.0.0:",
+			wantErr: true,
+		},
+		{
+			name:    "port suffix with extra characters",
+			addr:    "0.0.0.0:80@evil.invalid",
+			wantErr: true,
+		},
+		{
+			name:    "out of range port",
+			addr:    "0.0.0.0:99999",
+			wantErr: true,
+		},
+		{
+			name:    "non-numeric port",
+			addr:    "0.0.0.0:abc",
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := buildHealthcheckURL(test.addr)
+			if test.wantErr && err == nil {
+				t.Fatalf("buildHealthcheckURL(%q) = %q, want error", test.addr, got)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("buildHealthcheckURL(%q) failed: %v", test.addr, err)
+			}
+			if got != test.want {
+				t.Fatalf("buildHealthcheckURL(%q) = %q, want %q", test.addr, got, test.want)
+			}
+		})
+	}
+}
+
+func TestHealthcheckURLFromEnv(t *testing.T) {
+	t.Run("uses JAPANESE_WORKER_ADDR port", func(t *testing.T) {
+		t.Setenv("JAPANESE_WORKER_ADDR", "0.0.0.0:9123")
+		got, err := healthcheckURLFromEnv()
+		if err != nil {
+			t.Fatalf("healthcheckURLFromEnv failed: %v", err)
+		}
+		if got != "http://127.0.0.1:9123/health" {
+			t.Fatalf("healthcheckURLFromEnv = %q, want %q", got, "http://127.0.0.1:9123/health")
+		}
+	})
+
+	t.Run("falls back to default addr", func(t *testing.T) {
+		t.Setenv("JAPANESE_WORKER_ADDR", "")
+		got, err := healthcheckURLFromEnv()
+		if err != nil {
+			t.Fatalf("healthcheckURLFromEnv failed: %v", err)
+		}
+		if got != "http://127.0.0.1:8787/health" {
+			t.Fatalf("healthcheckURLFromEnv = %q, want %q", got, "http://127.0.0.1:8787/health")
+		}
+	})
+}
+
+func TestRunHealthcheck(t *testing.T) {
+	t.Run("succeeds for 200 and ok true", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer server.Close()
+		if err := runHealthcheck(server.URL + "/health"); err != nil {
+			t.Fatalf("runHealthcheck failed: %v", err)
+		}
+	})
+
+	t.Run("fails for 200 and ok false", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":false}`))
+		}))
+		defer server.Close()
+		if err := runHealthcheck(server.URL + "/health"); err == nil {
+			t.Fatal("runHealthcheck succeeded, want error")
+		}
+	})
+
+	t.Run("fails for 500", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer server.Close()
+		if err := runHealthcheck(server.URL + "/health"); err == nil {
+			t.Fatal("runHealthcheck succeeded, want error")
+		}
+	})
+
+	t.Run("fails when connection is refused", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		targetURL := server.URL + "/health"
+		server.Close()
+		if err := runHealthcheck(targetURL); err == nil {
+			t.Fatal("runHealthcheck succeeded, want error")
+		}
+	})
+
+	t.Run("fails when the server does not respond before timeout", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+		start := time.Now()
+		err := runHealthcheckWithTimeout(server.URL+"/health", 50*time.Millisecond)
+		if err == nil {
+			t.Fatal("runHealthcheckWithTimeout succeeded, want timeout error")
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("healthcheck timeout took %v, want <= %v", elapsed, time.Second)
+		}
+	})
 }
 
 func TestSanitizeAnalysisText(t *testing.T) {
