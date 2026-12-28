@@ -59,7 +59,8 @@ export class GameDealRepositorySubscriptions {
     return result.rows.map(toSub);
   }
 
-  // 割引中の購読をまとめて1回で更新し、前回から割引の内容が変わった（通知が必要な）ものを返す。
+  // 割引中の購読のタイトルなどを更新し、前回から割引の内容が変わった（通知が必要な）ものを返す。
+  // 通知済みの印（last_state_key と last_notified_at）は送信に成功した後で markSubscriptionsNotified から付ける。
   async updateSubscriptionsSeen(hits: GameDealSubscriptionHit[]): Promise<GameDealSubscriptionHit[]> {
     if (hits.length === 0) {
       return [];
@@ -70,8 +71,7 @@ export class GameDealRepositorySubscriptions {
       `
       UPDATE game_deal_subscriptions AS subscription
       SET title = seen.title,
-          last_state_key = seen.state_key,
-          last_notified_at = CASE WHEN seen.should_notify THEN $5 ELSE subscription.last_notified_at END,
+          last_state_key = CASE WHEN seen.should_notify THEN subscription.last_state_key ELSE seen.state_key END,
           updated_at = $5
       FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[])
         AS seen(id, title, state_key, should_notify)
@@ -86,6 +86,25 @@ export class GameDealRepositorySubscriptions {
       ],
     );
     return hits.filter(isChanged);
+  }
+
+  // 通知の送信に成功した購読だけを通知済みにする。失敗した購読は state_key を進めず、次の巡回で再試行する。
+  async markSubscriptionsNotified(subscriptionIds: string[], stateKey: string): Promise<void> {
+    if (subscriptionIds.length === 0) {
+      return;
+    }
+
+    const now = nowIso();
+    await this.pool.query(
+      `
+      UPDATE game_deal_subscriptions
+      SET last_state_key = $2,
+          last_notified_at = $3,
+          updated_at = $3
+      WHERE id = ANY($1::text[])
+    `,
+      [subscriptionIds, stateKey, now],
+    );
   }
 
   async createNotification(subscriptionId: string, userId: string): Promise<string> {

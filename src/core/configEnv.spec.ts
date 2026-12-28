@@ -110,6 +110,74 @@ test("production profile starts even when DATABASE_URL equals PRODUCTION_DATABAS
   assert.equal(config.BOT_PROFILE, "production");
 });
 
+function loadConfigCapturingWarnings(env: NodeJS.ProcessEnv): {
+  config: ReturnType<typeof loadConfig>;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map((arg) => String(arg)).join(" "));
+  };
+  try {
+    return { config: loadConfig(env), warnings };
+  } finally {
+    console.warn = originalWarn;
+  }
+}
+
+test("a setting that was missing from the hand-written list is overridden by the profile prefix", () => {
+  const config = loadConfig(
+    baseEnv({
+      BOT_PROFILE: "production",
+      SENRYU_ENABLED: "0",
+      PRODUCTION_SENRYU_ENABLED: "1",
+      AI_TEMPERATURE: "0.2",
+      PRODUCTION_AI_TEMPERATURE: "0.9",
+    }),
+  );
+
+  assert.equal(config.SENRYU_ENABLED, true);
+  assert.equal(config.AI_TEMPERATURE, 0.9);
+});
+
+test("unknown profile-prefixed variables warn with the name only and are not applied", () => {
+  const { config, warnings } = loadConfigCapturingWarnings(
+    baseEnv({
+      DEBUG_DOES_NOT_EXIST: "secret-value",
+      DEBUG_BOT_PROFILE: "production",
+      PRODUCTION_DOES_NOT_EXIST: "other-secret",
+    }),
+  );
+
+  assert.equal(config.BOT_PROFILE, "debug");
+  assert.equal("DOES_NOT_EXIST" in config, false);
+  assert.equal(warnings.length, 2);
+  const joined = warnings.join("\n");
+  assert.match(joined, /DEBUG_DOES_NOT_EXIST/);
+  assert.match(joined, /DEBUG_BOT_PROFILE/);
+  assert.equal(joined.includes("PRODUCTION_DOES_NOT_EXIST"), false);
+  assert.equal(joined.includes("secret-value"), false);
+  assert.equal(joined.includes("other-secret"), false);
+});
+
+test("existing profile overrides still work, including the legacy OPENAI_MODEL alias", () => {
+  const { config, warnings } = loadConfigCapturingWarnings(
+    baseEnv({
+      BOT_PROFILE: "production",
+      OPENAI_MODEL_GPT56: "",
+      OPENAI_MODEL: "common-model",
+      PRODUCTION_OPENAI_MODEL: "production-model",
+      GITHUB_API_TOKEN: "common-token",
+      PRODUCTION_GITHUB_API_TOKEN: "production-token",
+    }),
+  );
+
+  assert.equal(config.OPENAI_MODEL_GPT56, "production-model");
+  assert.equal(config.GITHUB_API_TOKEN, "production-token");
+  assert.deepEqual(warnings, []);
+});
+
 test("the startup error message does not expose the connection string or credentials", () => {
   let caught: unknown;
   try {

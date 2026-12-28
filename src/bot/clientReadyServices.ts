@@ -134,7 +134,8 @@ export async function startClientReadyBackgroundServices(options: {
 }
 
 /**
- * 登録中に形態素解析器またはworkerの起動が失敗した場合、既に登録済みのlistener資源を残さない。
+ * 登録中に形態素解析器の起動が失敗した場合、既に登録済みのlistener資源を残さない。
+ * workerの起動失敗はログへ記録し、workerなしで起動を続ける。
  * lifecycle.shutdown の失敗は元の起動失敗を隠さずログへ記録する。
  */
 export async function initializeJapaneseRuntime(options: {
@@ -145,12 +146,17 @@ export async function initializeJapaneseRuntime(options: {
 }): Promise<void> {
   try {
     await options.initTokenizer();
-    const worker = await options.startWorker();
-    await options.lifecycle.setJapaneseWorker(worker);
   } catch (error) {
     await options.lifecycle.shutdown().catch((cleanupError) => {
       options.logError(cleanupError, "runtime lifecycle shutdown after Japanese runtime startup failure failed");
     });
     throw error;
+  }
+
+  try {
+    const worker = await options.startWorker();
+    await options.lifecycle.setJapaneseWorker(worker);
+  } catch (error) {
+    options.logError(error, "japanese worker startup failed; continuing without managed worker");
   }
 }

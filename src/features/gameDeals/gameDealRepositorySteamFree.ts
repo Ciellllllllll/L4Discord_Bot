@@ -15,9 +15,10 @@ import {
 export class GameDealRepositorySteamFree {
   constructor(private readonly pool: Pool) {}
 
+  // 検出した無料配布を記録し、未通知なら shouldNotify を true で返す。
+  // 通知済みへの更新は送信に成功した後で markFreeNotified から行い、送信に失敗した分は次の巡回で再通知する。
   async upsertFreeSeen(
     input: { platform: GameDealPlatform; title: string; dedupeKey: string },
-    markNotified: boolean,
   ): Promise<{ shouldNotify: boolean }> {
     return withConflictKeyLock(this.pool, FREE_SEEN_LOCK_NAMESPACE, input.dedupeKey, async (client) => {
       const now = nowIso();
@@ -26,16 +27,16 @@ export class GameDealRepositorySteamFree {
         [input.dedupeKey],
       );
       const row = existing.rows[0];
-      const shouldNotify = markNotified && (!row || !row.notified_at);
+      const shouldNotify = !row || !row.notified_at;
 
       if (!row) {
         await client.query(
           `
           INSERT INTO game_deal_detected_items
             (platform, title, dedupe_key, first_detected_at, last_seen_at, notified_at, active)
-          VALUES ($1, $2, $3, $4, $4, $5, true)
+          VALUES ($1, $2, $3, $4, $4, NULL, true)
         `,
-          [input.platform, input.title, input.dedupeKey, now, shouldNotify ? now : null],
+          [input.platform, input.title, input.dedupeKey, now],
         );
         return { shouldNotify };
       }
@@ -45,11 +46,10 @@ export class GameDealRepositorySteamFree {
         UPDATE game_deal_detected_items
         SET title = $1,
             last_seen_at = $2,
-            notified_at = CASE WHEN $3 THEN $2 ELSE notified_at END,
             active = true
-        WHERE dedupe_key = $4
+        WHERE dedupe_key = $3
       `,
-        [input.title, now, shouldNotify, input.dedupeKey],
+        [input.title, now, input.dedupeKey],
       );
       return { shouldNotify };
     });
