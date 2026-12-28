@@ -1,16 +1,17 @@
 import type { AppConfig } from "../../core/config.js";
+import { resolveModLogChannelId } from "../../core/modLogChannel.js";
+import { normalizeSnowflake } from "../../core/snowflake.js";
 
 // Modmail スタッフ用スレッドの親チャンネル。
-// MOD_LOG_CHANNEL_ID（Detecter 理由入力・退出通知と同じ）を最優先し、
-// 未設定時は DiscordBOTv2 互換で MODMAIL_LOG_CHANNEL_ID → LOG_CHANNEL_ID → LOGGER_CHANNEL_ID。
+// MOD_LOG_CHANNEL_ID → MODMAIL_LOG_CHANNEL_ID → 共通の代替順（LOG_CHANNEL_ID → LOGGER_CHANNEL_ID）の順に見る。
+// MODMAIL_LOG_CHANNEL_ID を共通の代替順より前に置くのは、従来の優先位置と DiscordBOTv2 互換を保つため。
 
 export function resolveModmailParentChannelId(config: AppConfig): string | undefined {
-  const modLog = config.MOD_LOG_CHANNEL_ID?.trim();
-  if (modLog) return modLog;
-  const a = config.MODMAIL_LOG_CHANNEL_ID?.trim();
-  if (a) return a;
-  const b = config.LOG_CHANNEL_ID?.trim();
-  if (b) return b;
-  const c = config.LOGGER_CHANNEL_ID?.trim();
-  return c || undefined;
+  const preferred =
+    normalizeSnowflake(config.MOD_LOG_CHANNEL_ID) ||
+    normalizeSnowflake(config.MODMAIL_LOG_CHANNEL_ID);
+  if (preferred) {
+    return preferred;
+  }
+  return resolveModLogChannelId(config) || undefined;
 }

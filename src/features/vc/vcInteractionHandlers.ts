@@ -5,6 +5,7 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import type { VcTemporaryChannelManager } from "./vcTemporaryChannelManager.js";
 import {
   buildVcCreatorGenreRows,
@@ -129,7 +130,10 @@ export async function handleVcCreateModal(
   interaction: ModalSubmitInteraction,
   ctx: VcInteractionDeps,
 ): Promise<boolean> {
-  if (!interaction.customId.startsWith(VC_NAME_MODAL_PREFIX)) return false;
+  const genreSuffix = getCustomIdSuffix(interaction.customId, VC_NAME_MODAL_PREFIX);
+  if (genreSuffix === null) {
+    return false;
+  }
   const guild = interaction.guild;
   if (!guild) {
     await interaction.reply({ content: "この機能はサーバー内のみ使用できます。", flags: MessageFlags.Ephemeral });
@@ -139,7 +143,7 @@ export async function handleVcCreateModal(
   // VC作成とDB保存は3秒の応答期限を超えることがあるため、先に応答を保留する。
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const genre = interaction.customId.slice(VC_NAME_MODAL_PREFIX.length).trim();
+  const genre = genreSuffix.trim();
   const vcName = interaction.fields.getTextInputValue("vc_name_input").trim();
   const finalName = genre ? `[${genre}]:${vcName}` : vcName;
   const result = await ctx.vcTemp.createTemporaryVc(guild, {

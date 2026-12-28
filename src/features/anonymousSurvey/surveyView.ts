@@ -2,6 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown, type Butt
 import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isAdmin } from "../../core/permission.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { ComponentCardBuilder, componentCardsPayload, ephemeralComponentPayload } from "../../core/componentCard.js";
 import {
   ANONYMOUS_SURVEY_VIEW_PAGE_SIZE,
@@ -98,8 +99,11 @@ export async function handleAnonymousSurveyViewCommand(
 }
 
 function parsePage(customId: string): number | null {
-  if (!customId.startsWith(ANONYMOUS_SURVEY_VIEW_PREFIX)) return null;
-  const page = Number(customId.slice(ANONYMOUS_SURVEY_VIEW_PREFIX.length));
+  const rest = getCustomIdSuffix(customId, ANONYMOUS_SURVEY_VIEW_PREFIX);
+  if (rest === null) {
+    return null;
+  }
+  const page = Number(rest);
   return Number.isInteger(page) && page >= 0 ? page : null;
 }
 

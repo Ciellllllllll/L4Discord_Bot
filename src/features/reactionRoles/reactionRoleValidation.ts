@@ -1,4 +1,5 @@
 import { PermissionFlagsBits, type Guild, type GuildMember, type Role } from "discord.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { TOGGLE_PREFIX } from "./reactionRoleConstants.js";
 
 // リアクションロールの権限・付与可否の検証。
@@ -49,8 +50,10 @@ export async function findDangerousRolesNotice(guild: Guild, roleIds: string[]):
 }
 
 export function parseToggleCustomId(customId: string): { entryId: string; roleId: string } | null {
-  if (!customId.startsWith(TOGGLE_PREFIX)) return null;
-  const rest = customId.slice(TOGGLE_PREFIX.length);
+  const rest = getCustomIdSuffix(customId, TOGGLE_PREFIX);
+  if (rest === null) {
+    return null;
+  }
   const lastColon = rest.lastIndexOf(":");
   if (lastColon <= 0 || lastColon >= rest.length - 1) return null;
   const entryId = rest.slice(0, lastColon).trim();

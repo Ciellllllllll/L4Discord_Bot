@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 
 // customId 用（DiscordBOTv2 の IDS 相当。UUID はドットを含まないため 3 段分割でスコープ化）
 
@@ -44,8 +45,10 @@ export function parseThreePartId(
   customId: string,
   prefix: string,
 ): { partA: string; partB: string; nonce: string } | null {
-  if (!customId.startsWith(prefix)) return null;
-  const rest = customId.slice(prefix.length);
+  const rest = getCustomIdSuffix(customId, prefix);
+  if (rest === null) {
+    return null;
+  }
   const parts = rest.split(".");
   if (parts.length !== 3) return null;
   return { partA: parts[0]!, partB: parts[1]!, nonce: parts[2]! };
@@ -54,8 +57,11 @@ export function parseThreePartId(
 // 承認・却下・クローズ: `prefix + <uuid>`
 
 export function parseUuidTail(customId: string, prefix: string): string | null {
-  if (!customId.startsWith(prefix)) return null;
-  const id = customId.slice(prefix.length).trim();
+  const rest = getCustomIdSuffix(customId, prefix);
+  if (rest === null) {
+    return null;
+  }
+  const id = rest.trim();
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   return id;
 }

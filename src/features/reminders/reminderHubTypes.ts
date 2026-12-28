@@ -1,4 +1,5 @@
 import { zonedWallTimeToUtcMs } from "../../core/vcRankingPeriod.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 
 // DiscordBotv2 remindersystem.js の編集モーダル customId 接頭辞
 
@@ -22,9 +23,10 @@ export function parseEditModalCustomId(
   customId: string,
 ): { rowId: string; modalFireAtMs: number | null } | null {
   const prefix = `${EDIT_MODAL_PREFIX}:`;
-  if (!customId.startsWith(prefix)) return null;
-  const suffix = customId.slice(prefix.length);
-  if (!suffix) return null;
+  const suffix = getCustomIdSuffix(customId, prefix);
+  if (!suffix) {
+    return null;
+  }
   const lastColon = suffix.lastIndexOf(":");
   if (lastColon > 0) {
     const maybeMs = suffix.slice(lastColon + 1);

@@ -10,6 +10,7 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import {
   ADMIN_CREATE_MODAL_ID,
   ADMIN_DELETE_SELECT_ID,
@@ -55,8 +56,11 @@ export function buildEntrySelectRows(
 }
 
 function parseEntryIdFromEditModal(customId: string): string | null {
-  if (!customId.startsWith(ADMIN_EDIT_MODAL_PREFIX)) return null;
-  const entryId = customId.slice(ADMIN_EDIT_MODAL_PREFIX.length).trim();
+  const rest = getCustomIdSuffix(customId, ADMIN_EDIT_MODAL_PREFIX);
+  if (rest === null) {
+    return null;
+  }
+  const entryId = rest.trim();
   return entryId || null;
 }
 

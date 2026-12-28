@@ -11,6 +11,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { CoreDeps } from "../../core/deps.js";
 import { createSession, deleteSession, getSession, mergeSessionPayload } from "../../core/interactionSessions.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { isOwner } from "../../core/permission.js";
 import { savePanelChannelsAndReconcile } from "./panelService.js";
 
@@ -18,14 +19,17 @@ import { savePanelChannelsAndReconcile } from "./panelService.js";
 type SetupWizardDeps = Pick<CoreDeps, "config" | "db" | "log" | "client" | "aiHistoryDb" | "automodDb">;
 
 function parseSetupChannelSelectId(id: string): { sid: string; step: "admin" | "vc" | "modmail" } | null {
-  if (id.startsWith("panels:chAdm:")) {
-    return { sid: id.slice("panels:chAdm:".length), step: "admin" };
+  const adminSid = getCustomIdSuffix(id, "panels:chAdm:");
+  if (adminSid !== null) {
+    return { sid: adminSid, step: "admin" };
   }
-  if (id.startsWith("panels:chVc:")) {
-    return { sid: id.slice("panels:chVc:".length), step: "vc" };
+  const vcSid = getCustomIdSuffix(id, "panels:chVc:");
+  if (vcSid !== null) {
+    return { sid: vcSid, step: "vc" };
   }
-  if (id.startsWith("panels:chMm:")) {
-    return { sid: id.slice("panels:chMm:".length), step: "modmail" };
+  const modmailSid = getCustomIdSuffix(id, "panels:chMm:");
+  if (modmailSid !== null) {
+    return { sid: modmailSid, step: "modmail" };
   }
   return null;
 }

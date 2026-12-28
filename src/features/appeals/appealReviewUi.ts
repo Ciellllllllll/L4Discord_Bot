@@ -8,6 +8,7 @@ import {
 import { ComponentCardBuilder } from "../../core/componentCard.js";
 import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { APPEAL_REVIEW_PREFIX, APPEAL_REVIEW_THREAD_PREFIX } from "./appealConstants.js";
 import { safeText } from "./appealText.js";
 
@@ -60,21 +61,21 @@ export function parseAppealReviewCustomId(customId: string): {
   action: string;
   isThreadPanel: boolean;
 } | null {
-  if (customId.startsWith(APPEAL_REVIEW_THREAD_PREFIX)) {
-    const rest = customId.slice(APPEAL_REVIEW_THREAD_PREFIX.length);
-    const lastPipe = rest.lastIndexOf("|");
+  const threadRest = getCustomIdSuffix(customId, APPEAL_REVIEW_THREAD_PREFIX);
+  if (threadRest !== null) {
+    const lastPipe = threadRest.lastIndexOf("|");
     if (lastPipe <= 0) return null;
-    const appealId = rest.slice(0, lastPipe);
-    const action = rest.slice(lastPipe + 1);
+    const appealId = threadRest.slice(0, lastPipe);
+    const action = threadRest.slice(lastPipe + 1);
     if (!appealId || !action) return null;
     return { appealId, action, isThreadPanel: true };
   }
-  if (customId.startsWith(APPEAL_REVIEW_PREFIX)) {
-    const rest = customId.slice(APPEAL_REVIEW_PREFIX.length);
-    const lastPipe = rest.lastIndexOf("|");
+  const reviewRest = getCustomIdSuffix(customId, APPEAL_REVIEW_PREFIX);
+  if (reviewRest !== null) {
+    const lastPipe = reviewRest.lastIndexOf("|");
     if (lastPipe <= 0) return null;
-    const appealId = rest.slice(0, lastPipe);
-    const action = rest.slice(lastPipe + 1);
+    const appealId = reviewRest.slice(0, lastPipe);
+    const action = reviewRest.slice(lastPipe + 1);
     if (!appealId || !action) return null;
     return { appealId, action, isThreadPanel: false };
   }

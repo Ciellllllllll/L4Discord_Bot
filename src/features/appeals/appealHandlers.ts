@@ -11,6 +11,7 @@ import type { CoreDeps } from "../../core/deps.js";
 import type { Selectable } from "kysely";
 import type { AppealsRow } from "../../core/db/types.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { isAdmin } from "../../core/permission.js";
 import {
   APPEAL_REASON_FIELD,
@@ -117,9 +118,10 @@ async function respondReviewEphemeral(interaction: ButtonInteraction, content: s
 }
 
 export async function handleAppealStartButton(interaction: ButtonInteraction, ctx: Pick<CoreDeps, "log">): Promise<boolean> {
-  if (!interaction.customId.startsWith(APPEAL_START_PREFIX)) return false;
-
-  const ctxId = interaction.customId.slice(APPEAL_START_PREFIX.length);
+  const ctxId = getCustomIdSuffix(interaction.customId, APPEAL_START_PREFIX);
+  if (ctxId === null) {
+    return false;
+  }
   const pending = getPendingAppealStartContext(ctxId);
   if (!pending) {
     await interaction.reply({
@@ -175,9 +177,10 @@ export async function handleAppealStartButton(interaction: ButtonInteraction, ct
 }
 
 export async function handleAppealSubmitModal(interaction: ModalSubmitInteraction, ctx: AppealHandlerDeps): Promise<boolean> {
-  if (!interaction.customId.startsWith(APPEAL_SUBMIT_PREFIX)) return false;
-
-  const ctxId = interaction.customId.slice(APPEAL_SUBMIT_PREFIX.length);
+  const ctxId = getCustomIdSuffix(interaction.customId, APPEAL_SUBMIT_PREFIX);
+  if (ctxId === null) {
+    return false;
+  }
   const pending = getPendingAppealStartContext(ctxId);
   if (!pending) {
     await respondEphemeralOrEdit(interaction, { content: "異議申し立て情報が期限切れです。" });

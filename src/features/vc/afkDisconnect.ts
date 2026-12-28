@@ -106,6 +106,9 @@ async function sendAfkModLog(
   channelId: string,
   disconnectedAt: Date,
 ): Promise<void> {
+  // AFK 切断ログは MOD_LOG_CHANNEL_ID だけを見る。
+  // 共通の代替順（LOG_CHANNEL_ID → LOGGER_CHANNEL_ID）へフォールバックすると、
+  // MOD_LOG_CHANNEL_ID が未設定の環境で今まで送られていなかったログが送られ始めるため、代替は見ない。
   const modLogChannelId = ctx.config.MOD_LOG_CHANNEL_ID?.trim();
   if (!modLogChannelId) {
     ctx.log.warn({ command: "afk" }, "afk: MOD_LOG_CHANNEL_ID is not configured");
