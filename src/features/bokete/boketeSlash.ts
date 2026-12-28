@@ -5,7 +5,6 @@ import { ComponentCardBuilder, componentCardsPayload } from "../../core/componen
 import { fetchBoketePost, type FetchBoketePostOptions } from "./boketeClient.js";
 
 const FETCH_FAILED_MESSAGE = "投稿の取得に失敗しました。しばらくしてから再度お試しください。";
-export const BOKETE_THREAD_ID = "1530637445765398578";
 const RESTRICTED_CHANNEL_MESSAGE = "このコマンドは指定スレッドでのみ利用できます。";
 
 export async function handleBoketeSlash(
@@ -13,7 +12,7 @@ export async function handleBoketeSlash(
   ctx: Pick<CoreDeps, "config" | "log">,
   options: Pick<FetchBoketePostOptions, "fetcher"> = {},
 ): Promise<void> {
-  if (interaction.channelId !== BOKETE_THREAD_ID) {
+  if (interaction.channelId !== ctx.config.BOKETE_THREAD_ID) {
     await interaction.reply({ content: RESTRICTED_CHANNEL_MESSAGE, flags: MessageFlags.Ephemeral });
     return;
   }
