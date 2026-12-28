@@ -1,4 +1,4 @@
-export const BOT_SEMVER = "2.0.26";
+export const BOT_SEMVER = "2.0.27";
 
 // 常設パネル（panel_kind）ごとの UI 論理バージョン。
 // DB に保存された値と一致し、かつメッセージが生きていれば再送信・編集しない。
