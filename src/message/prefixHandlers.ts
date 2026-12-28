@@ -1,8 +1,6 @@
 import type { Message } from "discord.js";
 import type { BotContext } from "../bot/context.js";
-import { BOT_SEMVER, PREFIX_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
 import { isOwner } from "../core/permission.js";
-import { isVersionAllowed, versionBlockedMessage } from "../core/semverGate.js";
 import { buildSetupEntryButtonRow } from "../features/panelHub/setupWizard.js";
 import { reloadPanelsFromGuildSettings } from "../features/panelHub/panelService.js";
 import { handleNologPrefixCommand } from "../features/messageLog/messageLogNolog.js";
@@ -10,19 +8,6 @@ import { handlePacchiPrefixMessage } from "../features/pacchi/pacchiPrefix.js";
 import { handleLolPrefixCommand } from "../features/lolWatcher/lolWatcherCommands.js";
 
 const PREFIX = "!";
-
-async function ensurePrefixVersionAllowed(
-  message: Message,
-  ctx: BotContext,
-  botVersion: string,
-  command: string,
-): Promise<boolean> {
-  if (ctx.config.BOT_PROFILE === "debug") return true;
-  if (isVersionAllowed(botVersion, PREFIX_COMMAND_MIN_BOT_VERSION[command] ?? "0.0.0")) return true;
-  await message.reply(versionBlockedMessage());
-  ctx.log.info({ command, userId: message.author.id, outcome: "version_blocked" }, "prefix command");
-  return false;
-}
 
 export async function handlePrefixMessage(message: Message, ctx: BotContext): Promise<boolean> {
   if (message.author.bot) return false;
@@ -32,15 +17,12 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
   const without = raw.slice(PREFIX.length).trim();
   const [cmd, ...args] = without.split(/\s+/);
   const lower = cmd.toLowerCase();
-  const botVersion = ctx.config.BOT_VERSION ?? BOT_SEMVER;
 
   if (lower.startsWith("pacchi_")) {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, lower))) return true;
     return await handlePacchiPrefixMessage(message, ctx, lower, args);
   }
 
   if (lower === "setup") {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "setup"))) return true;
     if (!isOwner(message.author.id, ctx.config)) {
       await message.reply("OWNER専用です。");
       ctx.log.info({ command: "setup", userId: message.author.id, outcome: "not_owner" }, "prefix command");
@@ -56,17 +38,14 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
   }
 
   if (lower === "nolog") {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "nolog"))) return true;
     return await handleNologPrefixCommand(message, ctx);
   }
 
   if (lower === "lol") {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "lol"))) return true;
     return await handleLolPrefixCommand(message, ctx);
   }
 
   if (lower === "reload") {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "reload"))) return true;
     if (!isOwner(message.author.id, ctx.config)) {
       await message.reply("OWNER専用です。");
       ctx.log.info({ command: "reload", userId: message.author.id, outcome: "not_owner" }, "prefix command");
@@ -84,14 +63,12 @@ export async function handlePrefixMessage(message: Message, ctx: BotContext): Pr
   }
 
   if (["start", "kill", "guard", "see"].includes(lower)) {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, lower))) return true;
     await message.reply("人狼コマンドは準備中です。");
     ctx.log.info({ command: lower, userId: message.author.id, outcome: "stub" }, "prefix command");
     return true;
   }
 
   if (lower === "reply") {
-    if (!(await ensurePrefixVersionAllowed(message, ctx, botVersion, "reply"))) return true;
     if (!message.channel?.isThread()) {
       await message.reply("!reply はお問い合わせのスレッド内でのみ使用できます。");
       ctx.log.info({ command: "reply", userId: message.author.id, outcome: "not_thread" }, "prefix command");

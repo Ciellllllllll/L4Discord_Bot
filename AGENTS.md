@@ -175,9 +175,9 @@ TypeScript と discord.js で書いた Discord Bot。設定と利用履歴は Po
 | 対象 | 規則 | 例 |
 |---|---|---|
 | 変数・関数・引数 | `camelCase`。関数は動詞句 | `getReminderDb`、`destroyReminderDb` |
-| 真偽値を返す関数・真偽値の変数 | `is`、`has`、`can` で始める | `isAdmin`、`isVersionAllowed` |
+| 真偽値を返す関数・真偽値の変数 | `is`、`has`、`can` で始める | `isAdmin`、`isOwner` |
 | クラス・型・インターフェース | `PascalCase`。インターフェースに `I` を付けない | `TtlStore`、`CoreDeps` |
-| 定数 | `UPPER_SNAKE_CASE` | `SLASH_COMMAND_MIN_BOT_VERSION` |
+| 定数 | `UPPER_SNAKE_CASE` | `PERMANENT_UI_VERSION` |
 | ファイル・フォルダ | `camelCase`。テストは `<名前>.spec.ts` | `reminderScheduler.ts`、`senryu/` |
 | 環境変数 | `UPPER_SNAKE_CASE`。プロファイル別は `DEBUG_`、`PRODUCTION_` を前に付ける | `DEBUG_GUILD_ID` |
 

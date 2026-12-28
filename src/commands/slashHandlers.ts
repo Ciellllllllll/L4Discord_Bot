@@ -3,8 +3,6 @@ import {
   type GuildMember,
 } from "discord.js";
 import type { BotContext } from "../bot/context.js";
-import { SLASH_COMMAND_MIN_BOT_VERSION } from "../core/releaseVersions.js";
-import { isVersionAllowed, versionBlockedMessage } from "../core/semverGate.js";
 import type { SlashCommandInteraction } from "../core/slashCommandInteraction.js";
 import {
   buildAiPingReply,
@@ -53,17 +51,6 @@ export { buildAiPingReply, handleSwitch };
 
 const STUB = "この機能は準備中です。";
 
-async function ensureVersion(interaction: SlashCommandInteraction, ctx: BotContext): Promise<boolean> {
-  if (ctx.config.BOT_PROFILE === "debug") return true;
-  const minVersion = SLASH_COMMAND_MIN_BOT_VERSION[interaction.commandName];
-  if (!minVersion) return true;
-  if (!isVersionAllowed(ctx.config.BOT_VERSION, minVersion)) {
-    await interaction.reply({ content: versionBlockedMessage(), flags: MessageFlags.Ephemeral });
-    return false;
-  }
-  return true;
-}
-
 async function showModalSafely(
   interaction: SlashCommandInteraction,
   openModal: () => Promise<void>,
@@ -93,11 +80,6 @@ export async function handleSlashCommand(
       "slash command rejected (wrong guild)",
     );
     await interaction.reply({ content: "このサーバーでは利用できません。", flags: MessageFlags.Ephemeral });
-    return;
-  }
-
-  if (!(await ensureVersion(interaction, ctx))) {
-    ctx.log.info({ command: interaction.commandName, userId: interaction.user.id }, "slash command blocked by version gate");
     return;
   }
 
