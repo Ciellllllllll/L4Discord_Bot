@@ -127,7 +127,6 @@ export function createRuntimeResourceLifecycle(options: {
     modelTrackerWatcher?: ModelTrackerWatcherController | null;
   }): Promise<void>;
   setJapaneseWorker(worker: { stop(): Promise<void> } | null): Promise<void>;
-  stopClientReadyResources(): Promise<void>;
   isClosed(): boolean;
   scheduleTimeout(callback: () => void, delay: number): void;
 } {
@@ -170,20 +169,6 @@ export function createRuntimeResourceLifecycle(options: {
         return;
       }
       japaneseWorker = worker;
-    },
-    async stopClientReadyResources() {
-      const resources = { uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, modelTrackerWatcher, clearInterval: options.clearInterval };
-      uptimeController = undefined;
-      presenceTimer = undefined;
-      reminderTimer = undefined;
-      vxTwitterPreviewCleanupTimer = undefined;
-      gameDealWatcher = undefined;
-      steamExchangeRateUpdater = null;
-      lolWatcher = null;
-      youtubeVideoCacheMaintenance = null;
-      youtubeWatcher = null;
-      modelTrackerWatcher = null;
-      await stopRuntimeResources(resources);
     },
     isClosed: () => closed,
     scheduleTimeout(callback, delay) {
