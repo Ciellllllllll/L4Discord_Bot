@@ -100,7 +100,7 @@ async function emitMessage(
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
   };
-  const lifecycle = { setJapaneseWorker: async () => undefined, shutdown: async () => undefined };
+  const lifecycle = { isClosed: () => false, setJapaneseWorker: async () => undefined, shutdown: async () => undefined };
 
   const handle = await registerClientEventHandlers(ctx as never, lifecycle as never, {} as never);
   const botPermissions = { has: () => true };
@@ -204,7 +204,7 @@ async function emitBulkDelete(
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
   };
-  const lifecycle = { setJapaneseWorker: async () => undefined, shutdown: async () => undefined };
+  const lifecycle = { isClosed: () => false, setJapaneseWorker: async () => undefined, shutdown: async () => undefined };
   const utilitiesBundle = {
     expansions: {
       onDelete: async (message: { id: string }) => {
