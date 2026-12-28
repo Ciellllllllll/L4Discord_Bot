@@ -64,7 +64,29 @@ fi
 exec "$real_nice" "\$@"
 MOCK
 
-  chmod +x "$bin_dir/gzip" "$bin_dir/nice"
+  cat >"$bin_dir/rclone" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${MOCK_RCLONE_LOG:?}"
+case "${1:-}" in
+  config)
+    [[ ${2:-} == show && $# -eq 2 ]] || exit 64
+    printf '[offsite]\ntype = %s\npassword = APP_DATA_SECRET\n' "${MOCK_RCLONE_TYPE:-crypt}"
+    ;;
+  copy)
+    [[ $# -eq 3 ]] || exit 64
+    grep -qx 'start test-bot' "${MOCK_DOCKER_LOG:?}" || exit 70
+    if [[ ${FAIL_RCLONE_COPY:-} == 1 ]]; then
+      exit 23
+    fi
+    ;;
+  *)
+    exit 64
+    ;;
+esac
+MOCK
+
+  chmod +x "$bin_dir/gzip" "$bin_dir/nice" "$bin_dir/rclone"
 }
 
 make_app_dir() {
@@ -90,6 +112,8 @@ run_backup() {
     APP_DIR="$case_root/app" \
     BACKUP_ROOT="$case_root/backups" \
     MOCK_DOCKER_LOG="$case_root/docker.log" \
+    MOCK_RCLONE_LOG="$case_root/rclone.log" \
+    OFFSITE_RCLONE_REMOTE= \
     "$@" \
     bash "$subject" "${MODE_ARG[@]}"
 }
@@ -139,6 +163,9 @@ run_text_case() {
   ' "$case_root/docker.log" || fail 'compression did not start after the bot restarted'
   [[ $(stat -c '%a' "$archive") == 600 ]] || [[ $OSTYPE == cygwin || $OSTYPE == msys ]] ||
     fail 'backup is readable by other users'
+  if [[ -e "$case_root/rclone.log" ]]; then
+    fail 'rclone was called without OFFSITE_RCLONE_REMOTE'
+  fi
 }
 
 run_full_case() {
@@ -313,6 +340,51 @@ run_term_during_compression_case() {
   fi
 }
 
+run_offsite_success_case() {
+  local case_root
+  case_root=$(setup_case offsite-success)
+  MODE_ARG=()
+  run_backup "$case_root" BACKUP_TIMESTAMP=20261020-040000 BACKUP_WEEKDAY=2 \
+    OFFSITE_RCLONE_REMOTE=offsite:l4/backup >/dev/null
+
+  local archive="$case_root/backups/backup-text-20261020-040000.tar.gz"
+  [[ -s $archive ]] || fail 'local backup is missing after offsite copy'
+  grep -Fqx 'config show' "$case_root/rclone.log" || fail 'rclone config was not checked'
+  grep -Fqx "copy $archive offsite:l4/backup/app-data/" "$case_root/rclone.log" ||
+    fail 'backup was not copied offsite after restarting the bot'
+}
+
+run_offsite_failure_case() {
+  local case_root
+  case_root=$(setup_case offsite-failure)
+  MODE_ARG=()
+  if run_backup "$case_root" BACKUP_TIMESTAMP=20261020-040000 BACKUP_WEEKDAY=2 \
+    OFFSITE_RCLONE_REMOTE=offsite:l4/backup FAIL_RCLONE_COPY=1 2>/dev/null; then
+    fail 'backup succeeded although the offsite copy failed'
+  fi
+
+  local archive="$case_root/backups/backup-text-20261020-040000.tar.gz"
+  [[ -s $archive ]] || fail 'local backup was removed after the offsite copy failed'
+  "$real_tar" -tzf "$archive" >/dev/null || fail 'local backup was damaged after the offsite copy failed'
+  grep -q '^copy ' "$case_root/rclone.log" || fail 'offsite copy was not attempted'
+}
+
+run_offsite_non_crypt_case() {
+  local case_root
+  case_root=$(setup_case offsite-non-crypt)
+  MODE_ARG=()
+  if run_backup "$case_root" BACKUP_TIMESTAMP=20261020-040000 BACKUP_WEEKDAY=2 \
+    OFFSITE_RCLONE_REMOTE=offsite:l4/backup MOCK_RCLONE_TYPE=sftp 2>/dev/null; then
+    fail 'backup succeeded although the offsite remote was not crypt'
+  fi
+
+  local archive="$case_root/backups/backup-text-20261020-040000.tar.gz"
+  [[ -s $archive ]] || fail 'local backup was removed after rejecting the offsite remote'
+  if grep -q '^copy ' "$case_root/rclone.log"; then
+    fail 'backup was copied to a non-crypt offsite remote'
+  fi
+}
+
 run_text_case
 run_full_case
 run_manual_mode_case
@@ -324,4 +396,7 @@ run_failure_case
 run_compression_failure_case compress
 run_compression_failure_case test
 run_term_during_compression_case
+run_offsite_success_case
+run_offsite_failure_case
+run_offsite_non_crypt_case
 printf 'app data backup tests passed\n'
