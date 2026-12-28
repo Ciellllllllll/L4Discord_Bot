@@ -38,3 +38,17 @@ export async function ensurePostgresMessageLogsSchema(pool: PgQueryable): Promis
     CREATE INDEX IF NOT EXISTS idx_message_logs_attachment_count ON message_logs(guild_id, attachment_count, created_at);
   `);
 }
+
+// v1 で作った索引のうち、guild_id 単独は複合索引の先頭部分と同じで、user_name はどのクエリでも
+// WHERE・ORDER BY に使わないため削除する。channel_id だけで絞るクエリは無く、必ず guild_id も
+// 条件にするので idx_message_logs_channel で足りる。
+// idx_message_logs_time は古い版の名残で、コードには無いが本番に同じ列の idx_mlogs_time と重複して
+// 残っている。IF EXISTS なので新規の DB では何も起きない。
+export async function migratePostgresDropRedundantMessageLogIndexes(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    DROP INDEX IF EXISTS idx_mlogs_guild;
+    DROP INDEX IF EXISTS idx_mlogs_user_name;
+    DROP INDEX IF EXISTS idx_mlogs_channel;
+    DROP INDEX IF EXISTS idx_message_logs_time;
+  `);
+}

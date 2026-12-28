@@ -10,6 +10,10 @@ import { createPgPool, quotePgIdent } from "../core/db/postgres.js";
 import { ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../core/guildSettings.js";
 import { PostgresPacchiRepository } from "../features/pacchi/postgresPacchiRepository.js";
+import {
+  ensurePostgresMessageLogsSchema,
+  migratePostgresDropRedundantMessageLogIndexes,
+} from "../features/messageLog/messageLogsSchema.js";
 import { ensurePostgresReminderSchema, migratePostgresReminderDueIndex } from "../features/reminders/reminderDbSchema.js";
 import { ensurePostgresTicketDatabaseSchema, migratePostgresModmailThreadIndexes } from "../features/tickets/ticketDbSchema.js";
 import { ensurePostgresVcTimeSchema, migratePostgresVcTimeRankingIndex } from "../features/vc/vcTimeSchema.js";
@@ -174,6 +178,9 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       ),
       adminPool.query<{ version: number }>(
         `SELECT version FROM ${quotePgIdent(schemas.vcTime)}.postgres_schema_migrations WHERE version = 3`,
+      ),
+      adminPool.query<{ version: number }>(
+        `SELECT version FROM ${quotePgIdent(schemas.messageLog)}.postgres_schema_migrations WHERE version = 2`,
       ),
     ]);
     for (const result of indexMigrationVersions) {
@@ -512,6 +519,45 @@ test("query index migrations are idempotent and create indexes in all four schem
       await adminPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
     }
     await adminPool.end();
+  }
+});
+
+test("message log index migration drops redundant indexes and is idempotent", async () => {
+  const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "databaseRuntime.spec.ts");
+  if (!connectionString) return;
+
+  const schema = `runtime_message_log_indexes_${process.pid}_${Date.now()}`;
+  const pool = await createPgPool(connectionString, schema);
+  try {
+    await ensurePostgresMessageLogsSchema(pool);
+    // 古い版の名残として本番に残る索引を再現し、これも削除されることを確かめる。
+    await pool.query("CREATE INDEX idx_message_logs_time ON message_logs(time)");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await migratePostgresDropRedundantMessageLogIndexes(pool);
+    }
+    const result = await pool.query<{ indexname: string }>(
+      `SELECT indexname
+       FROM pg_indexes
+       WHERE schemaname = current_schema() AND tablename = 'message_logs'
+       ORDER BY indexname`,
+    );
+    assert.deepEqual(
+      result.rows.map((row) => row.indexname),
+      [
+        "idx_message_logs_attachment_count",
+        "idx_message_logs_channel",
+        "idx_message_logs_created_at",
+        "idx_message_logs_message_id",
+        "idx_message_logs_user",
+        "idx_mlogs_time",
+        "idx_mlogs_type",
+        "idx_mlogs_user_id",
+        "message_logs_pkey",
+      ],
+    );
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
+    await pool.end();
   }
 });
 
