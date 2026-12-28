@@ -14,11 +14,11 @@ import { botTicketUsageQueries } from "./bot/ticketUsageWiring.js";
 import { botWrappedLegacyQueries } from "./bot/wrappedLegacyWiring.js";
 import { CLIENT_INTENT_NAMES, createDiscordClient } from "./bot/createClient.js";
 import type { BotContext } from "./bot/context.js";
-import { closeDatabaseRuntime, createDatabaseRuntime } from "./bot/databaseRuntime.js";
-import { registerRuntimeHandlers } from "./bot/registerRuntimeHandlers.js";
+import { createDatabaseRuntime, type DatabaseRuntime } from "./bot/databaseRuntime.js";
+import { registerRuntimeHandlers, type RuntimeHandlerHandle } from "./bot/registerRuntimeHandlers.js";
 import { initializeRuntimeHandlersWithCleanup } from "./bot/registerWithCleanup.js";
 import { loginWithCleanup } from "./bot/loginWithCleanup.js";
-import { shutdownWithCleanup } from "./bot/shutdownWithCleanup.js";
+import { createShutdownController, installShutdownSignalHandlers } from "./bot/shutdownWithCleanup.js";
 import { deleteExpiredSessionsOnStartup } from "./bot/startupSessionCleanup.js";
 import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
@@ -42,6 +42,18 @@ async function main(): Promise<void> {
 
   const config = loadConfig();
   const log = createLogger(config);
+  const shutdownController = createShutdownController({
+    warn: (error, message) => log.warn({ err: error }, message),
+  });
+  // 資源を確保し始める前から停止シグナルを受け取り、確保済みの分だけを解放する。
+  installShutdownSignalHandlers({
+    shutdown: () => shutdownController.shutdown(),
+    exit: (code) => process.exit(code),
+    log: {
+      info: (message) => log.info(message),
+      error: (error, message) => log.error({ err: error }, message),
+    },
+  });
   // YouTube の動画取得に失敗した原因を、Bot のログに残し、本番のみ接続を事前初期化する。
   setYouTubeMediaLogger(log);
   setYouTubeAdaptiveLogger(log);
@@ -72,13 +84,30 @@ async function main(): Promise<void> {
   );
   log.info("Configuration loaded successfully.");
 
-  const runtime = await createDatabaseRuntime(config, log);
+  let cleanupDatabase: () => Promise<void> = () => Promise.resolve();
+  let runtime: DatabaseRuntime;
+  try {
+    runtime = await createDatabaseRuntime(config, log, {
+      registerShutdown: (cleanup) => {
+        cleanupDatabase = async () => { await cleanup(); };
+        return shutdownController.register(cleanup);
+      },
+    });
+  } catch (err) {
+    if (shutdownController.isShuttingDown()) return;
+    throw err;
+  }
+  if (shutdownController.isShuttingDown()) return;
   const {
     db, ticketDb, aiHistoryDb, automodDb, messageLogPgPool, mainPgPool,
     vcTimePgPool, messageAttachmentPgPool, aiRouter,
   } = runtime;
 
   const client = createDiscordClient();
+  let clientDestroyPromise: Promise<void> | undefined;
+  const destroyClient = (): Promise<void> => clientDestroyPromise ??= Promise.resolve(client.destroy());
+  // ハンドラーのライフサイクルより先に作られるため、単独でも解放できるようにする。
+  shutdownController.register(destroyClient);
   log.debug({ intents: CLIENT_INTENT_NAMES }, "discord client created");
   log.info("Discord client created successfully.");
   const vcTemp = new VcTemporaryChannelManager(
@@ -115,8 +144,10 @@ async function main(): Promise<void> {
   try {
     await copyAutomodFromGuildSettingsIfMissing(ctx, config.GUILD_ID);
   } catch (e) {
+    if (shutdownController.isShuttingDown()) return;
     log.warn({ err: e }, "automod migration from guild_settings skipped or failed");
   }
+  if (shutdownController.isShuttingDown()) return;
   try {
     await importUserPromptFiles({
       db,
@@ -124,26 +155,47 @@ async function main(): Promise<void> {
       warn: (meta, message) => log.warn(meta, message),
     });
   } catch (e) {
+    if (shutdownController.isShuttingDown()) return;
     log.warn({ err: e }, "user prompt import skipped or failed");
   }
-
+  if (shutdownController.isShuttingDown()) return;
+  // 停止が始まっていたら掃除を始めない。途中で停止した場合も、DB の解放は
+  // 実行中の問い合わせが終わってから pool.end() で閉じる。
   await deleteExpiredSessionsOnStartup(db, log);
+  if (shutdownController.isShuttingDown()) return;
 
-  const runtimeHandlers = await initializeRuntimeHandlersWithCleanup({
-    registerHandlers: () => registerRuntimeHandlers(ctx),
-    closeDatabase: () => closeDatabaseRuntime(runtime),
-    destroyClient: () => client.destroy(),
-    warn: (err, message) => log.warn({ err }, message),
-  });
+  let runtimeHandlers: RuntimeHandlerHandle;
+  try {
+    runtimeHandlers = await initializeRuntimeHandlersWithCleanup({
+      registerHandlers: () => registerRuntimeHandlers(ctx, {
+        destroyClient,
+        registerShutdown: (cleanup) => shutdownController.register(cleanup),
+      }),
+      closeDatabase: () => cleanupDatabase(),
+      destroyClient: () => destroyClient(),
+      warn: (err, message) => log.warn({ err }, message),
+    });
+  } catch (err) {
+    if (shutdownController.isShuttingDown()) return;
+    throw err;
+  }
+  let runtimeHandlersShutdownPromise: Promise<void> | undefined;
+  const shutdownRuntimeHandlers = (): Promise<void> =>
+    runtimeHandlersShutdownPromise ??= Promise.resolve(runtimeHandlers.shutdown());
+  // 登録の途中で停止が始まった場合に備え、登録完了後にもう一度登録する。
+  // 停止中なら register がその場で eventHandle の解放（テレメトリの停止・フラッシュ）を実行する。
+  shutdownController.register(shutdownRuntimeHandlers);
+  if (shutdownController.isShuttingDown()) return;
   log.info("connecting to Discord (login)…");
   try {
     await loginWithCleanup({
       login: () => client.login(config.DISCORD_TOKEN),
-      shutdownHandlers: () => runtimeHandlers.shutdown(),
-      closeDatabase: () => closeDatabaseRuntime(runtime),
+      shutdownHandlers: shutdownRuntimeHandlers,
+      closeDatabase: () => cleanupDatabase(),
       warn: (err, message) => log.warn({ err }, message),
     });
   } catch (err) {
+    if (shutdownController.isShuttingDown()) return;
     if (err instanceof Error && (err as { code?: unknown }).code === "TokenInvalid") {
       throw new Error(
         "DISCORD_TOKEN was rejected by Discord. Regenerate the bot token in Discord Developer Portal > Bot > Reset Token, paste only the raw token into .env, then restart the bot.",
@@ -152,27 +204,8 @@ async function main(): Promise<void> {
     }
     throw err;
   }
+  if (shutdownController.isShuttingDown()) return;
   log.info("discord login call returned (awaiting clientReady for full readiness)");
-
-  let shutdownPromise: Promise<void> | undefined;
-  const shutdown = () => shutdownPromise ??= (async () => {
-    log.info("shutting down");
-    let exitCode = 0;
-    try {
-      await shutdownWithCleanup({
-        shutdownHandlers: () => runtimeHandlers.shutdown(),
-        closeDatabase: () => closeDatabaseRuntime(runtime),
-        warn: (err, message) => log.warn({ err }, message),
-      });
-    } catch (err) {
-      exitCode = 1;
-      log.error({ err }, "shutdown failed");
-    } finally {
-      process.exit(exitCode);
-    }
-  })();
-  process.on("SIGINT", () => void shutdown());
-  process.on("SIGTERM", () => void shutdown());
 }
 
 main().catch((e) => {
