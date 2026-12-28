@@ -8,6 +8,7 @@ function createViolationHarness(options: {
   deleteError?: unknown;
   timeoutError?: unknown;
   moderatable?: boolean;
+  memberMissing?: boolean;
   timeoutSec?: number;
   noticeSendError?: unknown;
   modlogSendError?: unknown;
@@ -33,16 +34,18 @@ function createViolationHarness(options: {
     id: "message-1",
     guild: { id: "guild-1" },
     author: { bot: false, id: "user-1", tag: "user#0001", toString: () => "<@user-1>" },
-    member: {
-      moderatable: options.moderatable ?? true,
-      permissions: { has: () => false },
-      timeout: async () => {
-        timeoutCalls += 1;
-        if (options.timeoutError) {
-          throw options.timeoutError;
-        }
-      },
-    },
+    member: options.memberMissing
+      ? null
+      : {
+          moderatable: options.moderatable ?? true,
+          permissions: { has: () => false },
+          timeout: async () => {
+            timeoutCalls += 1;
+            if (options.timeoutError) {
+              throw options.timeoutError;
+            }
+          },
+        },
     content: "secret violation body discord.gg/test-invite",
     delete: async () => {
       if (options.deleteError) {
@@ -237,6 +240,22 @@ test("AutoMod reports timeout as not executed when member is not moderatable", a
     assert.equal(harness.warns.length, 0);
     assert.match(harness.modlogPayloads[0]!, /削除: 成功/);
     assert.match(harness.modlogPayloads[0]!, /権限が足りず未実施/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod reports timeout as not executed when member information is missing", async () => {
+  const harness = createViolationHarness({ memberMissing: true, timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.getTimeoutCalls(), 0);
+    assert.equal(harness.warns.length, 0);
+    assert.match(harness.modlogPayloads[0]!, /削除: 成功/);
+    assert.match(harness.modlogPayloads[0]!, /メンバー情報が無く未実施/);
   } finally {
     stopAutoModerationTimers();
   }

@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, type Message } from "discord.js";
+import { PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
@@ -34,13 +34,17 @@ function trackSpam(guildId: string, userId: string): number[] {
 
 type AutoModerationMessageDeps = Pick<CoreDeps, "config" | "automodDb" | "client" | "log">;
 
+// 削除とタイムアウトの結果は、真偽値だと成功と対象外・失敗の区別が付かなくなるため、
+// モデレーションログの文面へそのまま対応できる状態で持つ。
 type DeleteResult = "deleted" | "alreadyDeleted" | "failed";
-type TimeoutResult = "timedOut" | "notModeratable" | "disabled" | "failed";
+type TimeoutResult = "timedOut" | "notModeratable" | "memberMissing" | "disabled" | "failed";
 
+// 既に消えているメッセージへの削除エラーは、削除したい状態になっているので失敗として扱わない。
 function isUnknownMessageError(err: unknown): boolean {
-  return Number((err as { code?: unknown } | null)?.code) === 10008;
+  return Number((err as { code?: unknown } | null)?.code) === RESTJSONErrorCodes.UnknownMessage;
 }
 
+// 状態を日本語の説明へ変える。分岐が増えたときに抜けがあると型で気付けるよう switch で網羅する。
 function describeDeleteResult(result: DeleteResult): string {
   switch (result) {
     case "deleted":
@@ -52,12 +56,15 @@ function describeDeleteResult(result: DeleteResult): string {
   }
 }
 
+// ターゲットがモデレートできない場合と、メンバー情報自体が無い場合は原因が違うので分けて表示する。
 function describeTimeoutResult(result: TimeoutResult): string {
   switch (result) {
     case "timedOut":
       return "タイムアウト: 成功";
     case "notModeratable":
       return "タイムアウト: 権限が足りず未実施";
+    case "memberMissing":
+      return "タイムアウト: メンバー情報が無く未実施";
     case "disabled":
       return "タイムアウト: 対象外（未設定）";
     case "failed":
@@ -85,7 +92,9 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
   let timeoutResult: TimeoutResult = "disabled";
   if (settings.timeoutSec > 0) {
     const member = message.member;
-    if (!member?.moderatable) {
+    if (!member) {
+      timeoutResult = "memberMissing";
+    } else if (!member.moderatable) {
       timeoutResult = "notModeratable";
     } else {
       try {
