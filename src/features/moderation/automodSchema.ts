@@ -23,3 +23,10 @@ export async function ensurePostgresRaidSessionSchema(pool: PgQueryable): Promis
     );
   `);
 }
+
+// 設定の同時更新を検出するための revision 列を足す。
+export async function migratePostgresAutomodGuildSettingsRevision(pool: PgQueryable): Promise<void> {
+  await pool.query(
+    "ALTER TABLE automod_guild_settings ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0",
+  );
+}
