@@ -84,6 +84,37 @@ function mapVideoCacheReference(row: YouTubeVideoCacheReferenceRow): YouTubeVide
   };
 }
 
+type YouTubeVideoCacheLockName = "youtube_video_cache" | "youtube_googlevideo_retry";
+
+// 接続を取る前にプロセス内でロック名ごとに順番を待つための列。
+// 待っている処理が接続を持たないよう、同じプールではロック名ごとに接続を同時1本だけにする。
+// リポジトリは呼び出しごとに作られるため、プールごとの WeakMap に列を置き、同じプールの全インスタンスで共有する。
+const cacheLockQueues = new WeakMap<Pool, Map<YouTubeVideoCacheLockName, Promise<void>>>();
+
+async function runWithProcessLock<T>(
+  pool: Pool,
+  lockName: YouTubeVideoCacheLockName,
+  run: () => Promise<T>,
+): Promise<T> {
+  let queues = cacheLockQueues.get(pool);
+  if (!queues) {
+    queues = new Map();
+    cacheLockQueues.set(pool, queues);
+  }
+  const previous = queues.get(lockName) ?? Promise.resolve();
+  // 前の処理が失敗しても次の処理が進むよう、列には成功・失敗に関わらず完了する Promise を積む。
+  const result = previous.then(run);
+  const tail = result.then(() => undefined, () => undefined);
+  queues.set(lockName, tail);
+  void tail.then(() => {
+    // 後続が積まれていれば残す。最後の処理だけが終わったときに消して、列が増え続けないようにする。
+    if (queues.get(lockName) === tail) {
+      queues.delete(lockName);
+    }
+  });
+  return result;
+}
+
 /** youtube_video_cache_references の読み書き。元は PostgresYouTubeWatcherRepository にあった部分。 */
 export class PostgresYouTubeVideoCacheRepository {
   constructor(private readonly pool: Pool | PoolClient) {}
@@ -157,32 +188,38 @@ export class PostgresYouTubeVideoCacheRepository {
   }
 
   private async withSessionLock<T>(
-    lockName: "youtube_video_cache" | "youtube_googlevideo_retry",
+    lockName: YouTubeVideoCacheLockName,
     run: (repo: PostgresYouTubeVideoCacheRepository) => Promise<T>,
   ): Promise<T> {
     if (!("connect" in this.pool)) throw new Error("session lock requires a PostgreSQL pool");
-    const client = await (this.pool as Pool).connect();
-    let locked = false;
-    let callbackError: unknown;
-    let releaseError: Error | undefined;
-    try {
-      await client.query(`SELECT pg_advisory_lock(hashtext('${lockName}'))`);
-      locked = true;
-      return await run(new PostgresYouTubeVideoCacheRepository(client));
-    } catch (error) {
-      callbackError = error;
-      throw error;
-    } finally {
+    const pool = this.pool as Pool;
+    // 待っている間は接続を持たないよう、接続を取る前にプロセス内の列で順番を待つ。
+    // 別プロセスとの競合は、従来どおり pg_advisory_lock で直列化する。
+    // 注意: ロック内のコールバックから同じプールの同じロック名を取ると、この列で待ち続ける。
+    return runWithProcessLock(pool, lockName, async () => {
+      const client = await pool.connect();
+      let locked = false;
+      let callbackError: unknown;
+      let releaseError: Error | undefined;
       try {
-        if (locked) await client.query(`SELECT pg_advisory_unlock(hashtext('${lockName}'))`);
-      } catch (unlockError) {
-        releaseError = unlockError instanceof Error ? unlockError : new Error(String(unlockError));
-        // eslint-disable-next-line no-unsafe-finally -- surface unlock failure only when the callback itself succeeded
-        if (!callbackError) throw releaseError;
+        await client.query(`SELECT pg_advisory_lock(hashtext('${lockName}'))`);
+        locked = true;
+        return await run(new PostgresYouTubeVideoCacheRepository(client));
+      } catch (error) {
+        callbackError = error;
+        throw error;
       } finally {
-        client.release(releaseError);
+        try {
+          if (locked) await client.query(`SELECT pg_advisory_unlock(hashtext('${lockName}'))`);
+        } catch (unlockError) {
+          releaseError = unlockError instanceof Error ? unlockError : new Error(String(unlockError));
+          // eslint-disable-next-line no-unsafe-finally -- surface unlock failure only when the callback itself succeeded
+          if (!callbackError) throw releaseError;
+        } finally {
+          client.release(releaseError);
+        }
       }
-    }
+    });
   }
 
   async withVideoCacheLock<T>(run: (repo: PostgresYouTubeVideoCacheRepository) => Promise<T>): Promise<T> {

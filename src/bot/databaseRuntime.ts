@@ -11,7 +11,17 @@ import {
 } from "../core/db/kysely.js";
 import { migrateLegacyBooleanColumns } from "../core/db/legacyBooleanColumns.js";
 import { LEGACY_FLAG_COLUMNS } from "../core/db/legacyFlagColumns.js";
-import { createPgPool } from "../core/db/postgres.js";
+import {
+  createPgPool,
+  PG_AI_HISTORY_POOL_MAX,
+  PG_AUTOMOD_POOL_MAX,
+  PG_MAIN_POOL_MAX,
+  PG_MESSAGE_ATTACHMENT_POOL_MAX,
+  PG_MESSAGE_LOG_POOL_MAX,
+  PG_TEMPORARY_POOL_MAX,
+  PG_TICKET_POOL_MAX,
+  PG_VC_TIME_POOL_MAX,
+} from "../core/db/postgres.js";
 import { dropPostgresUnusedEmptyTables, ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { applyPostgresMigrations, type PostgresMigration } from "../core/db/postgresMigrations.js";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
@@ -100,7 +110,7 @@ async function pingPostgresKysely<T>(
 }
 
 async function migrateTemporarySchema(connectionString: string, schema: string, migrations: PostgresMigration[], log: pino.Logger): Promise<void> {
-  const pool = await createPgPool(connectionString, schema, log);
+  const pool = await createPgPool(connectionString, schema, log, PG_TEMPORARY_POOL_MAX);
   try { await applyPostgresMigrations(pool, migrations); } finally { await pool.end(); }
 }
 
@@ -113,22 +123,63 @@ async function createDatabaseRuntimeUnsafe(
   log: pino.Logger,
   register: (cleanup: DatabaseRuntimeCleanup) => void,
 ): Promise<DatabaseRuntime> {
-  const db = createPostgresMainKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_MAIN_SCHEMA, log });
-  register(() => db.destroy());
-  const ticketDb = createPostgresTicketKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_TICKET_SCHEMA, log });
+  // main スキーマの Kysely と mainPgPool は1つのプールを共有する。
+  // 終了は mainPgPool.end() だけで行う。db.destroy() も呼ぶと二重に end して例外になる。
+  const mainPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MAIN_SCHEMA,
+    log,
+    PG_MAIN_POOL_MAX,
+  );
+  register(() => mainPgPool.end());
+  const db = createPostgresMainKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_MAIN_SCHEMA,
+    log,
+    pool: mainPgPool,
+  });
+  const ticketDb = createPostgresTicketKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_TICKET_SCHEMA,
+    log,
+    max: PG_TICKET_POOL_MAX,
+  });
   register(() => ticketDb.destroy());
-  const aiHistoryDb = createPostgresAiHistoryKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AI_HISTORY_SCHEMA, log });
+  const aiHistoryDb = createPostgresAiHistoryKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_AI_HISTORY_SCHEMA,
+    log,
+    max: PG_AI_HISTORY_POOL_MAX,
+  });
   register(() => aiHistoryDb.destroy());
-  const automodDb = createPostgresAutomoderationKysely({ connectionString: config.DATABASE_URL, schema: config.POSTGRES_AUTOMOD_SCHEMA, log });
+  const automodDb = createPostgresAutomoderationKysely({
+    connectionString: config.DATABASE_URL,
+    schema: config.POSTGRES_AUTOMOD_SCHEMA,
+    log,
+    max: PG_AUTOMOD_POOL_MAX,
+  });
   register(() => automodDb.destroy());
 
-  const messageLogPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_LOG_SCHEMA, log);
+  const messageLogPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MESSAGE_LOG_SCHEMA,
+    log,
+    PG_MESSAGE_LOG_POOL_MAX,
+  );
   register(() => messageLogPgPool.end());
-  const mainPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MAIN_SCHEMA, log);
-  register(() => mainPgPool.end());
-  const vcTimePgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_VC_TIME_SCHEMA, log);
+  const vcTimePgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_VC_TIME_SCHEMA,
+    log,
+    PG_VC_TIME_POOL_MAX,
+  );
   register(() => vcTimePgPool.end());
-  const messageAttachmentPgPool = await createPgPool(config.DATABASE_URL, config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA, log);
+  const messageAttachmentPgPool = await createPgPool(
+    config.DATABASE_URL,
+    config.POSTGRES_MESSAGE_ATTACHMENT_SCHEMA,
+    log,
+    PG_MESSAGE_ATTACHMENT_POOL_MAX,
+  );
   register(() => messageAttachmentPgPool.end());
 
   await applyPostgresMigrations(mainPgPool, [
@@ -239,7 +290,7 @@ export async function closeDatabaseRuntime(runtime: DatabaseRuntime): Promise<vo
   const close = async (operation: () => void | Promise<void>) => {
     try { await operation(); } catch (error) { errors.push(error); }
   };
-  await close(() => runtime.db.destroy());
+  // runtime.db は mainPgPool のプールを共有しているため、ここでは destroy しない。
   await close(() => runtime.ticketDb.destroy());
   await close(() => runtime.aiHistoryDb.destroy());
   await close(() => runtime.automodDb.destroy());

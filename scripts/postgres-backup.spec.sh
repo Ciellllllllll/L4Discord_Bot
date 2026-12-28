@@ -65,7 +65,28 @@ file=${@: -1}
 printf 'archive:%s\n' "$file"
 MOCK
 
-  chmod +x "$bin_dir/pg_dumpall" "$bin_dir/pg_dump" "$bin_dir/pg_restore"
+  cat >"$bin_dir/rclone" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${MOCK_RCLONE_LOG:?}"
+case "${1:-}" in
+  config)
+    [[ ${2:-} == show && $# -eq 2 ]] || exit 64
+    printf '[offsite]\ntype = %s\npassword = POSTGRES_BACKUP_SECRET\n' "${MOCK_RCLONE_TYPE:-crypt}"
+    ;;
+  copy)
+    [[ $# -eq 3 ]] || exit 64
+    if [[ ${FAIL_RCLONE_COPY:-} == 1 ]]; then
+      exit 23
+    fi
+    ;;
+  *)
+    exit 64
+    ;;
+esac
+MOCK
+
+  chmod +x "$bin_dir/pg_dumpall" "$bin_dir/pg_dump" "$bin_dir/pg_restore" "$bin_dir/rclone"
 }
 
 seed_snapshots() {
@@ -100,6 +121,7 @@ run_success_case() {
   make_mock_bin "$mock_bin"
   seed_snapshots "$backup_root"
 
+  PATH="$mock_bin:$PATH" \
   BACKUP_ROOT="$backup_root" \
   BACKUP_TIMESTAMP=20260901T060000+0900 \
   PG_BIN="$mock_bin" \
@@ -107,6 +129,8 @@ run_success_case() {
   PGPORT=6543 \
   PGUSER=backupuser \
   MOCK_ARGS_LOG="$case_root/args.log" \
+  MOCK_RCLONE_LOG="$case_root/rclone.log" \
+  OFFSITE_RCLONE_REMOTE= \
     bash "$subject"
 
   local snapshot="$backup_root/backup-20260901T060000+0900"
@@ -126,6 +150,9 @@ run_success_case() {
   local count
   count=$(count_valid_snapshots "$backup_root")
   [[ $count -eq 30 ]] || fail "expected 30 snapshots, found $count"
+  if [[ -e "$case_root/rclone.log" ]]; then
+    fail 'rclone was called without OFFSITE_RCLONE_REMOTE'
+  fi
 }
 
 run_failure_case() {
@@ -142,6 +169,8 @@ run_failure_case() {
     PGPORT=6543 \
     PGUSER=backupuser \
     MOCK_ARGS_LOG="$case_root/args.log" \
+    MOCK_RCLONE_LOG="$case_root/rclone.log" \
+    OFFSITE_RCLONE_REMOTE= \
     FAIL_DB=kendou_ranking \
       bash "$subject"; then
     fail 'backup unexpectedly succeeded'
@@ -157,6 +186,96 @@ run_failure_case() {
   fi
 }
 
+run_offsite_success_case() {
+  local case_root="$test_root/offsite-success"
+  local backup_root="$case_root/backups"
+  local mock_bin="$case_root/bin"
+  make_mock_bin "$mock_bin"
+  mkdir -p "$backup_root"
+
+  PATH="$mock_bin:$PATH" \
+  BACKUP_ROOT="$backup_root" \
+  BACKUP_TIMESTAMP=20260901T060000+0900 \
+  PG_BIN="$mock_bin" \
+  PGHOST=127.0.0.1 \
+  PGPORT=6543 \
+  PGUSER=backupuser \
+  MOCK_ARGS_LOG="$case_root/args.log" \
+  MOCK_RCLONE_LOG="$case_root/rclone.log" \
+  OFFSITE_RCLONE_REMOTE=offsite:l4/backup \
+    bash "$subject"
+
+  local snapshot="$backup_root/backup-20260901T060000+0900"
+  [[ -s "$snapshot/l4discord.dump" ]] || fail 'local snapshot is missing after offsite copy'
+  grep -Fqx 'config show' "$case_root/rclone.log" || fail 'rclone config was not checked'
+  grep -Fqx "copy $snapshot offsite:l4/backup/postgres/backup-20260901T060000+0900" \
+    "$case_root/rclone.log" || fail 'postgres snapshot was not copied offsite'
+}
+
+run_offsite_failure_case() {
+  local case_root="$test_root/offsite-failure"
+  local backup_root="$case_root/backups"
+  local mock_bin="$case_root/bin"
+  make_mock_bin "$mock_bin"
+  mkdir -p "$backup_root"
+
+  if PATH="$mock_bin:$PATH" \
+    BACKUP_ROOT="$backup_root" \
+    BACKUP_TIMESTAMP=20260901T060000+0900 \
+    PG_BIN="$mock_bin" \
+    PGHOST=127.0.0.1 \
+    PGPORT=6543 \
+    PGUSER=backupuser \
+    MOCK_ARGS_LOG="$case_root/args.log" \
+    MOCK_RCLONE_LOG="$case_root/rclone.log" \
+    OFFSITE_RCLONE_REMOTE=offsite:l4/backup \
+    FAIL_RCLONE_COPY=1 \
+      bash "$subject" 2>/dev/null; then
+    fail 'postgres backup succeeded although the offsite copy failed'
+  fi
+
+  local snapshot="$backup_root/backup-20260901T060000+0900"
+  [[ -s "$snapshot/globals.sql" ]] || fail 'local snapshot was removed after the offsite copy failed'
+  [[ -s "$snapshot/l4discord.dump" ]] || fail 'local snapshot dump was removed after the offsite copy failed'
+  [[ -s "$snapshot/SHA256SUMS" ]] || fail 'local snapshot checksum was removed after the offsite copy failed'
+  grep -q '^copy ' "$case_root/rclone.log" || fail 'offsite copy was not attempted'
+  if find "$backup_root" -mindepth 1 -maxdepth 1 -name '.partial-*' | grep -q .; then
+    fail 'partial backup remained after the offsite copy failed'
+  fi
+}
+
+run_offsite_non_crypt_case() {
+  local case_root="$test_root/offsite-non-crypt"
+  local backup_root="$case_root/backups"
+  local mock_bin="$case_root/bin"
+  make_mock_bin "$mock_bin"
+  mkdir -p "$backup_root"
+
+  if PATH="$mock_bin:$PATH" \
+    BACKUP_ROOT="$backup_root" \
+    BACKUP_TIMESTAMP=20260901T060000+0900 \
+    PG_BIN="$mock_bin" \
+    PGHOST=127.0.0.1 \
+    PGPORT=6543 \
+    PGUSER=backupuser \
+    MOCK_ARGS_LOG="$case_root/args.log" \
+    MOCK_RCLONE_LOG="$case_root/rclone.log" \
+    OFFSITE_RCLONE_REMOTE=offsite:l4/backup \
+    MOCK_RCLONE_TYPE=sftp \
+      bash "$subject" 2>/dev/null; then
+    fail 'postgres backup succeeded although the offsite remote was not crypt'
+  fi
+
+  local snapshot="$backup_root/backup-20260901T060000+0900"
+  [[ -s "$snapshot/l4discord.dump" ]] || fail 'local snapshot was removed after rejecting the offsite remote'
+  if grep -q '^copy ' "$case_root/rclone.log"; then
+    fail 'postgres snapshot was copied to a non-crypt offsite remote'
+  fi
+}
+
 run_success_case
 run_failure_case
+run_offsite_success_case
+run_offsite_failure_case
+run_offsite_non_crypt_case
 printf 'postgres backup tests passed\n'

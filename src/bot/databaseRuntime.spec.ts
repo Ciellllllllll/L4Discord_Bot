@@ -6,7 +6,15 @@ import { test } from "node:test";
 import { sql } from "kysely";
 import pino from "pino";
 import { loadConfig } from "../core/config.js";
-import { createPgPool, quotePgIdent } from "../core/db/postgres.js";
+import { createPostgresMainKysely } from "../core/db/kysely.js";
+import {
+  createPgPool,
+  PG_MAIN_POOL_MAX,
+  PG_MESSAGE_ATTACHMENT_POOL_MAX,
+  PG_MESSAGE_LOG_POOL_MAX,
+  PG_VC_TIME_POOL_MAX,
+  quotePgIdent,
+} from "../core/db/postgres.js";
 import { ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { getGuildSettingsData, upsertGuildSettingsData } from "../core/guildSettings.js";
 import { PostgresPacchiRepository } from "../features/pacchi/postgresPacchiRepository.js";
@@ -95,10 +103,10 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
       POSTGRES_REMINDER_SCHEMA: schemas.reminder,
     }), silentLogger);
     assert.equal("usePostgres" in runtime, false);
-    assert.ok(runtime.mainPgPool);
-    assert.ok(runtime.messageLogPgPool);
-    assert.ok(runtime.vcTimePgPool);
-    assert.ok(runtime.messageAttachmentPgPool);
+    assert.equal(runtime.mainPgPool.options.max, PG_MAIN_POOL_MAX);
+    assert.equal(runtime.messageLogPgPool.options.max, PG_MESSAGE_LOG_POOL_MAX);
+    assert.equal(runtime.vcTimePgPool.options.max, PG_VC_TIME_POOL_MAX);
+    assert.equal(runtime.messageAttachmentPgPool.options.max, PG_MESSAGE_ATTACHMENT_POOL_MAX);
     for (const schema of Object.values(schemas)) {
       const history = await adminPool.query<{ count: string }>(
         `SELECT COUNT(*) AS count FROM ${quotePgIdent(schema)}.postgres_schema_migrations`,
@@ -263,6 +271,55 @@ test("createDatabaseRuntime initializes, pings, and closes all PostgreSQL schema
     }
     await adminPool.end();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("createDatabaseRuntime closes the shared main pool once when initialization fails", async () => {
+  const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "databaseRuntime.spec.ts");
+  if (!connectionString) return;
+
+  const suffix = `${process.pid}_${Date.now()}`;
+  const schemas = {
+    main: `runtime_fail_main_${suffix}`,
+    ticket: `runtime_fail_ticket_${suffix}`,
+    messageLog: `runtime_fail_message_log_${suffix}`,
+    messageAttachment: `runtime_fail_message_attachment_${suffix}`,
+    vcTime: `runtime_fail_vc_time_${suffix}`,
+    aiHistory: `runtime_fail_ai_history_${suffix}`,
+    automod: `runtime_fail_automod_${suffix}`,
+    reminder: `runtime_fail_reminder_${suffix}`,
+  };
+  const adminPool = await createPgPool(connectionString);
+  try {
+    // ticket の移行表から name 列を欠けさせて移行を失敗させ、作成済みの全資源を後始末させる。
+    await adminPool.query(`CREATE SCHEMA ${quotePgIdent(schemas.ticket)}`);
+    await adminPool.query(
+      `CREATE TABLE ${quotePgIdent(schemas.ticket)}.postgres_schema_migrations (version integer PRIMARY KEY)`,
+    );
+    let failure: unknown;
+    try {
+      await createDatabaseRuntime(runtimeConfig({
+        DATABASE_URL: connectionString,
+        POSTGRES_MAIN_SCHEMA: schemas.main,
+        POSTGRES_TICKET_SCHEMA: schemas.ticket,
+        POSTGRES_MESSAGE_LOG_SCHEMA: schemas.messageLog,
+        POSTGRES_MESSAGE_ATTACHMENT_SCHEMA: schemas.messageAttachment,
+        POSTGRES_VC_TIME_SCHEMA: schemas.vcTime,
+        POSTGRES_AI_HISTORY_SCHEMA: schemas.aiHistory,
+        POSTGRES_AUTOMOD_SCHEMA: schemas.automod,
+        POSTGRES_REMINDER_SCHEMA: schemas.reminder,
+      }), silentLogger);
+    } catch (error) {
+      failure = error;
+    }
+    assert.ok(failure instanceof Error, "createDatabaseRuntime should fail when a migration fails");
+    // 共有プールを二重に end すると cleanupErrors に残るため、後始末が1回だけ成功したことを確かめる。
+    assert.equal((failure as Error & { cleanupErrors?: unknown[] }).cleanupErrors, undefined);
+  } finally {
+    for (const schema of Object.values(schemas)) {
+      await adminPool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schema)} CASCADE`);
+    }
+    await adminPool.end();
   }
 });
 
@@ -591,6 +648,7 @@ test("message log index migration drops redundant indexes and is idempotent", as
 test("closeDatabaseRuntime closes Kysely and PostgreSQL pools", async () => {
   const calls: string[] = [];
   const runtime = {
+    // runtime.db は mainPgPool のプールを共有しているため、db.destroy() は呼ばれない。
     db: { destroy: async () => { calls.push("main"); } },
     ticketDb: { destroy: async () => { calls.push("ticket"); } },
     aiHistoryDb: { destroy: async () => { calls.push("aiHistory"); } },
@@ -604,15 +662,39 @@ test("closeDatabaseRuntime closes Kysely and PostgreSQL pools", async () => {
   await closeDatabaseRuntime(runtime as never);
 
   assert.deepEqual(calls, [
-    "main", "ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool",
+    "ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool",
   ]);
+});
+
+test("closeDatabaseRuntime ends the pool shared by db and mainPgPool only once", async () => {
+  let endCount = 0;
+  const sharedPool = {
+    end: async () => {
+      endCount += 1;
+      if (endCount > 1) throw new Error("Called end on pool more than once");
+    },
+  };
+  const runtime = {
+    db: { destroy: () => sharedPool.end() },
+    ticketDb: { destroy: async () => undefined },
+    aiHistoryDb: { destroy: async () => undefined },
+    automodDb: { destroy: async () => undefined },
+    messageLogPgPool: { end: async () => undefined },
+    mainPgPool: sharedPool,
+    vcTimePgPool: { end: async () => undefined },
+    messageAttachmentPgPool: { end: async () => undefined },
+  };
+
+  await closeDatabaseRuntime(runtime as never);
+
+  assert.equal(endCount, 1);
 });
 
 test("closeDatabaseRuntime tries every resource when one close operation fails", async () => {
   const calls: string[] = [];
   const runtime = {
-    db: { destroy: async () => { calls.push("main"); throw new Error("main close failed"); } },
-    ticketDb: { destroy: async () => { calls.push("ticket"); } },
+    db: { destroy: async () => { calls.push("main"); } },
+    ticketDb: { destroy: async () => { calls.push("ticket"); throw new Error("ticket close failed"); } },
     aiHistoryDb: { destroy: async () => { calls.push("aiHistory"); } },
     automodDb: { destroy: async () => { calls.push("automod"); } },
     messageLogPgPool: { end: async () => { calls.push("messageLogPool"); } },
@@ -621,8 +703,36 @@ test("closeDatabaseRuntime tries every resource when one close operation fails",
     messageAttachmentPgPool: { end: async () => { calls.push("attachmentPool"); } },
   };
 
-  await assert.rejects(closeDatabaseRuntime(runtime as never), /main close failed/);
-  assert.deepEqual(calls, ["main", "ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool"]);
+  await assert.rejects(closeDatabaseRuntime(runtime as never), /ticket close failed/);
+  assert.deepEqual(calls, ["ticket", "aiHistory", "automod", "messageLogPool", "mainPool", "vcPool", "attachmentPool"]);
+});
+
+test("createPostgresMainKysely runs queries on the provided shared pool", async () => {
+  let connectCount = 0;
+  const fakePool = {
+    options: {},
+    end: async () => undefined,
+    connect: async () => {
+      connectCount += 1;
+      return {
+        query: async () => ({ command: "SELECT", rowCount: 1, rows: [{ ok: 1 }] }),
+        release: () => undefined,
+      };
+    },
+  };
+
+  const db = createPostgresMainKysely({
+    connectionString: "postgres://unused",
+    schema: "main",
+    pool: fakePool as never,
+  });
+  try {
+    const result = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(db);
+    assert.equal(result.rows[0]?.ok, 1);
+    assert.equal(connectCount, 1);
+  } finally {
+    await db.destroy();
+  }
 });
 
 test("createDatabaseRuntimeWithCleanup closes resources created before initialization fails", async () => {

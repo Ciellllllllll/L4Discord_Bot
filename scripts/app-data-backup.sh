@@ -132,3 +132,9 @@ remove_old_backups text "$text_retention_count"
 remove_old_backups full "$full_retention_count"
 
 printf 'app data backup: created %s\n' "$final_file"
+
+# 外部への送信は Bot を再起動し、手元のバックアップを作り終えてから行う。
+if [[ -n ${OFFSITE_RCLONE_REMOTE:-} ]]; then
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  bash "$script_dir/offsite-copy.sh" app-data "$final_file"
+fi
