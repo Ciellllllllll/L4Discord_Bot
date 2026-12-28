@@ -29,7 +29,10 @@ import {
   ensurePostgresSteamExchangeRateSchema,
 } from "../features/steam/steamExchangeRateRepository.js";
 import { prepareMessageAttachmentStorePostgres } from "../features/messageLog/messageAttachmentArchive.js";
-import { ensurePostgresMessageLogsSchema } from "../features/messageLog/messageLogsSchema.js";
+import {
+  ensurePostgresMessageLogsSchema,
+  migratePostgresDropRedundantMessageLogIndexes,
+} from "../features/messageLog/messageLogsSchema.js";
 import {
   ensurePostgresAutomoderationSchema,
   ensurePostgresRaidSessionSchema,
@@ -200,7 +203,10 @@ async function createDatabaseRuntimeUnsafe(
     { version: 2, name: "vc_temp_initial", apply: ensurePostgresVcTempSchema },
     { version: 3, name: "vc_time_sessions_ended_at_index", apply: migratePostgresVcTimeRankingIndex },
   ]);
-  await applyPostgresMigrations(messageLogPgPool, [{ version: 1, name: "message_logs_initial", apply: ensurePostgresMessageLogsSchema }]);
+  await applyPostgresMigrations(messageLogPgPool, [
+    { version: 1, name: "message_logs_initial", apply: ensurePostgresMessageLogsSchema },
+    { version: 2, name: "drop_redundant_message_log_indexes", apply: migratePostgresDropRedundantMessageLogIndexes },
+  ]);
   await applyPostgresMigrations(messageAttachmentPgPool, [{ version: 1, name: "message_attachments_initial", apply: prepareMessageAttachmentStorePostgres }]);
 
   await pingPostgresKysely("main", db, config.POSTGRES_MAIN_SCHEMA);
