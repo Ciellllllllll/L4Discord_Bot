@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
-import type { Guild } from "discord.js";
+import type { Guild, Message } from "discord.js";
 import type pino from "pino";
 import { createPgPool } from "../../core/db/postgres.js";
 import { getOptionalPostgresTestUrl } from "../../test/postgresTestEnv.js";
 import { buildWrappedSummary } from "./wrappedAggregator.js";
 import { loadArchetypeTelemetryValues } from "./wrappedArchetypeRepository.js";
+import { recordMessageCreateTelemetry } from "./wrappedMessageCollector.js";
 import {
   loadLegacyMessageRankCounts,
   loadLegacyMessageStats,
@@ -21,6 +22,7 @@ import {
 } from "./wrappedRepository.js";
 import { ensurePostgresWrappedSchema } from "./wrappedSchema.js";
 import { WrappedSessionTracker } from "./wrappedSessionTracker.js";
+import type { WrappedPgPool } from "./wrappedTransaction.js";
 import type { MessageAnalysisResult, WrappedDeps } from "./wrappedTypes.js";
 
 const connectionString = getOptionalPostgresTestUrl("TEST_DATABASE_URL", "wrapped.postgres.spec.ts")
@@ -79,6 +81,90 @@ function createStubLegacyQueries(overrides: Partial<WrappedLegacyQueries> = {}):
     queryUserTimeoutIncidentCountInRange: async () => "0",
     ...overrides,
   };
+}
+
+function createEmptyGuildSettingsDb(): WrappedDeps["db"] {
+  return {
+    selectFrom: () => ({
+      selectAll: () => ({
+        where: () => ({
+          executeTakeFirst: async () => undefined,
+        }),
+      }),
+    }),
+  } as unknown as WrappedDeps["db"];
+}
+
+function createTelemetryMessage(
+  messageId: string,
+  guildId: string,
+  userId: string,
+  channelId: string,
+  content: string,
+): Message {
+  const createdAt = new Date("2026-06-01T03:00:00.000Z");
+  return {
+    id: messageId,
+    guildId,
+    author: { id: userId, bot: false },
+    system: false,
+    channelId,
+    channel: {
+      isThread: () => false,
+      messages: { cache: new Map() },
+    },
+    content,
+    type: 0,
+    attachments: { values: () => [] },
+    stickers: { size: 0 },
+    mentions: { repliedUser: null, roles: { size: 0 }, everyone: false },
+    reference: null,
+    createdTimestamp: createdAt.getTime(),
+    createdAt,
+  } as unknown as Message;
+}
+
+function createFailingWrappedPool(
+  pool: Awaited<ReturnType<typeof createPgPool>>,
+  gate: { failSqlPart: string | null },
+): WrappedPgPool {
+  const checkFailure = (sql: string): void => {
+    if (gate.failSqlPart !== null && sql.includes(gate.failSqlPart)) {
+      throw new Error(`simulated failure: ${gate.failSqlPart}`);
+    }
+  };
+  return {
+    query: (sql: string, params?: unknown[]) => {
+      checkFailure(sql);
+      return pool.query(sql, params);
+    },
+    connect: async () => {
+      const client = await pool.connect();
+      return {
+        query: (sql: string, params?: unknown[]) => {
+          checkFailure(sql);
+          return client.query(sql, params);
+        },
+        release: () => client.release(),
+      };
+    },
+  } as unknown as WrappedPgPool;
+}
+
+async function countMessageTelemetryRows(
+  pool: Awaited<ReturnType<typeof createPgPool>>,
+  messageId: string,
+  guildId: string,
+  userId: string,
+): Promise<{ messages: string; counters: string; raw_events: string }> {
+  const res = await pool.query<{ messages: string; counters: string; raw_events: string }>(
+    `SELECT
+       (SELECT COUNT(*)::text FROM wrapped_message_stats WHERE message_id = $1) AS messages,
+       (SELECT COUNT(*)::text FROM wrapped_metric_counters WHERE guild_id = $2 AND user_id = $3) AS counters,
+       (SELECT COUNT(*)::text FROM wrapped_raw_events WHERE message_id = $1) AS raw_events`,
+    [messageId, guildId, userId],
+  );
+  return res.rows[0]!;
 }
 
 describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
@@ -590,6 +676,97 @@ describe("wrapped PostgreSQL integration", { skip: !connectionString }, () => {
         summary.topEmojis.map((e) => [e.key, e.count]),
         [["custom:111:fallback_emoji", 9]],
       );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
+
+  it("rolls back message telemetry writes when a counter update fails and records it once on retry", async () => {
+    const schema = `wrapped_tx_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+
+    try {
+      await ensurePostgresWrappedSchema(pool);
+
+      const guildId = "g-tx";
+      const userId = "u-tx";
+      const channelId = "c-tx";
+      const content = "年度末の集計を確認するメッセージ";
+      const gate: { failSqlPart: string | null } = { failSqlPart: "INSERT INTO wrapped_metric_counters" };
+      const deps = {
+        config: { GUILD_ID: guildId },
+        db: createEmptyGuildSettingsDb(),
+        mainPgPool: createFailingWrappedPool(pool, gate),
+        log: { warn: () => undefined },
+      } as unknown as WrappedDeps;
+      const tracker = { clearTypingForMessage: () => undefined } as unknown as WrappedSessionTracker;
+      const message = createTelemetryMessage("m-tx", guildId, userId, channelId, content);
+
+      await assert.rejects(recordMessageCreateTelemetry(deps, tracker, message), /simulated failure/);
+      assert.deepEqual(await countMessageTelemetryRows(pool, "m-tx", guildId, userId), {
+        messages: "0",
+        counters: "0",
+        raw_events: "0",
+      });
+
+      gate.failSqlPart = null;
+      await recordMessageCreateTelemetry(deps, tracker, message);
+      // 再受信しても二重に数えない。
+      await recordMessageCreateTelemetry(deps, tracker, message);
+
+      assert.deepEqual(await countMessageTelemetryRows(pool, "m-tx", guildId, userId), {
+        messages: "1",
+        counters: "5",
+        raw_events: "1",
+      });
+      const channelCounter = await pool.query<{ total_value: string }>(
+        `SELECT total_value::text AS total_value
+         FROM wrapped_metric_counters
+         WHERE guild_id = $1 AND year = 2026 AND user_id = $2
+           AND metric_key = 'msg:channel' AND dimension_key = $3`,
+        [guildId, userId, channelId],
+      );
+      assert.equal(channelCounter.rows[0]?.total_value, String([...content].length));
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
+      await pool.end();
+    }
+  });
+
+  it("rolls back the message row and counters when the raw event insert fails", async () => {
+    const schema = `wrapped_tx_raw_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const pool = await createPgPool(connectionString!, schema);
+
+    try {
+      await ensurePostgresWrappedSchema(pool);
+
+      const guildId = "g-tx-raw";
+      const userId = "u-tx-raw";
+      const gate: { failSqlPart: string | null } = { failSqlPart: "INSERT INTO wrapped_raw_events" };
+      const deps = {
+        config: { GUILD_ID: guildId },
+        db: createEmptyGuildSettingsDb(),
+        mainPgPool: createFailingWrappedPool(pool, gate),
+        log: { warn: () => undefined },
+      } as unknown as WrappedDeps;
+      const tracker = { clearTypingForMessage: () => undefined } as unknown as WrappedSessionTracker;
+      const message = createTelemetryMessage("m-tx-raw", guildId, userId, "c-tx-raw", "再送の確認");
+
+      await assert.rejects(recordMessageCreateTelemetry(deps, tracker, message), /simulated failure/);
+      assert.deepEqual(await countMessageTelemetryRows(pool, "m-tx-raw", guildId, userId), {
+        messages: "0",
+        counters: "0",
+        raw_events: "0",
+      });
+
+      gate.failSqlPart = null;
+      await recordMessageCreateTelemetry(deps, tracker, message);
+      assert.deepEqual(await countMessageTelemetryRows(pool, "m-tx-raw", guildId, userId), {
+        messages: "1",
+        counters: "5",
+        raw_events: "1",
+      });
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);
       await pool.end();
