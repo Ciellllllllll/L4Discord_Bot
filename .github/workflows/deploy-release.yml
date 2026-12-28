@@ -21,6 +21,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     outputs:
       image: ${{ steps.image.outputs.name }}
 
@@ -56,6 +57,66 @@ jobs:
             echo "Tag '$RELEASE_TAG' ($RELEASE_SHA) is not on the master branch." >&2
             exit 1
           fi
+
+      # タグを打ったコミットの master 向け CI が成功していなければ、イメージを作らずに止める。
+      # タグの push 直後は CI の実行がまだ登録されていないことがあるため、見つからない間も短く待つ。
+      - name: Require successful CI on master commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+          CI_RUN_APPEAR_TIMEOUT_SECONDS: "60"
+          CI_RUN_WAIT_TIMEOUT_SECONDS: "1800"
+        run: |
+          set -Eeuo pipefail
+          started_at=$(date +%s)
+          missing_deadline=$(( started_at + CI_RUN_APPEAR_TIMEOUT_SECONDS ))
+          wait_deadline=$(( started_at + CI_RUN_WAIT_TIMEOUT_SECONDS ))
+          while true; do
+            run_info=$(gh run list \
+              --workflow ci.yml \
+              --event push \
+              --branch master \
+              --commit "$RELEASE_SHA" \
+              --limit 1 \
+              --json databaseId,status,conclusion \
+              --jq '(.[0] // empty) | "\(.databaseId)\t\(.status)\t\(.conclusion)"')
+            if [[ -z "$run_info" ]]; then
+              now=$(date +%s)
+              if (( now >= missing_deadline )); then
+                echo "No CI run (ci.yml, push to master) was found for commit $RELEASE_SHA within ${CI_RUN_APPEAR_TIMEOUT_SECONDS}s." >&2
+                exit 1
+              fi
+              echo "Waiting for the CI run of $RELEASE_SHA to appear..."
+              sleep 5
+              continue
+            fi
+            IFS=$'\t' read -r run_id status conclusion <<< "$run_info"
+            case "$status" in
+              completed)
+                if [[ "$conclusion" == "success" ]]; then
+                  echo "CI run $run_id for $RELEASE_SHA succeeded."
+                  exit 0
+                fi
+                echo "CI run $run_id for $RELEASE_SHA did not succeed (conclusion: ${conclusion:-none}). Refusing to publish the release image." >&2
+                exit 1
+                ;;
+              queued|in_progress|waiting|pending|requested)
+                now=$(date +%s)
+                if (( now >= wait_deadline )); then
+                  echo "CI run $run_id for $RELEASE_SHA is still '$status' after ${CI_RUN_WAIT_TIMEOUT_SECONDS}s. Refusing to publish the release image." >&2
+                  exit 1
+                fi
+                echo "Waiting for CI run $run_id for $RELEASE_SHA (status: $status)..."
+                sleep 10
+                ;;
+              *)
+                echo "CI run $run_id for $RELEASE_SHA has an unexpected status '$status'. Refusing to publish the release image." >&2
+                exit 1
+                ;;
+            esac
+          done
 
       - name: Log in to GHCR
         uses: docker/login-action@v4
