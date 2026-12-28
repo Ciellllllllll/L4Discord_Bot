@@ -127,6 +127,18 @@ test("runtime shutdown awaits async reminder scheduler stop before destroying Di
   assert.deepEqual(calls, ["reminder:start", "reminder:done", "vc", "client"]);
 });
 
+test("runtime shutdown stops the health monitor before destroying the Discord client", async () => {
+  const calls: string[] = [];
+  const shutdown = createRuntimeShutdown({
+    healthMonitor: { stop: () => { calls.push("health"); } },
+    vcTemp: { stopSweep: () => { calls.push("vc"); } },
+    client: { destroy: () => { calls.push("client"); } },
+  });
+
+  await shutdown();
+  assert.deepEqual(calls, ["health", "vc", "client"]);
+});
+
 test("runtime shutdown stops the uptime controller before destroying the Discord client", async () => {
   const calls: string[] = [];
   const shutdown = createRuntimeShutdown({

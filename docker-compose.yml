@@ -40,6 +40,29 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # 生存ファイル（os.tmpdir()/l4-bot-health）が 60 秒以内に更新されたかを確認する。
+    # 値は src/bot/healthMonitor.ts の HEALTH_CHECK_INTERVAL_MS（15秒ごとに更新）と
+    # HEALTH_MAX_AGE_MS（60秒）に対応する。片方を変えるときは両方合わせる。
+    # start_period は日本語ワーカーの起動待ちとパネルの再同期に 1 分以上かかる場合を考慮して余裕を持たせる。
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const os = require("node:os");
+          try {
+            const ageMs = Date.now() - fs.statSync(path.join(os.tmpdir(), "l4-bot-health")).mtimeMs;
+            process.exit(ageMs <= 60000 ? 0 : 1);
+          } catch {
+            process.exit(1);
+          }
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
     volumes:
       - "${BOT_DATA_DIR:-./data/production}:/app/data/production"
       - "${BOT_LEGACY_ATTACHMENT_DATA_DIR:-./data/message_log_attachments}:/app/data/message_log_attachments:ro"

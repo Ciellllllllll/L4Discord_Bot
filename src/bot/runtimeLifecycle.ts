@@ -24,6 +24,7 @@ type StoppableReminderHandle = NodeJS.Timeout | { stop(): void | Promise<void> }
 
 type RuntimeResources = {
   uptimeController?: RuntimeUptimeController;
+  healthMonitor?: { stop(): void };
   presenceTimer?: NodeJS.Timeout;
   reminderTimer?: StoppableReminderHandle;
   vxTwitterPreviewCleanupTimer?: NodeJS.Timeout;
@@ -57,6 +58,7 @@ async function stopRuntimeResources(
   for (const timer of options.deferredTimers ?? []) await stop(() => clearDeferred(timer));
   if (options.presenceTimer) await stop(() => clear(options.presenceTimer!));
   if (options.uptimeController) await stop(() => options.uptimeController!.stop());
+  if (options.healthMonitor) await stop(() => options.healthMonitor!.stop());
   if (options.reminderTimer) {
     const reminder = options.reminderTimer;
     await stop(() => ("stop" in reminder && typeof reminder.stop === "function" ? reminder.stop() : clear(reminder as NodeJS.Timeout)));
@@ -116,6 +118,7 @@ export function createRuntimeResourceLifecycle(options: {
 }): RuntimeHandlerHandle & {
   setClientReadyResources(resources: {
     uptimeController?: RuntimeUptimeController;
+    healthMonitor?: { stop(): void };
     presenceTimer?: NodeJS.Timeout;
     reminderTimer?: StoppableReminderHandle;
     vxTwitterPreviewCleanupTimer?: NodeJS.Timeout;
@@ -131,6 +134,7 @@ export function createRuntimeResourceLifecycle(options: {
   scheduleTimeout(callback: () => void, delay: number): void;
 } {
   let uptimeController: RuntimeUptimeController | undefined;
+  let healthMonitor: { stop(): void } | undefined;
   let presenceTimer: NodeJS.Timeout | undefined;
   let reminderTimer: StoppableReminderHandle | undefined;
   let vxTwitterPreviewCleanupTimer: NodeJS.Timeout | undefined;
@@ -151,6 +155,7 @@ export function createRuntimeResourceLifecycle(options: {
         return;
       }
       if ("uptimeController" in resources) uptimeController = resources.uptimeController;
+      if ("healthMonitor" in resources) healthMonitor = resources.healthMonitor;
       if ("presenceTimer" in resources) presenceTimer = resources.presenceTimer;
       if ("reminderTimer" in resources) reminderTimer = resources.reminderTimer;
       if ("vxTwitterPreviewCleanupTimer" in resources) vxTwitterPreviewCleanupTimer = resources.vxTwitterPreviewCleanupTimer;
@@ -184,7 +189,7 @@ export function createRuntimeResourceLifecycle(options: {
       closed = true;
       try {
         await createRuntimeShutdown({
-          uptimeController, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, modelTrackerWatcher, japaneseWorker,
+          uptimeController, healthMonitor, presenceTimer, reminderTimer, vxTwitterPreviewCleanupTimer, gameDealWatcher, steamExchangeRateUpdater, lolWatcher, youtubeVideoCacheMaintenance, youtubeWatcher, modelTrackerWatcher, japaneseWorker,
           vcTemp: options.vcTemp, client: options.client, clearInterval: options.clearInterval,
           clearTimeout: options.clearTimeout, deferredTimers, shutdownModerationFlows: options.shutdownModerationFlows,
         })();
