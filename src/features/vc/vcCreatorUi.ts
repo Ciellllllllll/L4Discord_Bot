@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   StringSelectMenuBuilder,
 } from "discord.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { buildContainerPanelPayload, type ContainerPanelPayload } from "../panels/componentPanelPayload.js";
 
 export const VC_OPEN_MODAL_ID = "open_vc_modal";
@@ -64,8 +65,11 @@ export function buildVcRenameGenreRows(channelId: string): ActionRowBuilder<Stri
 }
 
 export function parseVcRenameGenreSelectId(customId: string): string | null {
-  if (!customId.startsWith(VC_RENAME_GENRE_SELECT_PREFIX)) return null;
-  const channelId = customId.slice(VC_RENAME_GENRE_SELECT_PREFIX.length).trim();
+  const rest = getCustomIdSuffix(customId, VC_RENAME_GENRE_SELECT_PREFIX);
+  if (rest === null) {
+    return null;
+  }
+  const channelId = rest.trim();
   return /^\d+$/.test(channelId) ? channelId : null;
 }
 
@@ -74,8 +78,10 @@ export function buildVcRenameModalCustomId(channelId: string, genre: string): st
 }
 
 export function parseVcRenameModalCustomId(customId: string): { channelId: string; genre: string } | null {
-  if (!customId.startsWith(VC_RENAME_MODAL_PREFIX)) return null;
-  const body = customId.slice(VC_RENAME_MODAL_PREFIX.length);
+  const body = getCustomIdSuffix(customId, VC_RENAME_MODAL_PREFIX);
+  if (body === null) {
+    return null;
+  }
   const sep = body.indexOf(":");
   if (sep <= 0) return null;
   const channelId = body.slice(0, sep).trim();

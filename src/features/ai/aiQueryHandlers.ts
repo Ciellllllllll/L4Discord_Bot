@@ -1,4 +1,5 @@
 import { ComponentType, MessageFlags, type ButtonInteraction, type Message } from "discord.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { sendOrReconnectAiHistoryAdminPanel } from "./aiHistoryAdminPanel.js";
 import { AiQueryService, HISTORY_CLEAR_Q_PREFIX, SHOW_PROMPT_APPLY_BUTTON_ID, safeStrip, type AiQueryServiceDeps } from "./aiQueryService.js";
 
@@ -33,8 +34,11 @@ export async function handleAiChatMonitorMessage(message: Message, ctx: AiQueryS
 }
 
 export async function handleAiHistoryClearButton(interaction: ButtonInteraction, ctx: AiQueryServiceDeps): Promise<boolean> {
-  if (!interaction.customId.startsWith(HISTORY_CLEAR_Q_PREFIX)) return false;
-  const parts = interaction.customId.slice(HISTORY_CLEAR_Q_PREFIX.length).split(":");
+  const suffix = getCustomIdSuffix(interaction.customId, HISTORY_CLEAR_Q_PREFIX);
+  if (suffix === null) {
+    return false;
+  }
+  const parts = suffix.split(":");
   if (parts.length !== 2) return false;
   const [guildId, ownerId] = parts;
   if (!/^\d+$/.test(guildId) || !/^\d+$/.test(ownerId)) return false;

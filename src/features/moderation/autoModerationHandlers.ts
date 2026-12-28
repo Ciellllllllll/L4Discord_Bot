@@ -1,4 +1,5 @@
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -28,8 +29,10 @@ export async function handleAutoModStringSelect(
   interaction: StringSelectMenuInteraction,
   ctx: Pick<CoreDeps, "config" | "automodDb" | "db">,
 ): Promise<boolean> {
-  if (!interaction.customId.startsWith(AUTOMOD_SELECT_PREFIX)) return false;
-  const guildId = interaction.customId.slice(AUTOMOD_SELECT_PREFIX.length);
+  const guildId = getCustomIdSuffix(interaction.customId, AUTOMOD_SELECT_PREFIX);
+  if (guildId === null) {
+    return false;
+  }
   if (!interaction.guild || interaction.guild.id !== guildId) {
     await interaction.reply({ content: "サーバーが一致しません。", flags: MessageFlags.Ephemeral });
     return true;
@@ -117,10 +120,9 @@ export async function handleAutoModStringSelect(
 }
 
 export async function handleAutoModRaidButton(interaction: ButtonInteraction, ctx: Pick<CoreDeps, "config" | "automodDb" | "db" | "log" | "client">): Promise<boolean> {
-  if (
-    !interaction.customId.startsWith(AUTOMOD_RAID_CONFIRM_PREFIX) &&
-    !interaction.customId.startsWith(AUTOMOD_RAID_CANCEL_PREFIX)
-  ) {
+  const confirmSuffix = getCustomIdSuffix(interaction.customId, AUTOMOD_RAID_CONFIRM_PREFIX);
+  const cancelGuildId = getCustomIdSuffix(interaction.customId, AUTOMOD_RAID_CANCEL_PREFIX);
+  if (confirmSuffix === null && cancelGuildId === null) {
     return false;
   }
 
@@ -136,9 +138,8 @@ export async function handleAutoModRaidButton(interaction: ButtonInteraction, ct
 
   const gid = interaction.guild.id;
 
-  if (interaction.customId.startsWith(AUTOMOD_RAID_CANCEL_PREFIX)) {
-    const rest = interaction.customId.slice(AUTOMOD_RAID_CANCEL_PREFIX.length);
-    if (rest !== gid) {
+  if (cancelGuildId !== null) {
+    if (cancelGuildId !== gid) {
       await interaction.reply({ content: "サーバーが一致しません。", flags: MessageFlags.Ephemeral });
       return true;
     }
@@ -152,10 +153,10 @@ export async function handleAutoModRaidButton(interaction: ButtonInteraction, ct
     return true;
   }
 
-  if (interaction.customId.startsWith(AUTOMOD_RAID_CONFIRM_PREFIX)) {
-    const parts = interaction.customId.split(":");
-    const guildId = parts[1] ?? "";
-    const rawNext = parts[2] ?? "";
+  if (confirmSuffix !== null) {
+    const parts = confirmSuffix.split(":");
+    const guildId = parts[0] ?? "";
+    const rawNext = parts[1] ?? "";
     if (guildId !== gid) {
       await interaction.reply({ content: "サーバーが一致しません。", flags: MessageFlags.Ephemeral });
       return true;
