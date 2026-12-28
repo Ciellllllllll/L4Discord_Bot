@@ -262,6 +262,19 @@ jobs:
             compose pull bot
             check_release_sha
 
+            # DB の構造変更は起動時に自動適用されるため、起動前にダンプを取る。
+            # 失敗したときは compose up へ進まず、今の Bot を動かしたままにする。
+            backup_bin_dir=$(mktemp -d)
+            trap 'rm -rf -- "$backup_bin_dir"' EXIT
+            printf '%s\n' '#!/usr/bin/env bash' 'exec sudo /usr/bin/docker "$@"' > "$backup_bin_dir/docker"
+            chmod 0700 "$backup_bin_dir/docker"
+            # Bot が使う DB 名は scripts/postgres-backup.sh の databases と揃える。
+            if ! PATH="$backup_bin_dir:$PATH" POSTGRES_CONTAINER="$postgres_container" \
+              bash scripts/pre-deploy-db-backup.sh l4discord; then
+              echo 'Pre-deploy database backup failed; keeping the current bot running.' >&2
+              exit 1
+            fi
+
             compose up -d --no-deps --force-recreate bot
 
             bot_container=$(compose ps -q bot)
