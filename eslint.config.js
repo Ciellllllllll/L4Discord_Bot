@@ -23,9 +23,8 @@ export default tseslint.config(
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
     rules: {
-      // Existing code has many fire-and-forget calls; tighten to "error" once they are cleaned up.
       "@typescript-eslint/no-floating-promises": [
-        "warn",
+        "error",
         {
           allowForKnownSafeCalls: [
             { from: "package", name: ["test", "describe", "it"], package: "node:test" },
