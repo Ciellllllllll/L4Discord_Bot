@@ -187,15 +187,23 @@ for (const mode of ["appeal", "ticket"] as const) {
       harness.confirmMessage as never,
     );
 
-    // 戻り値と DB の状態遷移を確認する。
+    // 戻り値と DB の状態遷移（Pending -> Sending -> ApprovedSent）を確認する。
     assert.deepEqual(result, { ok: true, message: "送信しました。" });
-    assert.equal(harness.updates.length, 1);
+    assert.equal(harness.updates.length, 2);
     assert.equal(harness.updates[0]?.table, "modmail_replies");
-    assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.APPROVED_SENT);
+    assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.SENDING);
     assert.equal(harness.updates[0]?.patch.approver_staff_id, STAFF_ID);
+    assert.ok(harness.updates[0]?.patch.approved_at);
+    assert.equal(harness.updates[0]?.patch.sent_at, undefined);
     assert.deepEqual(harness.updates[0]?.filters, [
       ["id", "=", REPLY_ID],
       ["status", "=", REPLY_STATUS.PENDING],
+    ]);
+    assert.equal(harness.updates[1]?.patch.status, REPLY_STATUS.APPROVED_SENT);
+    assert.ok(harness.updates[1]?.patch.sent_at);
+    assert.deepEqual(harness.updates[1]?.filters, [
+      ["id", "=", REPLY_ID],
+      ["status", "=", REPLY_STATUS.SENDING],
     ]);
 
     // DM 送信先・本文・返信ボタンの対象 ID を確認する。
@@ -227,10 +235,10 @@ for (const mode of ["appeal", "ticket"] as const) {
       harness.confirmMessage as never,
     );
 
-    // 戻り値と 2 段階の DB 更新（Pending -> ApprovedSent -> Failed）を確認する。
+    // 戻り値と 2 段階の DB 更新（Pending -> Sending -> Failed）を確認する。
     assert.deepEqual(result, { ok: false, message: "ユーザーへの DM 送信に失敗しました。" });
     assert.equal(harness.updates.length, 2);
-    assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.APPROVED_SENT);
+    assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.SENDING);
     assert.deepEqual(harness.updates[0]?.filters, [
       ["id", "=", REPLY_ID],
       ["status", "=", REPLY_STATUS.PENDING],
@@ -239,7 +247,7 @@ for (const mode of ["appeal", "ticket"] as const) {
     assert.equal(harness.updates[1]?.patch.failure_reason, String(dmError));
     assert.deepEqual(harness.updates[1]?.filters, [
       ["id", "=", REPLY_ID],
-      ["status", "=", REPLY_STATUS.APPROVED_SENT],
+      ["status", "=", REPLY_STATUS.SENDING],
     ]);
 
     // 確認メッセージの失敗表示とイベント記録を確認する。
@@ -260,15 +268,143 @@ for (const mode of ["appeal", "ticket"] as const) {
       harness.confirmMessage as never,
     );
 
-    // 更新件数 0 のときは即時終了し、DM・確認メッセージ・イベントの副作用を起こさない。
+    // 送信中への更新件数 0 のときは即時終了し、DM・確認メッセージ・イベントの副作用を起こさない。
     assert.deepEqual(result, { ok: false, message: "この返信予約は既に処理済みです。" });
     assert.equal(harness.updates.length, 1);
+    assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.SENDING);
     assert.deepEqual(harness.fetchedUserIds, []);
     assert.deepEqual(harness.sentDmPayloads, []);
     assert.deepEqual(harness.confirmEdits, []);
     assert.deepEqual(harness.events, []);
   });
 }
+
+test("approveModmailReply: concurrent approvals send the DM only once", async () => {
+  let currentStatus: string = REPLY_STATUS.PENDING;
+  const updates: Array<{
+    patch: Record<string, unknown>;
+    filters: Array<[string, string, unknown]>;
+  }> = [];
+  let sentCount = 0;
+
+  const replyRow: ModmailReplyRow = {
+    id: REPLY_ID,
+    ticket_id: TICKET_ID,
+    appeal_id: null,
+    guild_id: "guild-1",
+    user_id: USER_ID,
+    thread_id: "thread-1",
+    status: REPLY_STATUS.PENDING,
+    source_message_id: "source-msg-1",
+    confirm_message_id: CONFIRM_MESSAGE_ID,
+    author_staff_id: "author-staff-1",
+    approver_staff_id: null,
+    content: "!reply 回答本文",
+    fixed_reply_body: "回答本文",
+    attachment_metadata: "[]",
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+    updated_at: new Date("2026-01-01T00:00:00.000Z"),
+    approved_at: null,
+    rejected_at: null,
+    sent_at: null,
+    failed_at: null,
+    cancelled_at: null,
+    cancel_reason: null,
+    failure_reason: null,
+    close_reason: null,
+  };
+
+  const ticketDb = {
+    selectFrom: (table: string) => {
+      const query = {
+        selectAll: () => query,
+        where: () => query,
+        executeTakeFirst: async () => {
+          if (table === "modmail_replies") {
+            return { ...replyRow, status: currentStatus };
+          }
+          if (table === "modmail_threads") {
+            return {
+              id: TICKET_ID,
+              guild_id: "guild-1",
+              user_id: USER_ID,
+              channel_id: "parent-1",
+              thread_id: "thread-1",
+              status: "open",
+              data: {},
+              created_at: new Date("2026-01-01T00:00:00.000Z"),
+            };
+          }
+          return undefined;
+        },
+      };
+      return query;
+    },
+    updateTable: (table: string) => ({
+      set: (patch: Record<string, unknown>) => {
+        const filters: Array<[string, string, unknown]> = [];
+        const query = {
+          where: (column: string, operator: string, value: unknown) => {
+            filters.push([column, operator, value]);
+            return query;
+          },
+          executeTakeFirst: async () => {
+            if (table !== "modmail_replies") {
+              return { numUpdatedRows: 0n };
+            }
+            const statusFilter = filters.find(([column]) => column === "status");
+            if (!statusFilter || currentStatus !== statusFilter[2]) {
+              return { numUpdatedRows: 0n };
+            }
+            currentStatus = String(patch.status);
+            updates.push({ patch, filters });
+            return { numUpdatedRows: 1n };
+          },
+        };
+        return query;
+      },
+    }),
+    insertInto: () => ({
+      values: () => ({
+        execute: async () => [],
+      }),
+    }),
+  };
+
+  const ctx = {
+    ticketDb,
+    log: { warn: () => undefined },
+    client: {
+      users: {
+        fetch: async () => ({
+          send: async () => {
+            sentCount += 1;
+          },
+        }),
+      },
+      guilds: {
+        fetch: async () => null,
+      },
+    },
+  };
+
+  const results = await Promise.all([
+    approveModmailReply(ctx as never, REPLY_ID, "staff-1", null),
+    approveModmailReply(ctx as never, REPLY_ID, "staff-2", null),
+  ]);
+
+  assert.equal(sentCount, 1);
+  const succeeded = results.filter((result) => result.ok);
+  const rejected = results.filter((result) => !result.ok);
+  assert.equal(succeeded.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.deepEqual(rejected[0], { ok: false, message: "この返信予約は既に処理済みです。" });
+  assert.deepEqual(
+    updates.map((update) => update.patch.status),
+    [REPLY_STATUS.SENDING, REPLY_STATUS.APPROVED_SENT],
+  );
+  assert.equal(currentStatus, REPLY_STATUS.APPROVED_SENT);
+});
 
 test("routeModmailGuildThreadMessage logs confirm send failure via pino without leaking DiscordAPIError requestBody", async () => {
   const secretReply = "秘密のスタッフ確認本文";
