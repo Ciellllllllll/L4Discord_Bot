@@ -14,7 +14,6 @@ import {
 import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { parseCustomId } from "../../core/parseCustomId.js";
-import { BOKETE_THREAD_ID } from "../bokete/boketeSlash.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
 import { judgeBokeruAnswer } from "./bokeruJudge.js";
 import {
@@ -48,7 +47,6 @@ import {
 export const BOKERU_ROUND_MS = 5 * 60_000;
 // Bokeru の出題・回答・締め切り処理が使う依存。
 type BokeruDeps = Pick<CoreDeps, "config" | "log" | "client" | "mainPgPool">;
-const BOKERU_NOTIFY_ROLE_ID = "1556559586956156990";
 const ANSWER_INPUT_ID = "answer";
 const ANSWER_MAX_LENGTH = 200;
 const NO_MENTIONS = { parse: [] as [] };
@@ -183,7 +181,7 @@ export async function finalizeDueBokeruRounds(ctx: BokeruDeps): Promise<void> {
 }
 
 async function handleStart(interaction: SlashCommandInteraction, ctx: BokeruDeps): Promise<void> {
-  if (interaction.channelId !== BOKETE_THREAD_ID || !interaction.guildId) {
+  if (interaction.channelId !== ctx.config.BOKETE_THREAD_ID || !interaction.guildId) {
     await interaction.reply(ephemeral("このコマンドは指定スレッドでのみ利用できます。"));
     return;
   }
@@ -227,8 +225,8 @@ async function handleStart(interaction: SlashCommandInteraction, ctx: BokeruDeps
   await setBokeruRoundMessage(ctx.mainPgPool, roundId, message.id);
   // 遅延応答の編集では通知が飛ばないため、メンションは新規メッセージで送る
   await interaction.followUp({
-    content: `<@&${BOKERU_NOTIFY_ROLE_ID}> 新しいお題が出ました。`,
-    allowedMentions: { roles: [BOKERU_NOTIFY_ROLE_ID] },
+    content: `<@&${ctx.config.BOKERU_NOTIFY_ROLE_ID}> 新しいお題が出ました。`,
+    allowedMentions: { roles: [ctx.config.BOKERU_NOTIFY_ROLE_ID] },
   }).catch((err) => ctx.log.warn({ err, roundId }, "bokeru: failed to notify role"));
   // ponytail: プロセス内タイマー。再起動で失われた分は finalizeDueBokeruRounds が30秒以内に拾う
   const timer = setTimeout(() => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BokeruRound } from "./bokeruRepository.js";
-import { finalizeBokeruRound } from "./bokeru.js";
+import { finalizeBokeruRound, handleBokeruSlash, stopBokeruTimers } from "./bokeru.js";
 
 type BokeruDeps = Parameters<typeof finalizeBokeruRound>[0];
 
@@ -166,4 +166,68 @@ test("finalizeBokeruRound rejects with the send error only after the edit attemp
   await promise;
   assert.equal(rejected, sendError);
   assert.equal(events.filter((event) => event === "send:start").length, 1);
+});
+
+test("handleBokeruSlash uses the configured thread and notify role", async (t) => {
+  t.after(() => stopBokeruTimers());
+  const customThreadId = "987654321098765432";
+  const customRoleId = "123456789012345678";
+  const replies: unknown[] = [];
+  const followUps: unknown[] = [];
+  const queries: string[] = [];
+  let deferred = false;
+  const pool = {
+    query: async (sql: string) => {
+      queries.push(sql);
+      if (sql.includes("SELECT id FROM bokeru_rounds")) return { rowCount: 0, rows: [] };
+      if (sql.includes("SELECT odai_id, count(*)")) return { rowCount: 0, rows: [] };
+      if (sql.includes("INSERT INTO bokeru_rounds")) return { rowCount: 1, rows: [] };
+      if (sql.includes("UPDATE bokeru_rounds SET message_id")) return { rowCount: 1, rows: [] };
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+  const ctx = {
+    config: {
+      BOKETE_THREAD_ID: customThreadId,
+      BOKERU_NOTIFY_ROLE_ID: customRoleId,
+    },
+    log: {
+      warn: () => undefined,
+      error: () => undefined,
+    },
+    client: {},
+    mainPgPool: pool,
+  } as unknown as BokeruDeps;
+  const makeInteraction = (channelId: string) => ({
+    channelId,
+    guildId: "guild-1",
+    options: { getSubcommand: () => "start" },
+    deferReply: async () => {
+      deferred = true;
+    },
+    reply: async (payload: unknown) => {
+      replies.push(payload);
+    },
+    editReply: async (payload: unknown) => {
+      replies.push(payload);
+      return { id: "message-1" };
+    },
+    followUp: async (payload: unknown) => {
+      followUps.push(payload);
+    },
+  }) as unknown as Parameters<typeof handleBokeruSlash>[0];
+
+  await handleBokeruSlash(makeInteraction("1530637445765398578"), ctx);
+  assert.equal(deferred, false);
+  assert.equal(queries.length, 0);
+  assert.ok(JSON.stringify(replies).includes("このコマンドは指定スレッドでのみ利用できます。"));
+
+  replies.length = 0;
+  await handleBokeruSlash(makeInteraction(customThreadId), ctx);
+  assert.equal(deferred, true);
+  assert.equal(queries.some((sql) => sql.includes("INSERT INTO bokeru_rounds")), true);
+  assert.deepEqual(followUps, [{
+    content: `<@&${customRoleId}> 新しいお題が出ました。`,
+    allowedMentions: { roles: [customRoleId] },
+  }]);
 });

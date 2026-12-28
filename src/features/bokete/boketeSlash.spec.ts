@@ -48,11 +48,12 @@ function makeInteraction(channelId = BOKETE_THREAD_ID): InteractionRecorder {
   };
 }
 
-function makeContext(): Pick<CoreDeps, "config" | "log"> {
+function makeContext(threadId = BOKETE_THREAD_ID): Pick<CoreDeps, "config" | "log"> {
   return {
     config: {
       BOKETE_API_BASE_URL: "https://bokete.example",
       BOKETE_REQUEST_TIMEOUT_MS: 1_000,
+      BOKETE_THREAD_ID: threadId,
     },
     log: { warn: () => undefined },
   } as unknown as Pick<CoreDeps, "config" | "log">;
@@ -90,6 +91,23 @@ async function run(): Promise<void> {
   assert.equal(success.replies[0]?.files?.[0]?.name, "bokete.jpg");
   assert.equal(success.followUps.length, 0);
   assert.equal(success.deleted, false);
+
+  const customThreadId = "987654321098765432";
+  const customOldThread = makeInteraction(BOKETE_THREAD_ID);
+  await handleBoketeSlash(customOldThread.interaction, makeContext(customThreadId), {
+    fetcher: async () => {
+      throw new Error("設定したスレッド以外では API を呼び出してはいけません。");
+    },
+  });
+  assert.equal(customOldThread.deferred, false);
+  assert.equal(customOldThread.replies[0]?.content, "このコマンドは指定スレッドでのみ利用できます。");
+
+  const customThread = makeInteraction(customThreadId);
+  await handleBoketeSlash(customThread.interaction, makeContext(customThreadId), {
+    fetcher: async () => new Response("[]", { headers: { "content-type": "application/json" } }),
+  });
+  assert.equal(customThread.deferred, true);
+  assert.match(customThread.replies[0]?.components?.[0]?.components?.[0]?.content ?? "", /現在利用できる投稿がありません/);
 
   const empty = makeInteraction();
   await handleBoketeSlash(empty.interaction, makeContext(), {
