@@ -1,6 +1,7 @@
 import { nowIso } from "../../core/db/nowIso.js";
 import { remainingDeadlineDelayMs } from "./flowLifecycle.js";
 import {
+  abortClaimedOpen,
   abortOpen,
   listOpenRows,
   transitionPoll1Open,
@@ -104,7 +105,9 @@ async function restoreFlow<
     return;
   }
   if (spec.claimed(state)) {
-    ctx.log.warn({ flowId: row.id, guildId: row.guild_id, phase: state.phase }, `${spec.namespace}: claimed flow requires manual recovery after restart`);
+    // 処罰が実行済みか判定できないため、再実行はせず中止として閉じる。
+    ctx.log.warn({ flowId: row.id, guildId: row.guild_id, phase: state.phase }, `${spec.namespace}: cancelling claimed flow after restart`);
+    await abortClaimedOpen(spec, ctx, controls.clearTimers, row.id, state, spec.restoredClaimedHeading, row.guild_id);
     return;
   }
   if (spec.unpublished(state)) {

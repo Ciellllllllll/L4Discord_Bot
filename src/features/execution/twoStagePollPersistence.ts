@@ -3,6 +3,7 @@ import {
   PollFlowStateStore,
   commitClaimedPollTerminal,
   persistTerminalState,
+  releasePollAdminClaim,
   saveOpenPollState,
 } from "./flowLifecycle.js";
 import type { FlowRuntimeRow, TwoStagePollRuntimeSpec, TwoStagePollState, TwoStagePollContext, PublishedPollMessage } from "./twoStagePollRuntimeTypes.js";
@@ -79,7 +80,47 @@ export async function persistPublished<
   return false;
 }
 
-export async function abortOpen<
+async function abortOpenWith<
+  Context extends TwoStagePollContext,
+  State extends TwoStagePollState<Poll1Choice, Poll2Choice>,
+  Poll1Choice extends string,
+  Poll2Choice extends string,
+>(
+  spec: TwoStagePollRuntimeSpec<Context, State, Poll1Choice, Poll2Choice>,
+  ctx: Context,
+  clearTimers: (flowId: string) => void,
+  flowId: string,
+  state: State,
+  heading: string,
+  guildId: string,
+  expected: OpenPollFlow<State> | undefined,
+  canCancel: (candidate: State) => boolean,
+): Promise<boolean> {
+  let committedState: State | null = null;
+  const result = await persistTerminalState(async () => {
+    const current = await new PollFlowStateStore(ctx.db).cancelOpenFlow({
+      id: flowId,
+      kind: spec.kind,
+      expectedPhase: state.phase,
+      parse: spec.parse,
+      ...(expected ? { expected: { state, stateRevision: expected.stateRevision, rawState: expected.rawState } } : {}),
+      canCancel,
+    });
+    if (!current) throw new Error(`${spec.namespace} flow terminal CAS lost`);
+    committedState = current;
+  }, () => {
+    clearTimers(flowId);
+    spec.releaseTarget(flowId);
+  });
+  if (!result.ok) {
+    ctx.log.error({ err: result.error, flowId, phase: state.phase, guildId }, `${spec.namespace}: terminal state persistence failed`);
+    return false;
+  }
+  await spec.stopMessages(ctx, flowId, committedState ?? state, heading);
+  return true;
+}
+
+export function abortOpen<
   Context extends TwoStagePollContext,
   State extends TwoStagePollState<Poll1Choice, Poll2Choice>,
   Poll1Choice extends string,
@@ -94,28 +135,45 @@ export async function abortOpen<
   guildId = "unknown",
   expected?: OpenPollFlow<State>,
 ): Promise<boolean> {
-  let committedState: State | null = null;
-  const result = await persistTerminalState(async () => {
-    const current = await new PollFlowStateStore(ctx.db).cancelOpenFlow({
-      id: flowId,
-      kind: spec.kind,
-      expectedPhase: state.phase,
-      parse: spec.parse,
-      ...(expected ? { expected: { state, stateRevision: expected.stateRevision, rawState: expected.rawState } } : {}),
-      canCancel: (candidate) => candidate.admin_button_fired === false,
-    });
-    if (!current) throw new Error(`${spec.namespace} flow terminal CAS lost`);
-    committedState = current;
-  }, () => {
-    clearTimers(flowId);
-    spec.releaseTarget(flowId);
-  });
-  if (!result.ok) {
-    ctx.log.error({ err: result.error, flowId, phase: state.phase, guildId }, `${spec.namespace}: terminal state persistence failed`);
-    return false;
-  }
-  await spec.stopMessages(ctx, flowId, committedState ?? state, heading);
-  return true;
+  return abortOpenWith(
+    spec,
+    ctx,
+    clearTimers,
+    flowId,
+    state,
+    heading,
+    guildId,
+    expected,
+    (candidate) => candidate.admin_button_fired === false,
+  );
+}
+
+// 承認の権利を確保したまま再起動したフローは、処罰を再実行せずに中止として閉じる。
+export function abortClaimedOpen<
+  Context extends TwoStagePollContext,
+  State extends TwoStagePollState<Poll1Choice, Poll2Choice>,
+  Poll1Choice extends string,
+  Poll2Choice extends string,
+>(
+  spec: TwoStagePollRuntimeSpec<Context, State, Poll1Choice, Poll2Choice>,
+  ctx: Context,
+  clearTimers: (flowId: string) => void,
+  flowId: string,
+  state: State,
+  heading: string,
+  guildId = "unknown",
+): Promise<boolean> {
+  return abortOpenWith(
+    spec,
+    ctx,
+    clearTimers,
+    flowId,
+    state,
+    heading,
+    guildId,
+    undefined,
+    (candidate) => candidate.admin_button_fired === true,
+  );
 }
 
 export function abortExpected<
@@ -169,6 +227,35 @@ export async function commitClaimedTerminal<
     }, `${spec.namespace}: terminal state persistence failed`);
   }
   return result.ok;
+}
+
+// 却下などで実行していない承認の権利を戻し、押し直せる状態にする。
+export async function releaseClaimedApproval<
+  Context extends TwoStagePollContext,
+  State extends TwoStagePollState<Poll1Choice, Poll2Choice>,
+  Poll1Choice extends string,
+  Poll2Choice extends string,
+>(
+  spec: TwoStagePollRuntimeSpec<Context, State, Poll1Choice, Poll2Choice>,
+  ctx: Context,
+  current: OpenPollFlow<State>,
+): Promise<boolean> {
+  try {
+    return await releasePollAdminClaim({
+      store: new PollFlowStateStore(ctx.db),
+      id: current.id,
+      state: current.state,
+      stateRevision: current.stateRevision,
+    });
+  } catch (err) {
+    ctx.log.error({
+      err,
+      flowId: current.id,
+      phase: current.state.phase,
+      guildId: current.guildId,
+    }, `${spec.namespace}: approval claim release failed`);
+    return false;
+  }
 }
 
 export async function retryAfterRevisionAdvance<

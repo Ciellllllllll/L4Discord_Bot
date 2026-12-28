@@ -236,6 +236,23 @@ export async function commitClaimedPollTerminal<T extends { phase: string; admin
   });
 }
 
+/** 実行していない承認・却下のclaimを、revisionを進めたまま未claimへ戻す。 */
+export async function releasePollAdminClaim<T extends { phase: string; admin_button_fired: boolean }>(input: {
+  store: PollFlowStateStore;
+  id: string;
+  state: T;
+  stateRevision: number;
+}): Promise<boolean> {
+  const claimed = { ...input.state, admin_button_fired: true };
+  return input.store.compareAndSwap({
+    id: input.id,
+    expectedPhase: input.state.phase,
+    expectedRevision: input.stateRevision + 1,
+    expectedRawState: JSON.stringify(claimed),
+    nextState: { ...claimed, admin_button_fired: false },
+  });
+}
+
 function phaseOfPollState(value: unknown): string | null {
   let parsed = value;
   if (typeof parsed === "string") {

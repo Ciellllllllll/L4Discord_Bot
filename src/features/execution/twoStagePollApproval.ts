@@ -1,7 +1,7 @@
 import type { ButtonInteraction, GuildMember } from "discord.js";
 import { PollFlowStateStore, claimPollAdminApproval, type OpenPollFlow } from "./flowLifecycle.js";
 import { parsePollFlowButtonId, replyPollFlowEphemeral } from "./pollFlowHelpers.js";
-import { abortOpen, commitClaimedTerminal, findStoredOpen } from "./twoStagePollPersistence.js";
+import { abortOpen, commitClaimedTerminal, findStoredOpen, releaseClaimedApproval } from "./twoStagePollPersistence.js";
 import type {
   TwoStagePollContext,
   TwoStagePollRuntimeSpec,
@@ -9,6 +9,10 @@ import type {
 } from "./twoStagePollRuntimeTypes.js";
 
 // 二段階投票: 管理者の承認・却下ボタンの処理。
+
+const RETRY_SAVE_MESSAGE = "状態の保存に失敗しました。再試行してください。";
+const UNRETRYABLE_SAVE_MESSAGE = "状態の保存に失敗しました。この操作は再試行できません。処罰が実行されたか確認してください。";
+const CLAIM_RELEASE_FAILED_MESSAGE = "状態の保存に失敗しました。再試行できないため、Bot の再起動後に状態を確認してください。";
 
 // 操作した人が管理者かを確認する。操作できないときは、本人に理由を知らせる。
 async function ensureApprovalOperator<
@@ -71,7 +75,7 @@ async function claimApproval<
     });
   } catch (err) {
     ctx.log.error({ err, flowId, phase: current.state.phase, guildId: current.guildId }, `${spec.namespace}: approval claim failed`);
-    await replyPollFlowEphemeral(interaction, "状態の保存に失敗しました。再試行してください。");
+    await replyPollFlowEphemeral(interaction, RETRY_SAVE_MESSAGE);
     return false;
   }
   if (!claimed) {
@@ -95,26 +99,35 @@ async function settleApproval<
   action: "approve" | "deny",
   current: OpenPollFlow<State>,
 ): Promise<void> {
-  const finish = async (terminalPhase: "completed" | "cancelled"): Promise<boolean> => {
+  // 実行前の失敗では承認の権利を戻して押し直せるようにする。実行後の失敗では処罰の二重実行を防ぐため戻さない。
+  const finish = async (terminalPhase: "completed" | "cancelled", canReleaseClaim: boolean): Promise<boolean> => {
     if (await commitClaimedTerminal(spec, ctx, clearTimers, current, terminalPhase)) return true;
-    await replyPollFlowEphemeral(interaction, "状態の保存に失敗しました。再試行してください。");
+    if (!canReleaseClaim) {
+      await replyPollFlowEphemeral(interaction, UNRETRYABLE_SAVE_MESSAGE);
+      return false;
+    }
+    if (await releaseClaimedApproval(spec, ctx, current)) {
+      await replyPollFlowEphemeral(interaction, RETRY_SAVE_MESSAGE);
+      return false;
+    }
+    await replyPollFlowEphemeral(interaction, CLAIM_RELEASE_FAILED_MESSAGE);
     return false;
   };
   if (action === "deny") {
-    if (!await finish("cancelled")) return;
+    if (!await finish("cancelled", true)) return;
     await interaction.update({ components: spec.approvalComponents(flowId) }).catch(() => undefined);
     await spec.notifyDenied(ctx, interaction, current, interaction.user.id);
     await spec.cleanupFinal(ctx, interaction, current.state, "deny");
     return;
   }
   if (!spec.canExecuteFinal(current.state)) {
-    if (!await finish("cancelled")) return;
+    if (!await finish("cancelled", true)) return;
     await interaction.update({ components: spec.approvalComponents(flowId) }).catch(() => undefined);
     return;
   }
 
   const result = await spec.executeFinal(ctx, interaction, current, interaction.user.id);
-  if (!await finish(result.ok ? "completed" : "cancelled")) return;
+  if (!await finish(result.ok ? "completed" : "cancelled", false)) return;
   await interaction.update({ components: spec.approvalComponents(flowId) }).catch(() => undefined);
   await spec.cleanupFinal(ctx, interaction, current.state, "approve");
   spec.afterApproved(ctx, current, interaction.user.id, result);
