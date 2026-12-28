@@ -4,7 +4,7 @@ import { DiscordAPIError, PermissionFlagsBits, PermissionsBitField } from "disco
 import { createPinoCaptureLogger } from "../../test/pinoCapture.js";
 import { MM_IDS } from "./modmailIds.js";
 import { type ModmailReplyRow, REPLY_STATUS } from "./modmailRepliesDb.js";
-import { approveModmailReply, routeModmailGuildThreadMessage } from "./modmailStaffFlow.js";
+import { approveModmailReply, closeModmailTicketFull, rejectModmailReply, routeModmailGuildThreadMessage } from "./modmailStaffFlow.js";
 
 const REPLY_ID = "11111111-1111-4111-8111-111111111111";
 const TICKET_ID = "22222222-2222-4222-8222-222222222222";
@@ -505,4 +505,375 @@ test("routeModmailGuildThreadMessage logs confirm send failure via pino without 
   assert.ok(rawOutput.includes("modmail confirm message failed"));
   assert.ok(rawOutput.includes("50035"));
   assert.ok(!rawOutput.includes(secretReply));
+});
+
+function asModmailFake<T>(value: object): T {
+  return value as never;
+}
+
+function createCloseTicketHarness(options: {
+  ticketStatus?: "open" | "closed" | "missing";
+  pendingReplies?: ModmailReplyRow[];
+  threadActionsFail?: boolean;
+  dmFails?: boolean;
+} = {}) {
+  let ticketStatus = options.ticketStatus ?? "open";
+  const updates: RecordedUpdate[] = [];
+  const events: RecordedEvent[] = [];
+  const threadCalls: string[] = [];
+  const fetchedUserIds: string[] = [];
+  const dmPayloads: unknown[] = [];
+  const confirmEdits: Array<{ content: string; components: unknown[] }> = [];
+
+  const ticketDb = {
+    selectFrom: (table: string) => {
+      const query = {
+        selectAll: () => query,
+        where: () => query,
+        orderBy: () => query,
+        executeTakeFirst: async () => {
+          if (table === "modmail_threads") {
+            if (ticketStatus === "missing") {
+              return undefined;
+            }
+            return {
+              id: TICKET_ID,
+              guild_id: "guild-1",
+              user_id: USER_ID,
+              channel_id: "parent-1",
+              thread_id: "thread-1",
+              status: ticketStatus,
+              data: {},
+              created_at: new Date("2026-01-01T00:00:00.000Z"),
+            };
+          }
+          return undefined;
+        },
+        execute: async () => {
+          if (table === "modmail_replies") {
+            return options.pendingReplies ?? [];
+          }
+          return [];
+        },
+      };
+      return query;
+    },
+    updateTable: (table: string) => ({
+      set: (patch: Record<string, unknown>) => {
+        const filters: Array<[string, string, unknown]> = [];
+        const query = {
+          where: (column: string, operator: string, value: unknown) => {
+            filters.push([column, operator, value]);
+            return query;
+          },
+          executeTakeFirst: async () => {
+            updates.push({ table, patch, filters });
+            if (table === "modmail_threads") {
+              ticketStatus = "closed";
+            }
+            return { numUpdatedRows: 1n };
+          },
+        };
+        return query;
+      },
+    }),
+    insertInto: (table: string) => ({
+      values: (value: Record<string, unknown>) => ({
+        execute: async () => {
+          if (table === "modmail_events") {
+            events.push({
+              eventType: String(value.event_type),
+              payload: JSON.parse(String(value.payload)) as Record<string, unknown>,
+            });
+          }
+          return [];
+        },
+      }),
+    }),
+  };
+
+  const threadChannel = {
+    isThread: () => true,
+    isTextBased: () => true,
+    setName: async (name: string) => {
+      threadCalls.push(`setName:${name}`);
+      if (options.threadActionsFail) {
+        throw new Error("setName failed");
+      }
+    },
+    setLocked: async (locked: boolean) => {
+      threadCalls.push(`setLocked:${locked}`);
+      if (options.threadActionsFail) {
+        throw new Error("setLocked failed");
+      }
+    },
+    setArchived: async (archived: boolean) => {
+      threadCalls.push(`setArchived:${archived}`);
+      if (options.threadActionsFail) {
+        throw new Error("setArchived failed");
+      }
+    },
+    messages: {
+      fetch: async (messageId: string) => {
+        if (messageId !== CONFIRM_MESSAGE_ID) {
+          throw new Error(`unexpected confirm message id: ${messageId}`);
+        }
+        return {
+          edit: async (payload: { content: string; components: unknown[] }) => {
+            confirmEdits.push(payload);
+          },
+        };
+      },
+    },
+  };
+
+  const ctx = asModmailFake<Parameters<typeof closeModmailTicketFull>[0]>({
+    ticketDb,
+    log: { warn: () => undefined },
+    client: {
+      guilds: {
+        fetch: async (guildId: string) => {
+          if (guildId !== "guild-1") {
+            throw new Error(`unexpected guildId: ${guildId}`);
+          }
+          return {
+            channels: {
+              fetch: async (channelId: string) => {
+                if (channelId !== "thread-1") {
+                  throw new Error(`unexpected channelId: ${channelId}`);
+                }
+                return threadChannel;
+              },
+            },
+          };
+        },
+      },
+      users: {
+        fetch: async (userId: string) => {
+          fetchedUserIds.push(userId);
+          if (userId !== USER_ID) {
+            throw new Error(`unexpected userId: ${userId}`);
+          }
+          return {
+            send: async (payload: unknown) => {
+              if (options.dmFails) {
+                throw new Error("dm failed");
+              }
+              dmPayloads.push(payload);
+            },
+          };
+        },
+      },
+    },
+  });
+
+  return { ctx, updates, events, threadCalls, fetchedUserIds, dmPayloads, confirmEdits };
+}
+
+test("closeModmailTicketFull closes ticket, cancels pending replies, archives thread, and notifies user", async () => {
+  const pendingReply: ModmailReplyRow = {
+    id: REPLY_ID,
+    ticket_id: TICKET_ID,
+    appeal_id: null,
+    guild_id: "guild-1",
+    user_id: USER_ID,
+    thread_id: "thread-1",
+    status: REPLY_STATUS.PENDING,
+    source_message_id: "source-msg-1",
+    confirm_message_id: CONFIRM_MESSAGE_ID,
+    author_staff_id: "author-staff-1",
+    approver_staff_id: null,
+    content: "!reply 保留中",
+    fixed_reply_body: "保留中",
+    attachment_metadata: "[]",
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+    updated_at: new Date("2026-01-01T00:00:00.000Z"),
+    approved_at: null,
+    rejected_at: null,
+    sent_at: null,
+    failed_at: null,
+    cancelled_at: null,
+    cancel_reason: null,
+    failure_reason: null,
+    close_reason: null,
+  };
+  const harness = createCloseTicketHarness({ pendingReplies: [pendingReply] });
+
+  const result = await closeModmailTicketFull(harness.ctx, {
+    ticketId: TICKET_ID,
+    guildId: "guild-1",
+    threadId: "thread-1",
+    closerId: STAFF_ID,
+    reason: "解決済み",
+  });
+
+  assert.equal(result.ok, true);
+  assert.match(result.message, /クローズしました/);
+  assert.equal(harness.updates[0]?.table, "modmail_threads");
+  assert.equal(harness.updates[0]?.patch.status, "closed");
+  assert.equal(harness.updates[1]?.table, "modmail_replies");
+  assert.equal(harness.updates[1]?.patch.status, REPLY_STATUS.CANCELLED_TICKET_CLOSE);
+  assert.deepEqual(harness.confirmEdits, [{ content: "チケットクローズのためキャンセルされました。", components: [] }]);
+  assert.deepEqual(harness.threadCalls, [
+    "setName:お問い合わせ-22222222_対応完了",
+    "setLocked:true",
+    "setArchived:true",
+  ]);
+  assert.deepEqual(harness.fetchedUserIds, [USER_ID]);
+  assert.equal(harness.dmPayloads.length, 1);
+  assert.ok(JSON.stringify(harness.dmPayloads[0]).includes("相談が終了しました。"));
+  assert.ok(harness.events.some((event) => event.eventType === "TICKET_CLOSED"));
+});
+
+test("closeModmailTicketFull returns failure without Discord side effects when ticket is already closed", async () => {
+  const harness = createCloseTicketHarness({ ticketStatus: "closed" });
+
+  const result = await closeModmailTicketFull(harness.ctx, {
+    ticketId: TICKET_ID,
+    guildId: "guild-1",
+    threadId: "thread-1",
+    closerId: STAFF_ID,
+    reason: "重複終了",
+  });
+
+  assert.deepEqual(result, { ok: false, message: "このチケットは既にクローズ済みか、無効です。" });
+  assert.equal(harness.updates.length, 0);
+  assert.equal(harness.threadCalls.length, 0);
+  assert.deepEqual(harness.fetchedUserIds, []);
+  assert.equal(harness.dmPayloads.length, 0);
+});
+
+test("closeModmailTicketFull still succeeds when thread close operations and user DM fail", async () => {
+  const harness = createCloseTicketHarness({ threadActionsFail: true, dmFails: true });
+
+  const result = await closeModmailTicketFull(harness.ctx, {
+    ticketId: TICKET_ID,
+    guildId: "guild-1",
+    threadId: "thread-1",
+    closerId: STAFF_ID,
+    reason: "Discord失敗あり",
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(harness.updates[0]?.table, "modmail_threads");
+  assert.equal(harness.updates[0]?.patch.status, "closed");
+  assert.equal(harness.threadCalls.length, 3);
+  assert.deepEqual(harness.fetchedUserIds, [USER_ID]);
+  assert.equal(harness.dmPayloads.length, 0);
+});
+
+test("routeModmailGuildThreadMessage rejects !reply from a non-staff user without inserting a reply", async () => {
+  let insertCalled = false;
+  const replies: Array<{ content?: string }> = [];
+
+  const ticketDb = {
+    selectFrom: (table: string) => {
+      const query = {
+        selectAll: () => query,
+        where: () => query,
+        orderBy: () => query,
+        executeTakeFirst: async () => {
+          if (table === "modmail_threads") {
+            return {
+              id: TICKET_ID,
+              guild_id: "guild-1",
+              user_id: USER_ID,
+              channel_id: "parent-1",
+              thread_id: "thread-1",
+              status: "open",
+              data: {},
+              created_at: new Date("2026-01-01T00:00:00.000Z"),
+            };
+          }
+          return undefined;
+        },
+      };
+      return query;
+    },
+    insertInto: () => ({
+      values: () => ({
+        execute: async () => {
+          insertCalled = true;
+          return [];
+        },
+      }),
+    }),
+  };
+
+  const message = asModmailFake<Parameters<typeof routeModmailGuildThreadMessage>[0]>({
+    id: "source-msg-2",
+    content: "!reply 権限なしの返信",
+    author: { id: "regular-user", bot: false },
+    guild: { id: "guild-1" },
+    member: {
+      guild: {},
+      roles: { cache: new Map() },
+      permissions: new PermissionsBitField(),
+    },
+    attachments: new Map(),
+    channel: {
+      id: "thread-1",
+      isThread: () => true,
+    },
+    reply: async (payload: { content?: string }) => {
+      replies.push(payload);
+    },
+  });
+
+  const handled = await routeModmailGuildThreadMessage(
+    message,
+    asModmailFake<Parameters<typeof routeModmailGuildThreadMessage>[1]>({
+      config: { ADMIN_ROLE_ID: "admin-role-1" },
+      ticketDb,
+      log: { warn: () => undefined },
+    }),
+  );
+
+  assert.equal(handled, true);
+  assert.deepEqual(replies, [{ content: "スタッフ権限がありません。" }]);
+  assert.equal(insertCalled, false);
+});
+
+test("rejectModmailReply updates pending reply to REJECTED without DM and edits confirm message", async () => {
+  const harness = createApprovalHarness({ mode: "ticket" });
+
+  const result = await rejectModmailReply(
+    asModmailFake<Parameters<typeof rejectModmailReply>[0]>(harness.ctx),
+    REPLY_ID,
+    STAFF_ID,
+    asModmailFake<Parameters<typeof rejectModmailReply>[3]>(harness.confirmMessage),
+  );
+
+  assert.deepEqual(result, { ok: true, message: "却下しました。" });
+  assert.equal(harness.updates.length, 1);
+  assert.equal(harness.updates[0]?.table, "modmail_replies");
+  assert.equal(harness.updates[0]?.patch.status, REPLY_STATUS.REJECTED);
+  assert.equal(harness.updates[0]?.patch.approver_staff_id, STAFF_ID);
+  assert.ok(harness.updates[0]?.patch.rejected_at);
+  assert.deepEqual(harness.updates[0]?.filters, [
+    ["id", "=", REPLY_ID],
+    ["status", "=", REPLY_STATUS.PENDING],
+  ]);
+  assert.deepEqual(harness.fetchedUserIds, []);
+  assert.deepEqual(harness.sentDmPayloads, []);
+  assert.deepEqual(harness.confirmEdits, [{ content: "非承認のため送信しませんでした", components: [] }]);
+  assert.deepEqual(harness.events, [{ eventType: "REPLY_REJECTED", payload: { reply_id: REPLY_ID } }]);
+});
+
+test("rejectModmailReply returns already processed without editing confirm message when update affects 0 rows", async () => {
+  const harness = createApprovalHarness({ mode: "ticket", updateResults: [0n] });
+
+  const result = await rejectModmailReply(
+    asModmailFake<Parameters<typeof rejectModmailReply>[0]>(harness.ctx),
+    REPLY_ID,
+    STAFF_ID,
+    asModmailFake<Parameters<typeof rejectModmailReply>[3]>(harness.confirmMessage),
+  );
+
+  assert.deepEqual(result, { ok: false, message: "この返信予約は既に処理済みです。" });
+  assert.equal(harness.updates.length, 1);
+  assert.deepEqual(harness.fetchedUserIds, []);
+  assert.deepEqual(harness.sentDmPayloads, []);
+  assert.deepEqual(harness.confirmEdits, []);
+  assert.deepEqual(harness.events, []);
 });
