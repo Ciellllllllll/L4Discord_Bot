@@ -64,7 +64,7 @@ fi
 # 最大 20GiB になり得るため、Bot の停止中に tar へ入れると停止時間が延びる。text と full の両方で除く。
 # 復元後に無くても、起動時のキャッシュ整理がフォルダーを作り直し、参照済みの動画も取り直すか YouTube の URL に戻る。
 # パスを固定して、同じ名前の別フォルダーを巻き込まないようにする。
-tar_args+=(--exclude='data/production/adhd-videos')
+tar_args=(--exclude='data/production/adhd-videos')
 if [[ $mode == text ]]; then
   tar_args+=(--exclude='*/message_log_attachments')
 fi
