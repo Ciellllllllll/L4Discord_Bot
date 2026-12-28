@@ -71,11 +71,15 @@ make_app_dir() {
   local app_dir=$1
   mkdir -p "$app_dir/data/production/message_log_attachments/1" \
     "$app_dir/data/message_log_attachments/1" \
+    "$app_dir/data/production/adhd-videos" \
+    "$app_dir/data/production/server/adhd-videos" \
     "$app_dir/data/production/server/json"
   printf 'DISCORD_TOKEN=test\n' >"$app_dir/.env"
   printf '{}\n' >"$app_dir/data/production/server/json/counts.json"
   printf 'binary\n' >"$app_dir/data/production/message_log_attachments/1/image.png"
   printf 'binary\n' >"$app_dir/data/message_log_attachments/1/legacy.png"
+  printf 'binary\n' >"$app_dir/data/production/adhd-videos/cached.mp4"
+  printf 'binary\n' >"$app_dir/data/production/server/adhd-videos/keep.mp4"
 }
 
 run_backup() {
@@ -115,8 +119,13 @@ run_text_case() {
   "$real_tar" -tzf "$archive" >/dev/null || fail 'text backup could not be listed'
   archive_has "$archive" './.env' || archive_has "$archive" '.env' || fail '.env was not saved'
   archive_has "$archive" 'data/production/server/json/counts.json' || fail 'text data was not saved'
+  archive_has "$archive" 'data/production/server/adhd-videos/keep.mp4' ||
+    fail 'text data next to adhd-videos was not saved'
   if archive_has "$archive" 'message_log_attachments'; then
     fail 'attachments were saved in a text backup'
+  fi
+  if archive_has "$archive" 'data/production/adhd-videos/'; then
+    fail 'adhd-videos were saved in a text backup'
   fi
   grep -Fqx 'ps --all --quiet --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=bot' \
     "$case_root/docker.log" || fail 'bot container was not looked up by Compose labels'
@@ -144,6 +153,11 @@ run_full_case() {
     fail 'attachments were not saved in a full backup'
   archive_has "$archive" 'data/message_log_attachments/1/legacy.png' ||
     fail 'legacy attachments were not saved in a full backup'
+  archive_has "$archive" 'data/production/server/adhd-videos/keep.mp4' ||
+    fail 'full data next to adhd-videos was not saved'
+  if archive_has "$archive" 'data/production/adhd-videos/'; then
+    fail 'adhd-videos were saved in a full backup'
+  fi
 }
 
 run_manual_mode_case() {
