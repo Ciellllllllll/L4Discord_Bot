@@ -13,14 +13,8 @@ import {
 
 export const MESSAGE_LOG_RESULTS_PER_PAGE = 5;
 
-// 旧データの日時列には空文字やオフセット付きの時刻表記が混ざる。空文字は欠損として time へ
-// フォールバックし、比較と並び替えは timestamptz へ揃えて実際の時刻で行う。文字列のまま
-// 比べると、オフセットの違いで前後が逆になるため。
 const LOG_EVENT_TIME_SQL =
-  "COALESCE(" +
-  "NULLIF(CASE WHEN log_type='delete' THEN deleted_at WHEN log_type='edit' THEN edited_at ELSE created_at END, ''), " +
-  "NULLIF(time, ''))";
-const LOG_EVENT_TIME_TIMESTAMPTZ_SQL = `(${LOG_EVENT_TIME_SQL})::timestamptz`;
+  "COALESCE(CASE WHEN log_type='delete' THEN deleted_at WHEN log_type='edit' THEN edited_at ELSE created_at END, time)";
 
 const LOG_ROW_SELECT = `id, log_type, guild_id, channel_id, user_id, user_name, content,
   edited_at, deleted_at, time, message_id, author_id, author_tag, author_display_name,
@@ -43,12 +37,8 @@ function buildPostgresWhereClause(session: SearchSession, botUserId: string): { 
     const esc = session.keyword.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
     where.push(`content ILIKE ${add(`%${esc}%`)} ESCAPE '\\'`);
   }
-  if (session.fromIso) {
-    where.push(`${LOG_EVENT_TIME_TIMESTAMPTZ_SQL} >= ${add(session.fromIso)}::timestamptz`);
-  }
-  if (session.toIso) {
-    where.push(`${LOG_EVENT_TIME_TIMESTAMPTZ_SQL} <= ${add(session.toIso)}::timestamptz`);
-  }
+  if (session.fromIso) where.push(`${LOG_EVENT_TIME_SQL} >= ${add(session.fromIso)}`);
+  if (session.toIso) where.push(`${LOG_EVENT_TIME_SQL} <= ${add(session.toIso)}`);
   if (session.attachmentsOnly) {
     where.push("(COALESCE(attachment_count, 0) > 0 OR (COALESCE(attachments_json, '') NOT IN ('', '[]', 'null')) OR (COALESCE(attachments, '') NOT IN ('', '[]')))");
   }
@@ -71,7 +61,7 @@ export async function searchMessageLogsPostgres(
   const offsetParam = params.length + 2;
   const rows = await pool.query<LogRow>(
     `SELECT ${LOG_ROW_SELECT}, ${LOG_EVENT_TIME_SQL} AS event_time FROM message_logs WHERE ${whereSql}
-     ORDER BY ${LOG_EVENT_TIME_TIMESTAMPTZ_SQL} DESC, id DESC LIMIT $${limitParam} OFFSET $${offsetParam}`,
+     ORDER BY ${LOG_EVENT_TIME_SQL} DESC, id DESC LIMIT $${limitParam} OFFSET $${offsetParam}`,
     [...params, MESSAGE_LOG_RESULTS_PER_PAGE, session.page * MESSAGE_LOG_RESULTS_PER_PAGE],
   );
   return { total, totalPages, rows: rows.rows };
@@ -100,7 +90,7 @@ export async function fetchLogsForExportPostgres(
   const count = await pool.query<{ total: string }>(`SELECT COUNT(*) AS total FROM message_logs WHERE ${whereSql}`, params);
   const total = Number(count.rows[0]?.total ?? 0);
   const rows = await pool.query<LogRow>(
-    `SELECT ${LOG_ROW_SELECT}, ${LOG_EVENT_TIME_SQL} AS event_time FROM message_logs WHERE ${whereSql} ORDER BY ${LOG_EVENT_TIME_TIMESTAMPTZ_SQL} DESC, id DESC LIMIT $${params.length + 1}`,
+    `SELECT ${LOG_ROW_SELECT}, ${LOG_EVENT_TIME_SQL} AS event_time FROM message_logs WHERE ${whereSql} ORDER BY ${LOG_EVENT_TIME_SQL} DESC, id DESC LIMIT $${params.length + 1}`,
     [...params, limit],
   );
   return { total, rows: rows.rows };
