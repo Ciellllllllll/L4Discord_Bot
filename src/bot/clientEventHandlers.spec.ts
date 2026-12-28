@@ -427,6 +427,7 @@ type EmitMessageUpdateSettings = {
   ticketDb?: unknown;
   failMessageLogPool?: boolean;
   failAutomodSettings?: boolean;
+  origin?: "bot" | "dm";
 };
 
 // messageUpdate を1回流し、削除回数・ログ・警告・記録した編集内容を返す。
@@ -486,6 +487,12 @@ async function emitMessageUpdate(settings: EmitMessageUpdateSettings): Promise<{
     fullNewMessage.member = settings.fetchedMember;
     return settings.fetchedMember;
   };
+  if (settings.origin === "bot") {
+    Object.assign(fullNewMessage, { author: { id: authorId, bot: true } });
+  }
+  if (settings.origin === "dm") {
+    Object.assign(fullNewMessage, { guildId: null, guild: null });
+  }
   const newMessage: Record<string, unknown> = settings.newPartial
     ? {
         id: messageId,
@@ -843,6 +850,28 @@ test("messageUpdate excludes an administrator edit after fetching the missing me
 
   assert.deepEqual(result.errors, []);
   assert.equal(result.deleted, 0);
+});
+
+test("messageUpdate skips edits in DMs and by bots without warning", async () => {
+  const cases = [
+    { origin: "dm", newPartial: false },
+    { origin: "bot", newPartial: false },
+    { origin: "bot", newPartial: true },
+  ] as const;
+  for (const editCase of cases) {
+    const result = await emitMessageUpdate({
+      ...editCase,
+      newContent: "https://discord.gg/example",
+      newEditedTimestamp: 1767225660000,
+      member: null,
+      automod: BLOCKING_INVITE_AUTOMOD,
+    });
+
+    assert.equal(result.deleted, 0);
+    assert.deepEqual(result.errors, []);
+    const moderationWarns = result.warns.filter((warn) => warn.message.includes("moderation check"));
+    assert.deepEqual(moderationWarns, []);
+  }
 });
 
 test("messageUpdate warns and skips moderation when the edited message member cannot be fetched", async () => {

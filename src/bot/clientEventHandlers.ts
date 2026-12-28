@@ -238,12 +238,14 @@ export async function registerClientEventHandlers(
         }
       }
 
-      if (!isRealEdit) return;
+      // DM と Bot の投稿は検査対象外。参加者の取得まで進むと、編集のたびに無意味な警告が出るため先に抜ける。
+      if (!isRealEdit || !message.guildId || message.author?.bot) return;
 
       // 無害な投稿を編集して招待リンクや絵文字を足す抜け道を塞ぐため、投稿時と同じ検査をやり直す。
       try {
         const target = await hydrateEditedMessageForModeration(message, log);
-        if (!target) return;
+        // partial は取得するまで投稿者が分からないので、取得後にも Bot を除く。
+        if (!target || target.author.bot) return;
         if (!(await ensureEditedMessageMemberForModeration(target, log))) return;
         // 対応中の modmail / 異議申し立てスレッドの担当者の投稿は、投稿時と同じ条件で検査しない。
         // 対象サーバー以外では、この判定のための DB 問い合わせをしない。
