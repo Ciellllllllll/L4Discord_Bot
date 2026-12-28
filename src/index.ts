@@ -19,6 +19,7 @@ import { registerRuntimeHandlers } from "./bot/registerRuntimeHandlers.js";
 import { initializeRuntimeHandlersWithCleanup } from "./bot/registerWithCleanup.js";
 import { loginWithCleanup } from "./bot/loginWithCleanup.js";
 import { shutdownWithCleanup } from "./bot/shutdownWithCleanup.js";
+import { deleteExpiredSessionsOnStartup } from "./bot/startupSessionCleanup.js";
 import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
 import { getReleaseBundleForLog } from "./core/releaseVersions.js";
@@ -125,6 +126,8 @@ async function main(): Promise<void> {
   } catch (e) {
     log.warn({ err: e }, "user prompt import skipped or failed");
   }
+
+  await deleteExpiredSessionsOnStartup(db, log);
 
   const runtimeHandlers = await initializeRuntimeHandlersWithCleanup({
     registerHandlers: () => registerRuntimeHandlers(ctx),
