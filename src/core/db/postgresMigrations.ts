@@ -1,6 +1,9 @@
 import type { Pool } from "pg";
 import type { PgQueryable } from "./postgres.js";
 
+// 新しい表では、日時は timestamptz、Discord の ID（guild_id / channel_id / user_id / message_id など）は text で持つ。
+// 既存の text の日時列や bigint の ID 列は、本番データの変換を避けるため型を変えずに残し、読み書き側で扱いを揃える。
+
 export type PostgresMigration = {
   version: number;
   name: string;
