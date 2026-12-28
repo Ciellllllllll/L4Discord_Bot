@@ -2,6 +2,106 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handleAutoModerationMessage, stopAutoModerationTimers } from "./autoModerationMessage.js";
 
+type WarnCall = { fields: Record<string, unknown>; message: string };
+
+function createViolationHarness(options: {
+  deleteError?: unknown;
+  timeoutError?: unknown;
+  moderatable?: boolean;
+  timeoutSec?: number;
+  noticeSendError?: unknown;
+  modlogSendError?: unknown;
+}) {
+  const noticePayloads: string[] = [];
+  const modlogPayloads: string[] = [];
+  const warns: WarnCall[] = [];
+  let timeoutCalls = 0;
+
+  const modlogChannel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    send: async (payload: { content?: string }) => {
+      if (options.modlogSendError) {
+        throw options.modlogSendError;
+      }
+      modlogPayloads.push(payload.content ?? "");
+      return null;
+    },
+  };
+
+  const message = {
+    id: "message-1",
+    guild: { id: "guild-1" },
+    author: { bot: false, id: "user-1", tag: "user#0001", toString: () => "<@user-1>" },
+    member: {
+      moderatable: options.moderatable ?? true,
+      permissions: { has: () => false },
+      timeout: async () => {
+        timeoutCalls += 1;
+        if (options.timeoutError) {
+          throw options.timeoutError;
+        }
+      },
+    },
+    content: "secret violation body discord.gg/test-invite",
+    delete: async () => {
+      if (options.deleteError) {
+        throw options.deleteError;
+      }
+    },
+    channel: {
+      isTextBased: () => true,
+      isDMBased: () => false,
+      send: async (payload: { content?: string }) => {
+        if (options.noticeSendError) {
+          throw options.noticeSendError;
+        }
+        noticePayloads.push(payload.content ?? "");
+        return null;
+      },
+    },
+  };
+
+  const ctx = {
+    config: { GUILD_ID: "guild-1" },
+    automodDb: {
+      selectFrom: () => ({
+        selectAll: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({
+              guild_id: "guild-1",
+              data: {
+                enabled: true,
+                linkBlock: false,
+                inviteBlock: true,
+                spamBlock: false,
+                spamThreshold: 5,
+                spamWindowSec: 10,
+                timeoutSec: options.timeoutSec ?? 600,
+                modlogChannelId: "1234567890",
+              },
+              updated_at: "2026-01-01T00:00:00.000Z",
+            }),
+          }),
+        }),
+      }),
+    },
+    client: {
+      channels: {
+        cache: new Map([["1234567890", modlogChannel]]),
+        fetch: async () => modlogChannel,
+      },
+    },
+    log: {
+      warn: (fields: Record<string, unknown>, message: string) => {
+        warns.push({ fields, message });
+      },
+    },
+  };
+
+  return { message, ctx, noticePayloads, modlogPayloads, warns, getTimeoutCalls: () => timeoutCalls };
+}
+
 test("handleAutoModerationMessage suppresses mentions when forwarding to modlog", async () => {
   const modlogPayloads: unknown[] = [];
   const replyPayloads: unknown[] = [];
@@ -64,6 +164,9 @@ test("handleAutoModerationMessage suppresses mentions when forwarding to modlog"
         fetch: async () => modlogChannel,
       },
     },
+    log: {
+      warn: () => undefined,
+    },
   };
 
   try {
@@ -75,6 +178,122 @@ test("handleAutoModerationMessage suppresses mentions when forwarding to modlog"
       (modlogPayloads[0] as { allowedMentions?: unknown }).allowedMentions,
       { parse: [] },
     );
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod records delete failure in notice and modlog and logs identifiers only", async () => {
+  const deleteError = new Error("Missing Permissions");
+  const harness = createViolationHarness({ deleteError, timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.warns.length, 1);
+    assert.equal(harness.warns[0]!.fields.err, deleteError);
+    assert.equal(harness.warns[0]!.fields.guildId, "guild-1");
+    assert.equal(harness.warns[0]!.fields.userId, "user-1");
+    assert.equal(harness.warns[0]!.fields.messageId, "message-1");
+    assert.deepEqual(Object.keys(harness.warns[0]!.fields).sort(), ["err", "guildId", "messageId", "userId"]);
+    assert.match(harness.noticePayloads[0]!, /自動削除に失敗/);
+    assert.match(harness.modlogPayloads[0]!, /削除: 失敗/);
+    assert.match(harness.modlogPayloads[0]!, /タイムアウト: 成功/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod records timeout failure in modlog and warns with identifiers", async () => {
+  const timeoutError = new Error("Missing Permissions");
+  const harness = createViolationHarness({ timeoutError, timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.warns.length, 1);
+    assert.equal(harness.warns[0]!.fields.err, timeoutError);
+    assert.equal(harness.warns[0]!.fields.guildId, "guild-1");
+    assert.equal(harness.warns[0]!.fields.userId, "user-1");
+    assert.equal(harness.warns[0]!.fields.messageId, "message-1");
+    assert.doesNotMatch(harness.noticePayloads[0]!, /自動削除に失敗/);
+    assert.match(harness.modlogPayloads[0]!, /削除: 成功/);
+    assert.match(harness.modlogPayloads[0]!, /タイムアウト: 失敗/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod reports timeout as not executed when member is not moderatable", async () => {
+  const harness = createViolationHarness({ moderatable: false, timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.getTimeoutCalls(), 0);
+    assert.equal(harness.warns.length, 0);
+    assert.match(harness.modlogPayloads[0]!, /削除: 成功/);
+    assert.match(harness.modlogPayloads[0]!, /権限が足りず未実施/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod records successful delete and timeout without warnings", async () => {
+  const harness = createViolationHarness({ timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.getTimeoutCalls(), 1);
+    assert.equal(harness.warns.length, 0);
+    assert.doesNotMatch(harness.noticePayloads[0]!, /自動削除に失敗/);
+    assert.match(harness.modlogPayloads[0]!, /削除: 成功/);
+    assert.match(harness.modlogPayloads[0]!, /タイムアウト: 成功/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod treats an already deleted message as not failed", async () => {
+  const unknownMessageError = Object.assign(new Error("Unknown Message"), { code: 10008 });
+  const harness = createViolationHarness({ deleteError: unknownMessageError, timeoutSec: 600 });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.warns.length, 0);
+    assert.doesNotMatch(harness.noticePayloads[0]!, /自動削除に失敗/);
+    assert.match(harness.modlogPayloads[0]!, /削除: 既に削除済み/);
+    assert.match(harness.modlogPayloads[0]!, /タイムアウト: 成功/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod warns when notice and modlog sends fail", async () => {
+  const noticeError = new Error("Missing Access");
+  const modlogError = new Error("Missing Access");
+  const harness = createViolationHarness({ timeoutSec: 0, noticeSendError: noticeError, modlogSendError: modlogError });
+
+  try {
+    const handled = await handleAutoModerationMessage(harness.message as never, harness.ctx as never);
+
+    assert.equal(handled, true);
+    assert.equal(harness.warns.length, 2);
+    assert.equal(harness.warns[0]!.fields.err, noticeError);
+    assert.equal(harness.warns[0]!.fields.guildId, "guild-1");
+    assert.equal(harness.warns[0]!.fields.userId, "user-1");
+    assert.equal(harness.warns[0]!.fields.messageId, "message-1");
+    assert.equal(harness.warns[1]!.fields.err, modlogError);
+    assert.equal(harness.warns[1]!.fields.guildId, "guild-1");
+    assert.equal(harness.warns[1]!.fields.userId, "user-1");
+    assert.equal(harness.warns[1]!.fields.messageId, "message-1");
   } finally {
     stopAutoModerationTimers();
   }
