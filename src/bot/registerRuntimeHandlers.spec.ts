@@ -371,6 +371,27 @@ test("Japanese runtime startup failure shuts down the lifecycle before propagati
   assert.equal(lifecycle.isClosed(), true);
 });
 
+test("Japanese worker startup failure is logged and runtime startup continues", async () => {
+  const errors: { error: unknown; message: string }[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => { throw new Error("lifecycle must stay open"); } },
+    client: { destroy: () => { throw new Error("lifecycle must stay open"); } },
+  });
+  const workerError = new Error("japanese worker unavailable");
+
+  await initializeJapaneseRuntime({
+    lifecycle,
+    initTokenizer: async () => undefined,
+    startWorker: async () => { throw workerError; },
+    logError: (error, message) => { errors.push({ error, message }); },
+  });
+
+  assert.equal(lifecycle.isClosed(), false);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0]?.error, workerError);
+  assert.match(errors[0]?.message ?? "", /worker/i);
+});
+
 test("YouTube cache maintenance starts in debug and production when either preview path is enabled", async () => {
   assert.equal(shouldStartYouTubeVideoCacheMaintenance({
     BOT_PROFILE: "production", YOUTUBE_PREVIEW_ENABLED: true, ADHD_WATCHER_ENABLED: false,
