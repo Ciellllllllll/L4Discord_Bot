@@ -225,3 +225,80 @@ test("user reply modal reports failure and allows retry when staff thread delive
     assert.equal(dmMessageEdited, 1);
   }
 });
+
+function asInteractionFake<T>(value: object): T {
+  return value as never;
+}
+
+test("non-staff users are rejected for close, approve, and reject interactions", async () => {
+  const ctx = asInteractionFake<Parameters<typeof routeModmailStaffAndUserInteractions>[1]>(
+    makeCtx({ id: TICKET_ID, status: "open", thread_id: "thread1", data: {} }),
+  );
+  const makeUnauthorizedInteraction = (customId: string, isModal = false) => {
+    const replies: string[] = [];
+    let modals = 0;
+    let deferred = 0;
+    return {
+      replies,
+      getModals: () => modals,
+      getDeferred: () => deferred,
+      interaction: asInteractionFake<Parameters<typeof routeModmailStaffAndUserInteractions>[0]>({
+        customId,
+        guildId: "guild1",
+        guild: { id: "guild1" },
+        user: { id: "regular-user" },
+        member: {
+          guild: {},
+          roles: { cache: new Map() },
+          permissions: { has: () => false },
+        },
+        channel: { id: "thread1", isThread: () => true },
+        message: { id: "message1", components: [] },
+        isButton: () => !isModal,
+        isModalSubmit: () => isModal,
+        showModal: async () => {
+          modals += 1;
+        },
+        deferUpdate: async () => {
+          deferred += 1;
+        },
+        deferReply: async () => {
+          deferred += 1;
+        },
+        reply: async (payload: { content: string }) => {
+          replies.push(payload.content);
+        },
+      }),
+    };
+  };
+
+  for (const [customId, isModal] of [
+    [`${MM_IDS.CLOSE_PREFIX}${TICKET_ID}`, false],
+    [`${MM_IDS.CLOSE_MODAL_PREFIX}${TICKET_ID}`, true],
+    [`${MM_IDS.APPROVE_PREFIX}${REPLY_ID}`, false],
+    [`${MM_IDS.REJECT_PREFIX}${REPLY_ID}`, false],
+  ] as const) {
+    const attempt = makeUnauthorizedInteraction(customId, isModal);
+    const handled = await routeModmailStaffAndUserInteractions(attempt.interaction, ctx);
+    assert.equal(handled, true);
+    assert.deepEqual(attempt.replies, ["権限がありません。"]);
+    assert.equal(attempt.getModals(), 0);
+    assert.equal(attempt.getDeferred(), 0);
+  }
+});
+
+test("user reply button rejects a user other than the ticket owner", async () => {
+  const { interaction, calls } = makeButton(`${MM_IDS.USER_REPLY_PREFIX}${TICKET_ID}.target-user.nonce9`);
+
+  const handled = await routeModmailStaffAndUserInteractions(
+    asInteractionFake<Parameters<typeof routeModmailStaffAndUserInteractions>[0]>(interaction),
+    asInteractionFake<Parameters<typeof routeModmailStaffAndUserInteractions>[1]>(makeCtx()),
+  );
+
+  assert.equal(handled, true);
+  assert.deepEqual(calls, {
+    modals: 0,
+    replies: ["このボタンは対象ユーザーのみ使えます。"],
+    edits: 0,
+  });
+});

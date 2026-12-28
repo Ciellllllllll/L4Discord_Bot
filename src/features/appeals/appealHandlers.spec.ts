@@ -302,3 +302,47 @@ test("appeal review rejects members without permission and already finished appe
   assert.deepEqual(finished.replies, ["この申請は既に approved です。"]);
   assert.deepEqual(finished.events, []);
 });
+
+function asAppealFake<T>(value: object): T {
+  return value as never;
+}
+
+test("appeal submit accepts and saves the appeal even when the review channel destination is missing", async () => {
+  const harness = createHarness();
+  harness.ctx.config.APPEAL_REVIEW_CHANNEL_ID = "";
+  const pendingId = createPending();
+  const interaction = createInteraction(harness, `${APPEAL_SUBMIT_PREFIX}${pendingId}`, "200");
+
+  await handleAppealSubmitModal(asAppealFake<ModalSubmitInteraction>(interaction), harness.ctx);
+
+  assert.equal(harness.row.appeal_reason, "申請理由");
+  assert.equal(harness.row.review_message_id, null);
+  assert.equal(harness.reviewPayloads.length, 0);
+  assert.deepEqual(harness.replies, [`異議申し立てを受け付けました。受付番号: ${harness.row.code}`]);
+  assert.equal(getPendingAppealStartContext(pendingId), undefined);
+  assert.ok(harness.events.includes("warn"));
+});
+
+test("appeal review still completes and updates the panel when the result DM cannot be delivered", async () => {
+  const harness = createHarness();
+  harness.client.users.fetch = async (userId?: string) => {
+    if (userId !== "200") {
+      throw new Error(`unexpected userId: ${String(userId)}`);
+    }
+    return {
+      id: "200",
+      username: "user",
+      globalName: "User",
+      send: async () => {
+        throw new Error("Cannot send messages to this user");
+      },
+    };
+  };
+  const interaction = createInteraction(harness, `${APPEAL_REVIEW_PREFIX}appeal-1|reject`, "900");
+
+  await handleAppealReviewButton(asAppealFake<ButtonInteraction>(interaction), harness.ctx);
+
+  assert.equal(harness.row.status, "rejected");
+  assert.ok(harness.events.includes("panel-edit"));
+  assert.deepEqual(harness.replies, ["申請 AP-TEST01 を rejected に更新しました。"]);
+});

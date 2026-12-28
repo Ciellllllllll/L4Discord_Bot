@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { PermissionFlagsBits } from "discord.js";
 import { handleAutoModerationMessage, stopAutoModerationTimers } from "./autoModerationMessage.js";
 
 type WarnCall = { fields: Record<string, unknown>; message: string };
@@ -456,4 +457,166 @@ test("AutoMod forgets spam records after their expiry", async (t) => {
   } finally {
     stopAutoModerationTimers();
   }
+});
+
+function asAutomodFake<T>(value: object): T {
+  return value as never;
+}
+
+test("AutoMod blocks external links with millisecond timeout and reason when linkBlock is enabled", async () => {
+  let deleteCalls = 0;
+  const timeoutCalls: Array<{ ms: number; reason: string }> = [];
+  const noticePayloads: string[] = [];
+  const modlogPayloads: string[] = [];
+
+  const modlogChannel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    send: async (payload: { content?: string }) => {
+      modlogPayloads.push(payload.content ?? "");
+      return null;
+    },
+  };
+
+  const message = asAutomodFake<Parameters<typeof handleAutoModerationMessage>[0]>({
+    id: "link-msg-1",
+    guild: { id: "guild-1" },
+    author: { bot: false, id: "user-link", tag: "user#0001", toString: () => "<@user-link>" },
+    member: {
+      moderatable: true,
+      permissions: { has: () => false },
+      timeout: async (ms: number, reason: string) => {
+        timeoutCalls.push({ ms, reason });
+      },
+    },
+    content: "こちらを見てください https://example.com/path",
+    delete: async () => {
+      deleteCalls += 1;
+    },
+    channel: {
+      isTextBased: () => true,
+      isDMBased: () => false,
+      send: async (payload: { content?: string }) => {
+        noticePayloads.push(payload.content ?? "");
+        return null;
+      },
+    },
+  });
+
+  const ctx = asAutomodFake<Parameters<typeof handleAutoModerationMessage>[1]>({
+    config: { GUILD_ID: "guild-1" },
+    automodDb: {
+      selectFrom: () => ({
+        selectAll: () => ({
+          where: () => ({
+            executeTakeFirst: async () => ({
+              guild_id: "guild-1",
+              data: {
+                enabled: true,
+                linkBlock: true,
+                inviteBlock: false,
+                spamBlock: false,
+                spamThreshold: 5,
+                spamWindowSec: 10,
+                timeoutSec: 300,
+                modlogChannelId: "1234567890",
+              },
+              updated_at: "2026-01-01T00:00:00.000Z",
+            }),
+          }),
+        }),
+      }),
+    },
+    client: {
+      channels: {
+        cache: new Map([["1234567890", modlogChannel]]),
+        fetch: async (id: string) => (id === "1234567890" ? modlogChannel : null),
+      },
+    },
+    log: { warn: () => undefined },
+  });
+
+  try {
+    const handled = await handleAutoModerationMessage(message, ctx);
+
+    assert.equal(handled, true);
+    assert.equal(deleteCalls, 1);
+    assert.deepEqual(timeoutCalls, [{ ms: 300_000, reason: "External link blocked by AutoMod" }]);
+    assert.match(noticePayloads[0]!, /External link blocked by AutoMod/);
+    assert.match(modlogPayloads[0]!, /External link blocked by AutoMod/);
+    assert.match(modlogPayloads[0]!, /削除: 成功/);
+    assert.match(modlogPayloads[0]!, /タイムアウト: 成功/);
+  } finally {
+    stopAutoModerationTimers();
+  }
+});
+
+test("AutoMod ignores excluded authors, disabled settings, non-target guilds, and clean messages", async () => {
+  const runCase = async (options: {
+    guildId?: string | null;
+    isBot?: boolean;
+    hasManageMessages?: boolean;
+    enabled?: boolean;
+    content?: string;
+  }) => {
+    let deleteCalls = 0;
+    const message = asAutomodFake<Parameters<typeof handleAutoModerationMessage>[0]>({
+      id: "msg-clean",
+      guild: options.guildId === null ? null : { id: options.guildId ?? "guild-1" },
+      author: {
+        bot: options.isBot ?? false,
+        id: "user-clean",
+        tag: "user#0001",
+        toString: () => "<@user-clean>",
+      },
+      member: {
+        moderatable: true,
+        permissions: {
+          has: (flag: bigint) => Boolean(options.hasManageMessages) && flag === PermissionFlagsBits.ManageMessages,
+        },
+        timeout: async () => undefined,
+      },
+      content: options.content ?? "discord.gg/test-invite https://example.com",
+      delete: async () => {
+        deleteCalls += 1;
+      },
+      channel: { isTextBased: () => true, isDMBased: () => false, send: async () => null },
+    });
+    const ctx = asAutomodFake<Parameters<typeof handleAutoModerationMessage>[1]>({
+      config: { GUILD_ID: "guild-1" },
+      automodDb: {
+        selectFrom: () => ({
+          selectAll: () => ({
+            where: () => ({
+              executeTakeFirst: async () => ({
+                guild_id: "guild-1",
+                data: {
+                  enabled: options.enabled ?? true,
+                  linkBlock: true,
+                  inviteBlock: true,
+                  spamBlock: false,
+                  spamThreshold: 5,
+                  spamWindowSec: 10,
+                  timeoutSec: 600,
+                  modlogChannelId: "",
+                },
+                updated_at: "2026-01-01T00:00:00.000Z",
+              }),
+            }),
+          }),
+        }),
+      },
+      client: { channels: { cache: new Map(), fetch: async () => null } },
+      log: { warn: () => undefined },
+    });
+    const handled = await handleAutoModerationMessage(message, ctx);
+    return { handled, deleteCalls };
+  };
+
+  assert.deepEqual(await runCase({ hasManageMessages: true }), { handled: false, deleteCalls: 0 });
+  assert.deepEqual(await runCase({ isBot: true }), { handled: false, deleteCalls: 0 });
+  assert.deepEqual(await runCase({ guildId: "other-guild" }), { handled: false, deleteCalls: 0 });
+  assert.deepEqual(await runCase({ guildId: null }), { handled: false, deleteCalls: 0 });
+  assert.deepEqual(await runCase({ enabled: false }), { handled: false, deleteCalls: 0 });
+  assert.deepEqual(await runCase({ content: "普通の会話メッセージです" }), { handled: false, deleteCalls: 0 });
 });

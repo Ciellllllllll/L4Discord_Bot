@@ -45,7 +45,7 @@ TypeScript と discord.js で書いた Discord Bot。設定と利用履歴は Po
 |---|---|
 | 依存の導入 | `mise exec -- npm ci` |
 | 型の検査 | `mise exec -- npm run typecheck` |
-| ESLint とモジュール境界の検査 | `mise exec -- npm run lint` |
+| ESLint、モジュール境界、悪化防止（`scripts/check-ratchet.mjs`）の検査 | `mise exec -- npm run lint` |
 | ビルド（`dist/` へ出力） | `mise exec -- npm run build` |
 | 全テスト（Docker が必要） | `mise exec -- npm test` |
 | 1つのテストだけ実行 | `mise exec -- node --import tsx --test src/features/<機能名>/<ファイル名>.spec.ts` |
