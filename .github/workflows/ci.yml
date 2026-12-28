@@ -118,6 +118,7 @@ jobs:
           npm run build > /tmp/build.log 2>&1 & pid_build=$!
           bash scripts/postgres-backup.spec.sh > /tmp/pg-backup.log 2>&1 & pid_pg=$!
           bash scripts/app-data-backup.spec.sh > /tmp/app-backup.log 2>&1 & pid_app=$!
+          bash scripts/offsite-copy.spec.sh > /tmp/offsite-copy.log 2>&1 & pid_offsite=$!
           bash scripts/alerts.spec.sh > /tmp/alerts.log 2>&1 & pid_alerts=$!
 
           status=0
@@ -140,6 +141,10 @@ jobs:
           wait "$pid_app" || status=$?
           echo "=== App data backup script ==="
           cat /tmp/app-backup.log
+
+          wait "$pid_offsite" || status=$?
+          echo "=== Offsite copy script ==="
+          cat /tmp/offsite-copy.log
 
           wait "$pid_alerts" || status=$?
           echo "=== Alert scripts ==="

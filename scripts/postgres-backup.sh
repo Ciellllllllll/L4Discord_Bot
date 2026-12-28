@@ -120,3 +120,8 @@ printf 'postgres backup: created %s\n' "$final_dir"
 if [[ $retention_warning == true ]]; then
   printf 'postgres backup: warning: retention cleanup needs attention\n' >&2
 fi
+
+if [[ -n ${OFFSITE_RCLONE_REMOTE:-} ]]; then
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  bash "$script_dir/offsite-copy.sh" postgres "$final_dir"
+fi
