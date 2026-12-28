@@ -5,7 +5,7 @@ import type { Kysely } from "kysely";
 import type pino from "pino";
 import type { Database } from "../../core/db/types.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
+import { updateGuildSettingsData } from "../../core/guildSettings.js";
 import { isAdmin } from "../../core/permission.js";
 
 // タイトルは「ログ対象切り替え」（Embed 見出しとして大きく表示）。チャンネル・実行者は <#…> / <@…> でリンク表示。括弧は使わない
@@ -34,13 +34,17 @@ export async function toggleMessageLogExcludedForChannel(
   guildId: string,
   channelId: string,
 ): Promise<{ nowExcluded: boolean }> {
-  const settings = await getGuildSettingsData(db, guildId);
-  const prev = [...(settings.message_log_excluded_channel_ids ?? [])];
-  const next = [...prev];
-  const idx = next.indexOf(channelId);
-  if (idx >= 0) next.splice(idx, 1);
-  else next.push(channelId);
-  await upsertGuildSettingsData(db, guildId, { message_log_excluded_channel_ids: next });
+  const saved = await updateGuildSettingsData(db, guildId, (current) => {
+    const next = [...(current.message_log_excluded_channel_ids ?? [])];
+    const idx = next.indexOf(channelId);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(channelId);
+    }
+    return { message_log_excluded_channel_ids: next };
+  });
+  const next = saved.message_log_excluded_channel_ids ?? [];
   return { nowExcluded: next.includes(channelId) };
 }
 

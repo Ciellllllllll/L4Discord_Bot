@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Kysely } from "kysely";
 import type { Database } from "../../core/db/types.js";
-import { handleNologPrefixCommand } from "./messageLogNolog.js";
+import { handleNologPrefixCommand, toggleMessageLogExcludedForChannel } from "./messageLogNolog.js";
 
 function createFakeGuildSettingsDb(initialData?: Record<string, unknown>) {
   let row: { data: Record<string, unknown>; revision: number } | undefined = initialData
     ? { data: { ...initialData }, revision: 1 }
     : undefined;
   let writeCount = 0;
+
+  const cloneData = (data: Record<string, unknown>): Record<string, unknown> =>
+    JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
 
   const selectFrom = () => {
     let selectMode: "all" | "revision" = "all";
@@ -26,55 +29,74 @@ function createFakeGuildSettingsDb(initialData?: Record<string, unknown>) {
         if (!row) {
           return undefined;
         }
+        const data = cloneData(row.data);
         return selectMode === "revision"
-          ? { data: row.data, revision: row.revision }
-          : { data: row.data };
+          ? { data, revision: row.revision }
+          : { data };
       },
     };
     return query;
   };
 
-  let insertValues: { data?: unknown } = {};
-  const insertQuery = {
-    values: (values: { data?: unknown }) => {
-      insertValues = values;
-      return insertQuery;
-    },
-    onConflict: () => insertQuery,
-    executeTakeFirst: async () => {
-      writeCount += 1;
-      const parsed = typeof insertValues.data === "string"
-        ? (JSON.parse(insertValues.data) as Record<string, unknown>)
-        : ((insertValues.data as Record<string, unknown>) ?? {});
-      row = { data: parsed, revision: 1 };
-      return { numInsertedOrUpdatedRows: 1 };
-    },
+  const insertInto = () => {
+    let insertValues: { data?: unknown } = {};
+    const insertQuery = {
+      values: (values: { data?: unknown }) => {
+        insertValues = values;
+        return insertQuery;
+      },
+      onConflict: () => insertQuery,
+      executeTakeFirst: async () => {
+        if (row) {
+          return { numInsertedOrUpdatedRows: 0 };
+        }
+        writeCount += 1;
+        const parsed = typeof insertValues.data === "string"
+          ? (JSON.parse(insertValues.data) as Record<string, unknown>)
+          : ((insertValues.data as Record<string, unknown>) ?? {});
+        row = { data: parsed, revision: 1 };
+        return { numInsertedOrUpdatedRows: 1 };
+      },
+    };
+    return insertQuery;
   };
 
-  let updateValues: { data?: unknown; revision?: number } = {};
-  const updateQuery = {
-    set: (values: { data?: unknown; revision?: number }) => {
-      updateValues = values;
-      return updateQuery;
-    },
-    where: () => updateQuery,
-    executeTakeFirst: async () => {
-      if (!row) {
-        return { numUpdatedRows: 0 };
-      }
-      writeCount += 1;
-      const parsed = typeof updateValues.data === "string"
-        ? (JSON.parse(updateValues.data) as Record<string, unknown>)
-        : ((updateValues.data as Record<string, unknown>) ?? {});
-      row = { data: parsed, revision: updateValues.revision ?? row.revision };
-      return { numUpdatedRows: 1 };
-    },
+  const updateTable = () => {
+    let updateValues: { data?: unknown; revision?: number } = {};
+    let expectedRevision: number | undefined;
+    const updateQuery = {
+      set: (values: { data?: unknown; revision?: number }) => {
+        updateValues = values;
+        return updateQuery;
+      },
+      where: (column: string, _operator: string, value: unknown) => {
+        if (column === "revision") {
+          expectedRevision = value as number;
+        }
+        return updateQuery;
+      },
+      executeTakeFirst: async () => {
+        if (!row) {
+          return { numUpdatedRows: 0 };
+        }
+        if (expectedRevision !== undefined && expectedRevision !== row.revision) {
+          return { numUpdatedRows: 0 };
+        }
+        writeCount += 1;
+        const parsed = typeof updateValues.data === "string"
+          ? (JSON.parse(updateValues.data) as Record<string, unknown>)
+          : ((updateValues.data as Record<string, unknown>) ?? {});
+        row = { data: parsed, revision: updateValues.revision ?? row.revision };
+        return { numUpdatedRows: 1 };
+      },
+    };
+    return updateQuery;
   };
 
   const db = {
     selectFrom,
-    insertInto: () => insertQuery,
-    updateTable: () => updateQuery,
+    insertInto,
+    updateTable,
   } as unknown as Kysely<Database>;
 
   return {
@@ -180,6 +202,21 @@ test("handleNologPrefixCommand denies non-admin caller without updating settings
   ]);
   assert.equal(sentPayloads.length, 0);
   assert.equal(getWriteCount(), 0);
+});
+
+test("toggleMessageLogExcludedForChannel keeps both channels when two toggles run concurrently", async () => {
+  const fakeDb = createFakeGuildSettingsDb({ message_log_excluded_channel_ids: ["channel-0"] });
+
+  const [first, second] = await Promise.all([
+    toggleMessageLogExcludedForChannel(fakeDb.db, "guild-1", "channel-1"),
+    toggleMessageLogExcludedForChannel(fakeDb.db, "guild-1", "channel-2"),
+  ]);
+
+  assert.equal(first.nowExcluded, true);
+  assert.equal(second.nowExcluded, true);
+  const saved = fakeDb.getData();
+  const ids = (saved?.message_log_excluded_channel_ids as string[]).slice().sort();
+  assert.deepEqual(ids, ["channel-0", "channel-1", "channel-2"]);
 });
 
 test("handleNologPrefixCommand toggles exclusion, sends card with allowedMentions, and deletes message", async () => {

@@ -138,19 +138,24 @@ function parseSettingsObject(value: unknown): Record<string, unknown> {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 }
 
-export async function upsertGuildSettingsData(
+// guild_settings の現在値からパッチを作り、最新の行へ保存する。
+// computePatch は revision が競合するたびに最新の行を読んで呼び直すので、引数を変更せず、
+// 副作用を持たない純粋な関数にすること。保存した設定を返す。
+export async function updateGuildSettingsData(
   db: Kysely<Database>,
   guildId: string,
-  patch: Partial<GuildSettingsData>,
-): Promise<void> {
+  computePatch: (current: Readonly<GuildSettingsData>) => Partial<GuildSettingsData>,
+): Promise<GuildSettingsData> {
   const maxAttempts = 5;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    // キャッシュではなく DB の最新行を読み、現在値に依存する更新の計算に使う。
     const existing = await db
       .selectFrom("guild_settings")
       .select(["data", "revision"])
       .where("guild_id", "=", guildId)
       .executeTakeFirst();
-    const next = { ...parseSettingsObject(existing?.data), ...patch };
+    const current = parseSettingsObject(existing?.data) as GuildSettingsData;
+    const next = { ...current, ...computePatch(current) };
     const now = nowIso();
     if (!existing) {
       const inserted = await db
@@ -165,7 +170,7 @@ export async function upsertGuildSettingsData(
         .executeTakeFirst();
       if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 1) {
         invalidateGuildSettingsCache(db, guildId);
-        return;
+        return next;
       }
       continue;
     }
@@ -181,8 +186,17 @@ export async function upsertGuildSettingsData(
       .executeTakeFirst();
     if (Number(updated.numUpdatedRows ?? 0) === 1) {
       invalidateGuildSettingsCache(db, guildId);
-      return;
+      return next;
     }
   }
   throw new Error(`guild settings concurrent update retry exhausted for guild ${guildId}`);
+}
+
+// 現在の値に依存しない固定の値を保存する。現在値から計算する更新は updateGuildSettingsData を使う。
+export async function upsertGuildSettingsData(
+  db: Kysely<Database>,
+  guildId: string,
+  patch: Partial<GuildSettingsData>,
+): Promise<void> {
+  await updateGuildSettingsData(db, guildId, () => patch);
 }

@@ -1,6 +1,6 @@
 import type { Guild } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
+import { getGuildSettingsData, updateGuildSettingsData } from "../../core/guildSettings.js";
 import { reconcileReactionRoleEntriesOnly, reconcileReactionRoleAdminPanel } from "../reactionRoles/reactionRoleService.js";
 import { buildMessageLogPanelPayload, messageLogPanelMessageMatches } from "./adminPanelsPayload.js";
 import {
@@ -220,16 +220,18 @@ export async function savePanelChannelsAndReconcile(
   vcChannelId: string,
   modmailChannelId: string,
 ): Promise<void> {
-  const cur = await getGuildSettingsData(ctx.db, guildId);
-  const { ui_destinations: _legacyUi, ...rest } = cur as typeof cur & { ui_destinations?: unknown };
-  void _legacyUi;
-  await upsertGuildSettingsData(ctx.db, guildId, {
-    ...rest,
-    panel_channels: {
-      admin_channel_id: adminChannelId,
-      vc_channel_id: vcChannelId,
-      modmail_channel_id: modmailChannelId,
-    },
+  await updateGuildSettingsData(ctx.db, guildId, (current) => {
+    const { ui_destinations: _legacyUi, ...rest } =
+      current as typeof current & { ui_destinations?: unknown };
+    void _legacyUi;
+    return {
+      ...rest,
+      panel_channels: {
+        admin_channel_id: adminChannelId,
+        vc_channel_id: vcChannelId,
+        modmail_channel_id: modmailChannelId,
+      },
+    };
   });
 
   await resetPanelMessagesAndReconcile(ctx, guildId);

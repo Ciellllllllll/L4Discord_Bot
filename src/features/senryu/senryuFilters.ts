@@ -1,7 +1,7 @@
 // 川柳検出をスキップするチャンネル（権限不足時の自動ミュート等）
 
 import type { Kysely } from "kysely";
-import { getGuildSettingsData, upsertGuildSettingsData } from "../../core/guildSettings.js";
+import { updateGuildSettingsData } from "../../core/guildSettings.js";
 import type { Database } from "../../core/db/types.js";
 
 const mutedChannelIds = new Set<string>();
@@ -29,10 +29,10 @@ export async function muteChannelForSenryuPersisted(
   channelId: string,
 ): Promise<string[]> {
   muteChannelForSenryu(channelId);
-  const settings = await getGuildSettingsData(db, guildId);
-  const ids = new Set(normalizeChannelIds(settings.senryu_muted_channel_ids));
-  ids.add(channelId);
-  const next = [...ids];
-  await upsertGuildSettingsData(db, guildId, { senryu_muted_channel_ids: next });
-  return next;
+  const saved = await updateGuildSettingsData(db, guildId, (current) => {
+    const ids = new Set(normalizeChannelIds(current.senryu_muted_channel_ids));
+    ids.add(channelId);
+    return { senryu_muted_channel_ids: [...ids] };
+  });
+  return normalizeChannelIds(saved.senryu_muted_channel_ids);
 }

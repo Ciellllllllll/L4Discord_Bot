@@ -5,6 +5,7 @@ import type { Database } from "./db/types.js";
 import {
   GUILD_SETTINGS_CACHE_TTL_MS,
   getGuildSettingsData,
+  updateGuildSettingsData,
   upsertGuildSettingsData,
 } from "./guildSettings.js";
 
@@ -16,9 +17,14 @@ type StoredRow = {
 type FakeGuildSettingsDb = {
   db: Kysely<Database>;
   readonly selectAllCount: number;
+  readonly revisionSelectCount: number;
   setData: (data: unknown) => void;
   failNextSelectAll: (count?: number) => void;
   holdNextSelectAll: () => () => void;
+};
+
+type FakeGuildSettingsDbOptions = {
+  failAllUpdates?: boolean;
 };
 
 function normalizeStoredData(value: unknown): unknown {
@@ -28,10 +34,22 @@ function normalizeStoredData(value: unknown): unknown {
   return value;
 }
 
-function createFakeDb(initialData?: unknown): FakeGuildSettingsDb {
+function cloneStoredData(value: unknown): unknown {
+  if (value === undefined) {
+    return undefined;
+  }
+  return JSON.parse(JSON.stringify(value)) as unknown;
+}
+
+function createFakeDb(
+  initialData?: unknown,
+  options: FakeGuildSettingsDbOptions = {},
+): FakeGuildSettingsDb {
   let row: StoredRow | undefined =
     initialData === undefined ? undefined : { data: initialData, revision: 1 };
+  const failAllUpdates = options.failAllUpdates ?? false;
   let selectAllCount = 0;
+  let revisionSelectCount = 0;
   let failSelectAllCount = 0;
   let holdGate: Promise<void> | undefined;
 
@@ -49,13 +67,14 @@ function createFakeDb(initialData?: unknown): FakeGuildSettingsDb {
       where: () => query,
       executeTakeFirst: async () => {
         if (selectMode === "revision") {
+          revisionSelectCount += 1;
           if (!row) {
             return undefined;
           }
-          return { data: row.data, revision: row.revision };
+          return { data: cloneStoredData(row.data), revision: row.revision };
         }
         selectAllCount += 1;
-        const snapshot = row ? { data: row.data } : undefined;
+        const snapshot = row ? { data: cloneStoredData(row.data) } : undefined;
         const gate = holdGate;
         holdGate = undefined;
         if (gate) {
@@ -71,54 +90,73 @@ function createFakeDb(initialData?: unknown): FakeGuildSettingsDb {
     return query;
   };
 
-  let insertValues: { data?: unknown } = {};
-  const insertQuery = {
-    values: (values: { data?: unknown }) => {
-      insertValues = values;
-      return insertQuery;
-    },
-    onConflict: () => insertQuery,
-    executeTakeFirst: async () => {
-      if (row) {
-        return { numInsertedOrUpdatedRows: 0 };
-      }
-      row = {
-        data: normalizeStoredData(insertValues.data),
-        revision: 1,
-      };
-      return { numInsertedOrUpdatedRows: 1 };
-    },
+  const insertInto = () => {
+    let insertValues: { data?: unknown } = {};
+    const insertQuery = {
+      values: (values: { data?: unknown }) => {
+        insertValues = values;
+        return insertQuery;
+      },
+      onConflict: () => insertQuery,
+      executeTakeFirst: async () => {
+        if (row) {
+          return { numInsertedOrUpdatedRows: 0 };
+        }
+        row = {
+          data: normalizeStoredData(insertValues.data),
+          revision: 1,
+        };
+        return { numInsertedOrUpdatedRows: 1 };
+      },
+    };
+    return insertQuery;
   };
 
-  let updateValues: { data?: unknown; revision?: number } = {};
-  const updateQuery = {
-    set: (values: { data?: unknown; revision?: number }) => {
-      updateValues = values;
-      return updateQuery;
-    },
-    where: () => updateQuery,
-    executeTakeFirst: async () => {
-      if (!row) {
-        return { numUpdatedRows: 0 };
-      }
-      row = {
-        data: normalizeStoredData(updateValues.data),
-        revision: updateValues.revision ?? row.revision,
-      };
-      return { numUpdatedRows: 1 };
-    },
+  const updateTable = () => {
+    let updateValues: { data?: unknown; revision?: number } = {};
+    let expectedRevision: number | undefined;
+    const updateQuery = {
+      set: (values: { data?: unknown; revision?: number }) => {
+        updateValues = values;
+        return updateQuery;
+      },
+      where: (column: string, _operator: string, value: unknown) => {
+        if (column === "revision") {
+          expectedRevision = value as number;
+        }
+        return updateQuery;
+      },
+      executeTakeFirst: async () => {
+        if (!row) {
+          return { numUpdatedRows: 0 };
+        }
+        const isConflict = expectedRevision !== undefined && expectedRevision !== row.revision;
+        if (failAllUpdates || isConflict) {
+          return { numUpdatedRows: 0 };
+        }
+        row = {
+          data: normalizeStoredData(updateValues.data),
+          revision: updateValues.revision ?? row.revision,
+        };
+        return { numUpdatedRows: 1 };
+      },
+    };
+    return updateQuery;
   };
 
   const db = {
     selectFrom,
-    insertInto: () => insertQuery,
-    updateTable: () => updateQuery,
+    insertInto,
+    updateTable,
   } as unknown as Kysely<Database>;
 
   return {
     db,
     get selectAllCount() {
       return selectAllCount;
+    },
+    get revisionSelectCount() {
+      return revisionSelectCount;
     },
     setData: (data: unknown) => {
       row = { data, revision: (row?.revision ?? 0) + 1 };
@@ -309,4 +347,54 @@ test("getGuildSettingsData returns a frozen empty object when no row exists", as
 
   assert.deepEqual(result, {});
   assert.equal(Object.isFrozen(result), true);
+});
+
+test("updateGuildSettingsData keeps both concurrent updates by recomputing on conflict", async () => {
+  const fake = createFakeDb({ cold_keywords: ["base"] });
+
+  await Promise.all([
+    updateGuildSettingsData(fake.db, "guild-update-concurrent", (current) => ({
+      cold_keywords: [...(current.cold_keywords ?? []), "one"],
+    })),
+    updateGuildSettingsData(fake.db, "guild-update-concurrent", (current) => ({
+      cold_keywords: [...(current.cold_keywords ?? []), "two"],
+    })),
+  ]);
+
+  const saved = await getGuildSettingsData(fake.db, "guild-update-concurrent");
+  assert.equal(saved.cold_keywords?.length, 3);
+  assert.deepEqual([...(saved.cold_keywords ?? [])].sort(), ["base", "one", "two"]);
+  assert.equal(fake.revisionSelectCount, 3);
+});
+
+test("updateGuildSettingsData computes from the database row instead of cached settings", async () => {
+  const fake = createFakeDb({ cold_keywords: ["base"] });
+  const cached = await getGuildSettingsData(fake.db, "guild-update-ignore-cache");
+  assert.deepEqual(cached.cold_keywords, ["base"]);
+
+  fake.setData({ cold_keywords: ["base", "external"] });
+  await updateGuildSettingsData(fake.db, "guild-update-ignore-cache", (current) => ({
+    cold_keywords: [...(current.cold_keywords ?? []), "local"],
+  }));
+
+  const saved = await getGuildSettingsData(fake.db, "guild-update-ignore-cache");
+  assert.deepEqual(saved.cold_keywords, ["base", "external", "local"]);
+});
+
+test("updateGuildSettingsData throws after the retry limit when updates keep conflicting", async () => {
+  const fake = createFakeDb({ cold_keywords: ["base"] }, { failAllUpdates: true });
+  let computeCalls = 0;
+
+  await assert.rejects(
+    updateGuildSettingsData(fake.db, "guild-update-exhausted", (current) => {
+      computeCalls += 1;
+      return { cold_keywords: [...(current.cold_keywords ?? []), `attempt-${computeCalls}`] };
+    }),
+    /guild settings concurrent update retry exhausted/,
+  );
+
+  assert.equal(computeCalls, 5);
+  assert.equal(fake.revisionSelectCount, 5);
+  const saved = await getGuildSettingsData(fake.db, "guild-update-exhausted");
+  assert.deepEqual(saved.cold_keywords, ["base"]);
 });
