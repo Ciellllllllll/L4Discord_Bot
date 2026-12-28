@@ -129,11 +129,10 @@ export async function handleChangePromptModalSubmit(
 
   try {
     const svc = new AiQueryService(ctx);
-    svc.replaceUserPromptFromChangePromptCommand(interaction.user.id, interaction.user.username, finalText);
-    const rel = ctx.config.USER_PROMPT_DIR;
+    await svc.replaceUserPromptFromChangePromptCommand(interaction.user.id, finalText);
     ctx.log.info(
-      { userId: interaction.user.id, userPromptDir: rel },
-      "change_prompt: user prompt file replaced",
+      { userId: interaction.user.id },
+      "change_prompt: user prompt replaced",
     );
     await interaction
       .editReply({

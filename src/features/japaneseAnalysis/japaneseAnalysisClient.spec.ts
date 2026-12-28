@@ -57,6 +57,16 @@ async function run(): Promise<void> {
   assert.equal(timeout.ok, false);
   assert.equal(timeout.ok ? "" : timeout.reason, "timeout");
 
+  const unreachable = await analyzeMorph("x", {
+    baseUrl: "http://127.0.0.1:8787",
+    timeoutMs: 100,
+    fetchImpl: async () => {
+      throw new Error("connect ECONNREFUSED");
+    },
+  });
+  assert.equal(unreachable.ok, false);
+  assert.equal(unreachable.ok ? "" : unreachable.reason, "unreachable");
+
   const health = await checkJapaneseWorkerHealth({
     baseUrl: "http://127.0.0.1:8787",
     timeoutMs: 100,
