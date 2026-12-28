@@ -17,8 +17,8 @@ import {
   VC_OPEN_MODAL_ID,
   VC_RENAME_BUTTON_ID,
 } from "./vcCreatorUi.js";
-import { runNologToggleAndBuildEmbed, trySendNologEmbedInChannel } from "../messageLog/messageLogNolog.js";
 import { buildVcNameModal, buildVcRenameModal } from "./vcCreatorPanel.js";
+import { excludeTemporaryVcFromLog } from "./vcLogExclusion.js";
 import { vcCreatorErrText, vcRenameErrText } from "./vcTemporaryChannelManager.js";
 
 // VcInteraction が使う依存。
@@ -161,15 +161,7 @@ export async function handleVcCreateModal(
   await interaction
     .editReply({ content: `VC ${result.name} を作成しました` })
     .catch((err) => ctx.log.warn({ err, channelId: result.channelId }, "temporary VC create reply failed"));
-  const botId = ctx.client.user?.id;
-  if (botId) {
-    // チャンネルの取得より先にログ除外を確定させ、取得失敗でも除外が残るようにする。
-    const nologEmbed = await runNologToggleAndBuildEmbed(ctx.db, guild.id, result.channelId, botId);
-    const created = await guild.channels.fetch(result.channelId).catch(() => null);
-    if (created) {
-      await trySendNologEmbedInChannel(created, nologEmbed, ctx.log, botId);
-    }
-  }
+  await excludeTemporaryVcFromLog(ctx, guild, result.channelId);
   return true;
 }
 

@@ -7,6 +7,7 @@ import {
 import type { CoreDeps } from "../../core/deps.js";
 import { TtlStore } from "../../core/ttlStore.js";
 import type { VcRankingRepository, VcRankPeriod } from "../../adapters/legacyDb/vcRankingRepository.js";
+import { excludeTemporaryVcFromLog } from "../vc/vcLogExclusion.js";
 import { vcCreatorErrText, type VcTemporaryChannelManager } from "../vc/vcTemporaryChannelManager.js";
 
 const ALLOWED_ACTIONS = new Set(["create_vc", "vc_ranking"]);
@@ -77,7 +78,7 @@ export type AiCommandExecResult = {
 
 // AI コマンド実行が使う依存。aiRouter は使わない。
 type AiCommandExecutionDeps =
-  & Pick<CoreDeps, "config" | "log">
+  & Pick<CoreDeps, "config" | "db" | "log" | "client">
   & { vcTemp: VcTemporaryChannelManager; vcRanking: VcRankingRepository };
 
 export async function runAiSlashCommand(ctx: AiCommandExecutionDeps, params: {
@@ -131,6 +132,7 @@ export async function runAiSlashCommand(ctx: AiCommandExecutionDeps, params: {
         creatorTag: userTag,
       });
       if (out.ok) {
+        await excludeTemporaryVcFromLog(ctx, guild, out.channelId);
         return {
           ok: true,
           userMessage: `ボイスチャンネル「${out.name}」を作成しました。 <#${out.channelId}>`,

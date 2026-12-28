@@ -1,0 +1,14 @@
+[Unit]
+Description=L4 Discord bot health check
+After=docker.service
+OnFailure=l4-failure-notify@%n.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStart=/usr/local/sbin/l4-bot-health-check
+StateDirectory=l4-bot-health-check
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

@@ -4,8 +4,28 @@ import { runAiSlashCommand } from "./aiCommandExecution.js";
 
 type CreateVcOptions = { name: string; creatorUserId: string; creatorTag: string };
 
-function createContext(calls: CreateVcOptions[], rateLimit = 10) {
+// ログ除外の保存内容だけを記録する、サーバー設定の偽の DB。
+function createGuildSettingsDb(savedSettings: string[]) {
+  const selectQuery = {
+    select: () => selectQuery,
+    where: () => selectQuery,
+    executeTakeFirst: async () => undefined,
+  };
+  const insertQuery = {
+    values: (row: unknown) => {
+      savedSettings.push(JSON.stringify(row));
+      return insertQuery;
+    },
+    onConflict: () => insertQuery,
+    executeTakeFirst: async () => ({ numInsertedOrUpdatedRows: 1 }),
+  };
+  return { selectFrom: () => selectQuery, insertInto: () => insertQuery };
+}
+
+function createContext(calls: CreateVcOptions[], rateLimit = 10, savedSettings: string[] = []) {
   return {
+    db: createGuildSettingsDb(savedSettings),
+    client: { user: { id: "bot-1" } },
     config: { AI_COMMAND_EXECUTION_ENABLED: true, AI_ACTION_RATE_LIMIT: rateLimit },
     log: { warn: () => {} },
     vcTemp: {
@@ -20,7 +40,7 @@ function createContext(calls: CreateVcOptions[], rateLimit = 10) {
 
 function createParams(userId: string, args: Record<string, unknown>) {
   return {
-    guild: { id: "guild-1" } as never,
+    guild: { id: "guild-1", channels: { fetch: async () => null } } as never,
     channel: {} as never,
     member: null,
     userId,
@@ -38,6 +58,17 @@ void test("create_vc は genre が無くても名前だけで VC を作成でき
   assert.equal(result.ok, true);
   assert.match(result.userMessage, /雑談部屋/);
   assert.deepEqual(calls, [{ name: "雑談部屋", creatorUserId: "user-no-genre", creatorTag: "user-no-genre" }]);
+});
+
+void test("create_vc で作った VC はメッセージログの対象外になる", async () => {
+  const savedSettings: string[] = [];
+  const result = await runAiSlashCommand(
+    createContext([], 10, savedSettings) as never,
+    createParams("user-log-exclusion", { name: "雑談部屋" }),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(savedSettings.length, 1);
+  assert.match(savedSettings[0] ?? "", /message_log_excluded_channel_ids.*vc-1/);
 });
 
 void test("create_vc は AI が返した genre を無視して VC を作成できる", async () => {
