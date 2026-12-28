@@ -77,7 +77,7 @@ export async function handleShowPromptApplyButton(interaction: ButtonInteraction
   }
 
   const svc = new AiQueryService(ctx);
-  svc.replaceUserPromptFromChangePromptCommand(interaction.user.id, interaction.user.username, prompt);
+  await svc.replaceUserPromptFromChangePromptCommand(interaction.user.id, prompt);
   await interaction.reply({ content: "このプロンプトをあなたの /q に適用しました。", flags: MessageFlags.Ephemeral });
   return true;
 }

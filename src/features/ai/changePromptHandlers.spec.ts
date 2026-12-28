@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MessageFlags } from "discord.js";
+import { createInMemoryAiUserPromptDb } from "../../test/inMemoryAiUserPromptDb.js";
 import { handleChangePromptModalSubmit } from "./changePromptHandlers.js";
+import { UserPromptStore } from "./userPromptStore.js";
 import {
   CHANGE_PROMPT_FILE_ID,
   CHANGE_PROMPT_MODAL_ID,
@@ -64,13 +66,14 @@ function makeInteraction(options: { text?: string; attachment?: TestAttachment |
   return { interaction, calls };
 }
 
-function makeCtx(root: string) {
+function makeCtx(root: string, db = createInMemoryAiUserPromptDb().db) {
   return {
     config: {
       GUILD_ID: "guild",
       USER_PROMPT_DIR: root,
       PROMPT_FILE_PATH: join(root, "base.txt"),
     },
+    db,
     log: { warn: () => undefined, info: () => undefined, error: () => undefined },
     aiHistoryDb: {},
   } as never;
@@ -105,7 +108,8 @@ void test("handleChangePromptModalSubmit defers before a slow attachment downloa
     const { interaction, calls } = makeInteraction({
       attachment: { name: "notes.txt", size: 11, url: "https://example.test/notes.txt" },
     });
-    const ctx = makeCtx(root);
+    const memory = createInMemoryAiUserPromptDb();
+    const ctx = makeCtx(root, memory.db);
 
     const pending = handleChangePromptModalSubmit(interaction as never, ctx);
     await fetchStarted;
@@ -119,7 +123,8 @@ void test("handleChangePromptModalSubmit defers before a slow attachment downloa
     assert.equal(calls.reply.length, 0);
     assert.equal(calls.editReply.length, 1);
     assert.match((calls.editReply[0] as { content: string }).content, /自分用プロンプトを更新しました/);
-    assert.equal(readFileSync(join(root, "12345_prompt.txt"), "utf8"), "prompt body");
+    const store = new UserPromptStore({ db: memory.db, basePromptPath: join(root, "base.txt") });
+    assert.equal(await store.load("12345"), "prompt body");
   });
 });
 

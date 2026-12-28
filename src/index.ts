@@ -23,6 +23,7 @@ import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
 import { getReleaseBundleForLog } from "./core/releaseVersions.js";
 import { copyAutomodFromGuildSettingsIfMissing } from "./features/moderation/copyAutomodFromGuildSettings.js";
+import { importUserPromptFiles } from "./features/ai/userPromptStore.js";
 import { bindPostgresSenryuRepository } from "./features/senryu/senryuMessageHandler.js";
 import { VcTemporaryChannelManager } from "./features/vc/vcTemporaryChannelManager.js";
 import { createPostgresVcTempPersistence } from "./features/vc/vcTempPersistence.js";
@@ -114,6 +115,15 @@ async function main(): Promise<void> {
     await copyAutomodFromGuildSettingsIfMissing(ctx, config.GUILD_ID);
   } catch (e) {
     log.warn({ err: e }, "automod migration from guild_settings skipped or failed");
+  }
+  try {
+    await importUserPromptFiles({
+      db,
+      userPromptDir: config.USER_PROMPT_DIR,
+      warn: (meta, message) => log.warn(meta, message),
+    });
+  } catch (e) {
+    log.warn({ err: e }, "user prompt import skipped or failed");
   }
 
   const runtimeHandlers = await initializeRuntimeHandlersWithCleanup({
