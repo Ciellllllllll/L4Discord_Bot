@@ -1,8 +1,180 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ButtonStyle, ComponentType } from "discord.js";
+import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
 import { PREVIEW_YOUTUBE_MEDIA_REFRESH_ID } from "../features/linkPreviews/youtube/youtubeMediaRefresh.js";
-import { routeButton } from "./handleComponents.js";
+import {
+  VC_GENRE_SELECT_ID,
+  VC_NAME_MODAL_PREFIX,
+  VC_OPEN_MODAL_ID,
+} from "../features/vc/vcCreatorUi.js";
+import {
+  routeButton,
+  routeChannelSelectMenu,
+  routeModal,
+  routeStringSelectMenu,
+} from "./handleComponents.js";
+
+type RouteKind = "button" | "modal" | "stringSelect" | "channelSelect";
+
+type WarnCall = {
+  fields: Record<string, unknown>;
+  message: string;
+};
+
+type ReplyCall = {
+  method: string;
+  payload?: unknown;
+  modal?: unknown;
+};
+
+const UNHANDLED_INTERACTION_MESSAGE =
+  "この操作は現在使えません。古いメッセージの場合は、もう一度コマンドを実行してください。";
+
+const routeByKind: Record<RouteKind, (interaction: never, ctx: never) => Promise<void>> = {
+  button: routeButton,
+  modal: routeModal,
+  stringSelect: routeStringSelectMenu,
+  channelSelect: routeChannelSelectMenu,
+};
+
+type HandledCase = {
+  customId: string;
+  overrides?: Record<string, unknown>;
+};
+
+const handledCaseByKind: Record<RouteKind, HandledCase> = {
+  button: { customId: VC_OPEN_MODAL_ID },
+  modal: { customId: `${VC_NAME_MODAL_PREFIX}雑談` },
+  stringSelect: { customId: VC_GENRE_SELECT_ID, overrides: { values: [] } },
+  channelSelect: { customId: "rem_create_channel:notice" },
+};
+
+function createTestContext(warns: WarnCall[]) {
+  return {
+    config: { GUILD_ID: "guild-1" },
+    client: { user: { id: "bot-1" } },
+    log: {
+      debug() {},
+      info() {},
+      warn(fields: Record<string, unknown>, message: string) {
+        warns.push({ fields, message });
+      },
+      error() {},
+    },
+    db: {},
+  };
+}
+
+function createTestInteraction(
+  customId: string,
+  kind: RouteKind,
+  overrides: Record<string, unknown> = {},
+) {
+  const calls: ReplyCall[] = [];
+  const interaction: Record<string, unknown> = {
+    id: "interaction-1",
+    customId,
+    user: { id: "user-1" },
+    guildId: null,
+    channelId: null,
+    guild: null,
+    values: [],
+    replied: false,
+    deferred: false,
+    isButton: () => kind === "button",
+    isModalSubmit: () => kind === "modal",
+    isStringSelectMenu: () => kind === "stringSelect",
+    isChannelSelectMenu: () => kind === "channelSelect",
+    async reply(payload: unknown) {
+      interaction.replied = true;
+      calls.push({ method: "reply", payload });
+    },
+    async deferReply(payload: unknown) {
+      interaction.deferred = true;
+      calls.push({ method: "deferReply", payload });
+    },
+    async editReply(payload: unknown) {
+      calls.push({ method: "editReply", payload });
+    },
+    async followUp(payload: unknown) {
+      calls.push({ method: "followUp", payload });
+    },
+    async deferUpdate() {
+      interaction.deferred = true;
+      calls.push({ method: "deferUpdate" });
+    },
+    async update(payload: unknown) {
+      interaction.replied = true;
+      calls.push({ method: "update", payload });
+    },
+    async showModal(modal: unknown) {
+      calls.push({ method: "showModal", modal });
+    },
+    ...overrides,
+  };
+  return { interaction, calls };
+}
+
+for (const kind of Object.keys(routeByKind) as RouteKind[]) {
+  test(`unhandled ${kind} interaction gets an ephemeral reply and prefix warning`, async () => {
+    const warns: WarnCall[] = [];
+    const { interaction, calls } = createTestInteraction("unhandledPrefix:detail:1", kind);
+
+    await routeByKind[kind](interaction as never, createTestContext(warns) as never);
+
+    assert.deepEqual(calls, [{
+      method: "reply",
+      payload: { content: UNHANDLED_INTERACTION_MESSAGE, flags: MessageFlags.Ephemeral },
+    }]);
+    assert.equal(warns.length, 1);
+    assert.deepEqual(warns[0]?.fields, {
+      customIdPrefix: "unhandledPrefix",
+      userId: "user-1",
+      interactionId: "interaction-1",
+    });
+  });
+
+  for (const state of ["replied", "deferred"] as const) {
+    test(`unhandled ${kind} interaction already ${state} is not replied to again`, async () => {
+      const warns: WarnCall[] = [];
+      const { interaction, calls } = createTestInteraction(
+        "unhandledPrefix:detail:1",
+        kind,
+        { [state]: true },
+      );
+
+      await routeByKind[kind](interaction as never, createTestContext(warns) as never);
+
+      assert.deepEqual(calls, []);
+      assert.equal(warns.length, 1);
+    });
+  }
+
+  test(`handled ${kind} interaction does not receive the unhandled reply`, async () => {
+    const warns: WarnCall[] = [];
+    const handled = handledCaseByKind[kind];
+    const { interaction, calls } = createTestInteraction(handled.customId, kind, handled.overrides);
+
+    await routeByKind[kind](interaction as never, createTestContext(warns) as never);
+
+    assert.equal(warns.length, 0);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.method, "reply");
+    assert.notDeepEqual(calls[0]?.payload, {
+      content: UNHANDLED_INTERACTION_MESSAGE,
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+}
+
+test("unhandled warning keeps a customId without a separator as its prefix", async () => {
+  const warns: WarnCall[] = [];
+  const { interaction } = createTestInteraction("unknownButton", "button");
+
+  await routeButton(interaction as never, createTestContext(warns) as never);
+
+  assert.equal(warns[0]?.fields.customIdPrefix, "unknownButton");
+});
 
 test("button routing gives a legacy id backed by common v1 state to the common handler first", async () => {
   const now = new Date();

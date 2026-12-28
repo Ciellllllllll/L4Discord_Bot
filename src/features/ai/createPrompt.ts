@@ -361,7 +361,7 @@ export async function handleCreatePromptButton(
 
   if (parsed.action === "use") {
     const svc = new AiQueryService(ctx);
-    svc.replaceUserPromptFromChangePromptCommand(session.ownerId, session.ownerName, session.prompt);
+    await svc.replaceUserPromptFromChangePromptCommand(session.ownerId, session.prompt);
     await interaction.reply({ content: "このプロンプトをあなたの /q に適用しました。", flags: MessageFlags.Ephemeral });
     return true;
   }

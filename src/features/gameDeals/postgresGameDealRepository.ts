@@ -243,6 +243,10 @@ export class PostgresGameDealRepository {
     return this.subscriptions.updateSubscriptionsSeen(hits);
   }
 
+  markSubscriptionsNotified(subscriptionIds: string[], stateKey: string): ReturnType<GameDealRepositorySubscriptions["markSubscriptionsNotified"]> {
+    return this.subscriptions.markSubscriptionsNotified(subscriptionIds, stateKey);
+  }
+
   createNotification(subscriptionId: string, userId: string): ReturnType<GameDealRepositorySubscriptions["createNotification"]> {
     return this.subscriptions.createNotification(subscriptionId, userId);
   }
@@ -272,8 +276,8 @@ export class PostgresGameDealRepository {
   }
 
   // 無料配布の検出と Steam イベント
-  upsertFreeSeen(input: Parameters<GameDealRepositorySteamFree["upsertFreeSeen"]>[0], markNotified: boolean): ReturnType<GameDealRepositorySteamFree["upsertFreeSeen"]> {
-    return this.steamFree.upsertFreeSeen(input, markNotified);
+  upsertFreeSeen(input: Parameters<GameDealRepositorySteamFree["upsertFreeSeen"]>[0]): ReturnType<GameDealRepositorySteamFree["upsertFreeSeen"]> {
+    return this.steamFree.upsertFreeSeen(input);
   }
 
   markFreeNotified(dedupeKeys: string[]): ReturnType<GameDealRepositorySteamFree["markFreeNotified"]> {

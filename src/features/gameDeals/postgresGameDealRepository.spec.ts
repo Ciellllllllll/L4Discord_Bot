@@ -149,8 +149,18 @@ async function run(): Promise<boolean> {
     assert.equal((await repo.listActiveSubscriptionsForUser("guild-1", "user-1"))[0]?.id, subscription.id);
 
     assert.deepEqual(await repo.updateSubscriptionsSeen([]), []);
+    const readNotifiedAt = async (id: string) => (await pool.query<{ last_notified_at: string | null }>(
+      "SELECT last_notified_at FROM game_deal_subscriptions WHERE id = $1",
+      [id],
+    )).rows[0]?.last_notified_at;
     const firstHit = subscriptionHit(subscription, "state-1");
     assert.deepEqual(await repo.updateSubscriptionsSeen([firstHit]), [firstHit]);
+    // 送信に成功したと記録する前は、state_key も通知日時も進めない。
+    const pendingSubscription = (await repo.listActiveSubscriptionsForUser("guild-1", "user-1"))[0]!;
+    assert.equal(pendingSubscription.lastStateKey, null);
+    assert.equal(await readNotifiedAt(subscription.id), null);
+    await repo.markSubscriptionsNotified([], "state-1");
+    await repo.markSubscriptionsNotified([subscription.id], firstHit.stateKey);
     const updatedSubscription = (await repo.listActiveSubscriptionsForUser("guild-1", "user-1"))[0]!;
     assert.equal(updatedSubscription.lastStateKey, "state-1");
 
@@ -163,16 +173,17 @@ async function run(): Promise<boolean> {
       targetId: "300",
       url: "https://store.steampowered.com/app/300/",
     });
-    const readNotifiedAt = async (id: string) => (await pool.query<{ last_notified_at: string | null }>(
-      "SELECT last_notified_at FROM game_deal_subscriptions WHERE id = $1",
-      [id],
-    )).rows[0]?.last_notified_at;
     const firstNotifiedAt = await readNotifiedAt(subscription.id);
     assert.ok(firstNotifiedAt);
     const seenHit = subscriptionHit(updatedSubscription, "state-1");
     const newHit = { ...subscriptionHit(otherSubscription, "state-other"), title: "Other Game" };
     assert.deepEqual(await repo.updateSubscriptionsSeen([seenHit, newHit]), [newHit]);
     assert.equal(await readNotifiedAt(subscription.id), firstNotifiedAt);
+    assert.equal(await readNotifiedAt(otherSubscription.id), null);
+    const pendingOther = (await repo.listActiveSubscriptionsForUser("guild-1", "user-2"))[0]!;
+    assert.equal(pendingOther.lastStateKey, null);
+    assert.equal(pendingOther.title, "Other Game");
+    await repo.markSubscriptionsNotified([otherSubscription.id], "state-other");
     assert.ok(await readNotifiedAt(otherSubscription.id));
     const updatedOther = (await repo.listActiveSubscriptionsForUser("guild-1", "user-2"))[0]!;
     assert.equal(updatedOther.lastStateKey, "state-other");
@@ -251,12 +262,14 @@ async function run(): Promise<boolean> {
       dedupeKey,
     }));
     for (const item of epicItems) {
-      await repo.upsertFreeSeen(item, false);
+      // 記録しただけでは通知済みにならず、送信に失敗して再確認したときも未通知として返る。
+      assert.deepEqual(await repo.upsertFreeSeen(item), { shouldNotify: true });
+      assert.deepEqual(await repo.upsertFreeSeen(item), { shouldNotify: true });
     }
     await repo.markFreeNotified(["epic:1", "epic:2"]);
-    assert.deepEqual(await repo.upsertFreeSeen(epicItems[0]!, true), { shouldNotify: false });
-    assert.deepEqual(await repo.upsertFreeSeen(epicItems[1]!, true), { shouldNotify: false });
-    assert.deepEqual(await repo.upsertFreeSeen(epicItems[2]!, true), { shouldNotify: true });
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[0]!), { shouldNotify: false });
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[1]!), { shouldNotify: false });
+    assert.deepEqual(await repo.upsertFreeSeen(epicItems[2]!), { shouldNotify: true });
     return true;
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS ${quotePgIdent(schemaName)} CASCADE`);

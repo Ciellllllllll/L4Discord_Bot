@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MessageFlags } from "discord.js";
+import { createInMemoryAiUserPromptDb } from "../../test/inMemoryAiUserPromptDb.js";
 import { handleShowPromptApplyButton } from "./aiQueryHandlers.js";
 import { SHOW_PROMPT_APPLY_BUTTON_ID } from "./aiQueryService.js";
 import { AiRequestError } from "./aiRequestError.js";
 import { handleQCommand, handleShowPromptCommand } from "./aiSlashCommands.js";
 import { QAttachmentError } from "./qAttachment.js";
+import { UserPromptStore } from "./userPromptStore.js";
 
 function makeMockCtx() {
   return {
@@ -293,8 +295,12 @@ test("handleQCommand overwrites progress editReply via editReply when an error o
 test("/show_prompt apply button copies the displayed prompt and refuses a shortened one", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "show-prompt-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const memory = createInMemoryAiUserPromptDb();
+  const basePromptPath = join(dir, "base.txt");
+  const store = new UserPromptStore({ db: memory.db, basePromptPath });
   const ctx = {
-    config: { PROMPT_FILE_PATH: join(dir, "base.txt"), USER_PROMPT_DIR: dir },
+    config: { PROMPT_FILE_PATH: basePromptPath, USER_PROMPT_DIR: dir },
+    db: memory.db,
     log: { warn: () => undefined },
     client: { users: { cache: new Map() } },
   };
@@ -302,10 +308,10 @@ test("/show_prompt apply button copies the displayed prompt and refuses a shorte
 
   // 投稿者のプロンプトを表示し、そのメッセージのボタンを別の利用者が押す。
   const showAndApply = async (prompt: string) => {
-    writeFileSync(join(dir, "owner_prompt.txt"), prompt, "utf8");
+    await store.save("1001", prompt);
     let shown!: Shown;
     await handleShowPromptCommand({
-      user: { id: "owner", username: "owner" },
+      user: { id: "1001", username: "owner" },
       reply: async (payload: Shown) => {
         shown = payload;
       },
@@ -313,7 +319,7 @@ test("/show_prompt apply button copies the displayed prompt and refuses a shorte
     let answer = "";
     await handleShowPromptApplyButton({
       customId: SHOW_PROMPT_APPLY_BUTTON_ID,
-      user: { id: "other", username: "other" },
+      user: { id: "2002", username: "other" },
       message: { embeds: [], components: shown.components },
       reply: async (payload: { content: string }) => {
         answer = payload.content;
@@ -325,10 +331,10 @@ test("/show_prompt apply button copies the displayed prompt and refuses a shorte
 
   const applied = await showAndApply("# 口調\n短く答える。");
   assert.match(applied.answer, /適用しました/);
-  assert.equal(readFileSync(join(dir, "other_prompt.txt"), "utf8"), "# 口調\n短く答える。");
+  assert.equal(await store.load("2002"), "# 口調\n短く答える。");
 
   const shortened = await showAndApply("あ".repeat(5_000));
   assert.match(shortened.answer, /省略されているため適用できません/);
   assert.ok(shortened.textLength <= 4_000);
-  assert.equal(readFileSync(join(dir, "other_prompt.txt"), "utf8"), "# 口調\n短く答える。");
+  assert.equal(await store.load("2002"), "# 口調\n短く答える。");
 });
