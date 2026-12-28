@@ -10,6 +10,7 @@ import {
 import type { SlashCommandInteraction } from "../../core/slashCommandInteraction.js";
 import { isAdmin } from "../../core/permission.js";
 import { TtlStore } from "../../core/ttlStore.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { buildWrappedSummary } from "./wrappedAggregator.js";
 import { getJstDateParts } from "./wrappedMessageAnalyzer.js";
 import {
@@ -104,11 +105,11 @@ export async function handleWrappedButton(
   deps: WrappedDeps,
 ): Promise<boolean> {
   const { customId } = interaction;
-  const isOpen = customId.startsWith(WRAPPED_OPEN_PREFIX);
-  const isPage = customId.startsWith(WRAPPED_PAGE_PREFIX);
-  const isShare = customId.startsWith(WRAPPED_SHARE_PREFIX);
+  const openSuffix = getCustomIdSuffix(customId, WRAPPED_OPEN_PREFIX);
+  const pageSuffix = getCustomIdSuffix(customId, WRAPPED_PAGE_PREFIX);
+  const shareSuffix = getCustomIdSuffix(customId, WRAPPED_SHARE_PREFIX);
 
-  if (!isOpen && !isPage && !isShare) {
+  if (openSuffix === null && pageSuffix === null && shareSuffix === null) {
     return false;
   }
 
@@ -122,8 +123,8 @@ export async function handleWrappedButton(
     : interaction.user.displayName;
   const avatarUrl = interaction.user.displayAvatarURL({ size: 256 });
 
-  if (isOpen) {
-    const year = parseYear(customId.slice(WRAPPED_OPEN_PREFIX.length));
+  if (openSuffix !== null) {
+    const year = parseYear(openSuffix);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const summary = await getOrBuildWrappedSummary(deps, {
       guildId: interaction.guildId,
@@ -150,8 +151,8 @@ export async function handleWrappedButton(
     return true;
   }
 
-  if (isPage) {
-    const [yearRaw, pageRaw] = customId.slice(WRAPPED_PAGE_PREFIX.length).split(":");
+  if (pageSuffix !== null) {
+    const [yearRaw, pageRaw] = pageSuffix.split(":");
     const year = parseYear(yearRaw);
     const page = parsePageIndex(pageRaw);
     await interaction.deferUpdate();
@@ -164,6 +165,10 @@ export async function handleWrappedButton(
     });
     await interaction.editReply(buildWrappedPersonalReplyPayload(summary, page));
     return true;
+  }
+
+  if (shareSuffix === null) {
+    return false;
   }
 
   // シェアボタン：送信権限と連投クールダウンを確認してから公開ハイライトカードを送信する。
@@ -190,7 +195,7 @@ export async function handleWrappedButton(
   // 連打によるすり抜けを防ぐため、最初の await より前にクールダウンを記録する。
   shareCooldown.set(cooldownKey, true);
 
-  const year = parseYear(customId.slice(WRAPPED_SHARE_PREFIX.length));
+  const year = parseYear(shareSuffix);
   try {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const summary = await getOrBuildWrappedSummary(deps, {
@@ -228,7 +233,8 @@ export async function handleWrappedStringSelect(
   interaction: StringSelectMenuInteraction,
   deps: WrappedDeps,
 ): Promise<boolean> {
-  if (!interaction.customId.startsWith(WRAPPED_SELECT_PREFIX)) {
+  const yearSuffix = getCustomIdSuffix(interaction.customId, WRAPPED_SELECT_PREFIX);
+  if (yearSuffix === null) {
     return false;
   }
   if (!interaction.guildId || interaction.guildId !== deps.config.GUILD_ID) {
@@ -236,7 +242,7 @@ export async function handleWrappedStringSelect(
     return true;
   }
 
-  const year = parseYear(interaction.customId.slice(WRAPPED_SELECT_PREFIX.length));
+  const year = parseYear(yearSuffix);
   const page = parsePageIndex(interaction.values[0]);
   const displayName = interaction.member && "displayName" in interaction.member
     ? String(interaction.member.displayName)

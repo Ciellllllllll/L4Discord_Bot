@@ -1,4 +1,5 @@
 import { componentCardsPayload,  } from "../../core/componentCard.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import {
   MessageFlags,
   
@@ -110,11 +111,13 @@ export async function handleReminderHubChannelSelect(
   deps: ReminderHubChannelSelectDeps = {},
 ): Promise<boolean> {
   const cid = interaction.customId;
-  if (!cid.startsWith("rem_create_channel:") && !cid.startsWith("rem_manage_channel_pick:")) {
+  const createChannelKind = getCustomIdSuffix(cid, "rem_create_channel:");
+  const manageChannelRowId = getCustomIdSuffix(cid, "rem_manage_channel_pick:");
+  if (createChannelKind === null && manageChannelRowId === null) {
     return false;
   }
 
-  if (cid.startsWith("rem_create_channel:")) {
+  if (createChannelKind !== null) {
     if (!interaction.guild) {
       await interaction.reply({
         ...componentCardsPayload([makeInfoEmbed("エラー", "サーバー内でのみ利用できます。")]),
@@ -122,7 +125,7 @@ export async function handleReminderHubChannelSelect(
       });
       return true;
     }
-    const kind = normalizeEventType(cid.slice("rem_create_channel:".length));
+    const kind = normalizeEventType(createChannelKind);
     const channelId = interaction.values[0];
     if (!channelId || !/^\d+$/.test(channelId)) {
       await interaction.reply({
@@ -135,7 +138,7 @@ export async function handleReminderHubChannelSelect(
     return true;
   }
 
-  if (cid.startsWith("rem_manage_channel_pick:")) {
+  if (manageChannelRowId !== null) {
     if (!interaction.guild) {
       await interaction.reply({
         ...componentCardsPayload([makeInfoEmbed("エラー", "サーバー内でのみ利用できます。")]),
@@ -143,7 +146,7 @@ export async function handleReminderHubChannelSelect(
       });
       return true;
     }
-    const rowId = cid.slice("rem_manage_channel_pick:".length);
+    const rowId = manageChannelRowId;
     const channelId = interaction.values[0];
     if (!channelId || !/^\d+$/.test(channelId)) {
       await interaction.reply({

@@ -10,6 +10,7 @@ import type { SlashCommandInteraction } from "../../core/slashCommandInteraction
 import type { CoreDeps } from "../../core/deps.js";
 import { nowIso } from "../../core/db/nowIso.js";
 import { ComponentCardBuilder, componentCardsPayload } from "../../core/componentCard.js";
+import { getCustomIdSuffix } from "../../core/parseCustomId.js";
 import { flowTargetLocks, normalizePollStateRevision } from "./flowLifecycle.js";
 import { parsePersistedFlowState } from "./twoStagePollTally.js";
 
@@ -228,8 +229,10 @@ export function buildApprovedAuditReason(
 
 // 投票フロー: ボタンの customId から、フローの ID と選ばれた値を取り出す。
 export function parsePollFlowButtonId(customId: string, prefix: string): { flowId: string; value: string } | null {
-  if (!customId.startsWith(prefix)) return null;
-  const rest = customId.slice(prefix.length);
+  const rest = getCustomIdSuffix(customId, prefix);
+  if (rest === null) {
+    return null;
+  }
   const separator = rest.lastIndexOf(":");
   if (separator <= 0) return null;
   return { flowId: rest.slice(0, separator), value: rest.slice(separator + 1) };
