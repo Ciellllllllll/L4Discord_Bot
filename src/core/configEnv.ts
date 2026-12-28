@@ -192,6 +192,61 @@ function profileDataDefaults(profile: BotProfile): Record<string, string> {
   };
 }
 
+const DEFAULT_POSTGRES_PORT = "5432";
+
+type DatabaseTarget = {
+  host: string;
+  port: string;
+  databaseName: string;
+};
+
+// 接続先の比較に使うホスト・ポート・DB 名だけを取り出す。解析できない値は null を返し、比較をあきらめる。
+function parseDatabaseTarget(rawUrl: string | undefined): DatabaseTarget | null {
+  if (rawUrl === undefined) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  let host = url.hostname.toLowerCase();
+  if (host === "localhost") {
+    host = "127.0.0.1";
+  }
+  return {
+    host,
+    port: url.port === "" ? DEFAULT_POSTGRES_PORT : url.port,
+    databaseName: url.pathname.startsWith("/") ? url.pathname.slice(1) : url.pathname,
+  };
+}
+
+// BOT_PROFILE=debug が本番と同じ DB を向いたまま起動しないよう、接続処理より前に止める。
+// 同じ値でもユーザー名・パスワード・クエリの違いは無視し、localhost と 127.0.0.1、ポート省略と 5432 は同じとみなす。
+function assertDebugDatabaseIsNotProduction(env: NodeJS.ProcessEnv): void {
+  const debugTarget = parseDatabaseTarget(env.DATABASE_URL);
+  const productionTarget = parseDatabaseTarget(env.PRODUCTION_DATABASE_URL);
+  if (debugTarget === null || productionTarget === null) {
+    return;
+  }
+  const isSameDatabase =
+    debugTarget.host === productionTarget.host &&
+    debugTarget.port === productionTarget.port &&
+    debugTarget.databaseName === productionTarget.databaseName;
+  if (!isSameDatabase) {
+    return;
+  }
+  throw new Error(
+    "BOT_PROFILE=debug で使う DATABASE_URL が PRODUCTION_DATABASE_URL と同じデータベースを指しています。" +
+      "本番のデータベースへ接続しないよう起動を止めました。DEBUG_DATABASE_URL にデバッグ用のデータベースを設定してください。",
+  );
+}
+
 export function applyProfileOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const profile = resolveBotProfile(env);
   const prefix = profilePrefix(profile);
@@ -207,6 +262,10 @@ export function applyProfileOverrides(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
     if (value !== undefined) {
       next[key] = value;
     }
+  }
+
+  if (profile === "debug") {
+    assertDebugDatabaseIsNotProduction(next);
   }
 
   return next;
