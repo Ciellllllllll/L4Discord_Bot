@@ -26,7 +26,7 @@ function Invoke-Remote([string]$Command) {
   if ($LASTEXITCODE -ne 0) {
     throw "ssh failed with exit code $LASTEXITCODE"
   }
-  return @($output)
+  return $output
 }
 
 try {
@@ -38,7 +38,8 @@ try {
   $listCommand = "find /opt/backups/l4-discordbot -maxdepth 1 -type f -name 'backup-*.tar.gz' -printf 'app-data/%f %p\n' && " +
     "find /var/backups/postgresql/l4 -mindepth 2 -maxdepth 2 -type f -path '*/backup-*/*' -printf 'postgres/%P %p\n'"
   $missing = @()
-  $listed = Invoke-Remote $listCommand
+  # 1行だけの結果は文字列に変わるため、呼び出し側で配列にする。
+  $listed = @(Invoke-Remote $listCommand)
   if ($listed.Count -eq 0) {
     throw 'no backups were found on the VPS'
   }
@@ -60,7 +61,7 @@ try {
       throw "scp failed with exit code ${LASTEXITCODE}: $($file.Relative)"
     }
 
-    $expected = ((Invoke-Remote "sha256sum $($file.Remote)")[0] -split ' ')[0]
+    $expected = (@(Invoke-Remote "sha256sum $($file.Remote)")[0] -split ' ')[0]
     $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
     if ($actual -ne $expected) {
       throw "checksum mismatch: $($file.Relative)"
