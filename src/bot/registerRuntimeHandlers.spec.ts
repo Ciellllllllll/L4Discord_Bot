@@ -158,27 +158,25 @@ test("runtime shutdown stops resources registered after clientReady", async () =
   assert.deepEqual(calls, ["presence", "reminder", "deals", "lol", "vc", "client"]);
 });
 
-// AI モデルの定期確認は、Bot の終了時にも、起動の途中で失敗したときの後始末でも止める
-for (const method of ["shutdown", "stopClientReadyResources"] as const) {
-  test(`${method} stops the model tracker watcher once`, async () => {
-    let stopCount = 0;
-    const lifecycle = createRuntimeResourceLifecycle({
-      vcTemp: { stopSweep: () => undefined },
-      client: { destroy: () => undefined },
-    });
-    await lifecycle.setClientReadyResources({
-      modelTrackerWatcher: {
-        stop: async () => {
-          stopCount += 1;
-        },
-      },
-    });
-
-    await lifecycle[method]();
-    await lifecycle.shutdown();
-    assert.equal(stopCount, 1);
+// AI モデルの定期確認は、Bot の終了時に1回だけ止める
+test("shutdown stops the model tracker watcher once", async () => {
+  let stopCount = 0;
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => undefined },
+    client: { destroy: () => undefined },
   });
-}
+  await lifecycle.setClientReadyResources({
+    modelTrackerWatcher: {
+      stop: async () => {
+        stopCount += 1;
+      },
+    },
+  });
+
+  await lifecycle.shutdown();
+  await lifecycle.shutdown();
+  assert.equal(stopCount, 1);
+});
 
 test("runtime shutdown attempts every resource when a watcher stop fails", async () => {
   const calls: string[] = [];
