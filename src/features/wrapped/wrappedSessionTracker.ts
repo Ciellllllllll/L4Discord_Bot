@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Guild, Presence, VoiceState } from "discord.js";
 import type pino from "pino";
-import type { PgQueryable } from "../../core/db/postgres.js";
 import { getJstDateParts } from "./wrappedMessageAnalyzer.js";
 import { WrappedPresenceTracker } from "./wrappedPresenceTracker.js";
 import {
@@ -15,6 +14,7 @@ import {
   type VoiceSegmentInsert,
 } from "./wrappedSessionRepository.js";
 import { splitIntervalByJstYear } from "./wrappedStatsMath.js";
+import { runWrappedTransaction, type WrappedPgPool } from "./wrappedTransaction.js";
 import type { MetricCounterDelta } from "./wrappedTypes.js";
 
 type VoiceSegmentFlag =
@@ -55,7 +55,7 @@ export class WrappedSessionTracker {
   private readonly presenceTracker: WrappedPresenceTracker;
 
   constructor(
-    private readonly pool: PgQueryable,
+    private readonly pool: WrappedPgPool,
     private readonly guildId: string,
     log: pino.Logger,
   ) {
@@ -233,11 +233,11 @@ export class WrappedSessionTracker {
     this.coPresenceStarts.clear();
     this.seedVoiceFromGuildSync(guild, seedAt);
 
-    await Promise.all([
-      insertWrappedVoiceSegmentsBatch(this.pool, segments),
-      insertWrappedVoiceCoPresenceBatch(this.pool, coPresences),
-      this.presenceTracker.reconcileFromGuild(guild, closeAt, seedAt),
-    ]);
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedVoiceSegmentsBatch(client, segments);
+      await insertWrappedVoiceCoPresenceBatch(client, coPresences);
+      await this.presenceTracker.reconcileFromGuild(guild, closeAt, seedAt, client);
+    });
   }
 
   async handleVoiceStateUpdate(oldState: VoiceState, newState: VoiceState, now = new Date()): Promise<void> {
@@ -319,11 +319,11 @@ export class WrappedSessionTracker {
       }
     }
 
-    await Promise.all([
-      insertWrappedVoiceSegmentsBatch(this.pool, segments),
-      insertWrappedVoiceCoPresenceBatch(this.pool, coPresences),
-      incrementWrappedMetricCounters(this.pool, counters),
-      insertWrappedRawEvent(this.pool, {
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedVoiceSegmentsBatch(client, segments);
+      await insertWrappedVoiceCoPresenceBatch(client, coPresences);
+      await incrementWrappedMetricCounters(client, counters);
+      await insertWrappedRawEvent(client, {
         guildId: this.guildId,
         year: jst.year,
         eventType: "voice_state_update",
@@ -338,8 +338,8 @@ export class WrappedSessionTracker {
           selfVideo: Boolean(newState.selfVideo),
           streaming: Boolean(newState.streaming),
         },
-      }),
-    ]);
+      });
+    });
   }
 
   async handleMemberRemove(userId: string, now = new Date()): Promise<void> {
@@ -361,11 +361,11 @@ export class WrappedSessionTracker {
       }
     }
 
-    await Promise.all([
-      insertWrappedVoiceSegmentsBatch(this.pool, segments),
-      insertWrappedVoiceCoPresenceBatch(this.pool, coPresences),
-      this.presenceTracker.handleMemberRemove(userId, now),
-    ]);
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedVoiceSegmentsBatch(client, segments);
+      await insertWrappedVoiceCoPresenceBatch(client, coPresences);
+      await this.presenceTracker.handleMemberRemove(userId, now, client);
+    });
   }
 
   handlePresenceUpdate(newPresence: Presence, now = new Date()): Promise<void> {
@@ -397,11 +397,11 @@ export class WrappedSessionTracker {
       }
     }
 
-    await Promise.all([
-      insertWrappedVoiceSegmentsBatch(this.pool, segments),
-      insertWrappedVoiceCoPresenceBatch(this.pool, coPresences),
-      this.presenceTracker.checkpointOpenSessions(now),
-    ]);
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedVoiceSegmentsBatch(client, segments);
+      await insertWrappedVoiceCoPresenceBatch(client, coPresences);
+      await this.presenceTracker.checkpointOpenSessions(now, client);
+    });
   }
 
   async flushAllOpenSessions(now = new Date()): Promise<void> {
@@ -413,10 +413,10 @@ export class WrappedSessionTracker {
       this.closeCoPresenceForUserSync(userId, now, coPresences);
     }
 
-    await Promise.all([
-      insertWrappedVoiceSegmentsBatch(this.pool, segments),
-      insertWrappedVoiceCoPresenceBatch(this.pool, coPresences),
-      this.presenceTracker.flushAllOpenSessions(now),
-    ]);
+    await runWrappedTransaction(this.pool, async (client) => {
+      await insertWrappedVoiceSegmentsBatch(client, segments);
+      await insertWrappedVoiceCoPresenceBatch(client, coPresences);
+      await this.presenceTracker.flushAllOpenSessions(now, client);
+    });
   }
 }

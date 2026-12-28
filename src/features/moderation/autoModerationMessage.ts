@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, type Message } from "discord.js";
+import { PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { getMergedAutoModSettings } from "./autoModerationSettings.js";
 import type { AutoModSettings } from "./autoModerationTypes.js";
@@ -32,24 +32,95 @@ function trackSpam(guildId: string, userId: string): number[] {
   return arr;
 }
 
-type AutoModerationMessageDeps = Pick<CoreDeps, "config" | "automodDb" | "client">;
+type AutoModerationMessageDeps = Pick<CoreDeps, "config" | "automodDb" | "client" | "log">;
+
+// 削除とタイムアウトの結果は、真偽値だと成功と対象外・失敗の区別が付かなくなるため、
+// モデレーションログの文面へそのまま対応できる状態で持つ。
+type DeleteResult = "deleted" | "alreadyDeleted" | "failed";
+type TimeoutResult = "timedOut" | "notModeratable" | "memberMissing" | "disabled" | "failed";
+
+// 既に消えているメッセージへの削除エラーは、削除したい状態になっているので失敗として扱わない。
+function isUnknownMessageError(err: unknown): boolean {
+  return Number((err as { code?: unknown } | null)?.code) === RESTJSONErrorCodes.UnknownMessage;
+}
+
+// 状態を日本語の説明へ変える。分岐が増えたときに抜けがあると型で気付けるよう switch で網羅する。
+function describeDeleteResult(result: DeleteResult): string {
+  switch (result) {
+    case "deleted":
+      return "削除: 成功";
+    case "alreadyDeleted":
+      return "削除: 既に削除済み";
+    case "failed":
+      return "削除: 失敗";
+  }
+}
+
+// ターゲットがモデレートできない場合と、メンバー情報自体が無い場合は原因が違うので分けて表示する。
+function describeTimeoutResult(result: TimeoutResult): string {
+  switch (result) {
+    case "timedOut":
+      return "タイムアウト: 成功";
+    case "notModeratable":
+      return "タイムアウト: 権限が足りず未実施";
+    case "memberMissing":
+      return "タイムアウト: メンバー情報が無く未実施";
+    case "disabled":
+      return "タイムアウト: 対象外（未設定）";
+    case "failed":
+      return "タイムアウト: 失敗";
+  }
+}
 
 async function handleViolation(message: Message, reason: string, settings: AutoModSettings, ctx: AutoModerationMessageDeps): Promise<void> {
-  await message.delete().catch(() => undefined);
+  const guildId = message.guild?.id ?? "";
+  const userId = message.author.id;
+  const messageId = message.id;
 
-  if (settings.timeoutSec > 0 && message.member?.moderatable) {
-    await message.member.timeout(settings.timeoutSec * 1000, reason).catch(() => undefined);
+  let deleteResult: DeleteResult = "deleted";
+  try {
+    await message.delete();
+  } catch (err) {
+    if (isUnknownMessageError(err)) {
+      deleteResult = "alreadyDeleted";
+    } else {
+      deleteResult = "failed";
+      ctx.log.warn({ err, guildId, userId, messageId }, "automod: failed to delete violation message");
+    }
+  }
+
+  let timeoutResult: TimeoutResult = "disabled";
+  if (settings.timeoutSec > 0) {
+    const member = message.member;
+    if (!member) {
+      timeoutResult = "memberMissing";
+    } else if (!member.moderatable) {
+      timeoutResult = "notModeratable";
+    } else {
+      try {
+        await member.timeout(settings.timeoutSec * 1000, reason);
+        timeoutResult = "timedOut";
+      } catch (err) {
+        timeoutResult = "failed";
+        ctx.log.warn({ err, guildId, userId, messageId }, "automod: failed to time out violation member");
+      }
+    }
   }
 
   const replyCh = message.channel;
+  const deleteFailedNote =
+    deleteResult === "failed" ? "\n（メッセージの自動削除に失敗しました。モデレーターが確認してください）" : "";
   const notice =
     replyCh.isTextBased() && !replyCh.isDMBased()
       ? await replyCh
           .send({
-            content: `${message.author} AutoMod: ${reason}`,
+            content: `${message.author} AutoMod: ${reason}${deleteFailedNote}`,
             allowedMentions: { parse: [] },
           })
-          .catch(() => null)
+          .catch((err) => {
+            ctx.log.warn({ err, guildId, userId, messageId }, "automod: failed to send violation notice");
+            return null;
+          })
       : null;
 
   if (notice) {
@@ -62,15 +133,26 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
 
   const logId = settings.modlogChannelId.trim();
   if (logId && /^\d+$/.test(logId)) {
-    const ch =
-      ctx.client.channels.cache.get(logId) ?? (await ctx.client.channels.fetch(logId).catch(() => null));
+    let ch = ctx.client.channels.cache.get(logId);
+    if (!ch) {
+      const fetched = await ctx.client.channels.fetch(logId).catch((err) => {
+        ctx.log.warn({ err, guildId, userId, messageId, channelId: logId }, "automod: failed to fetch modlog channel");
+        return null;
+      });
+      ch = fetched ?? undefined;
+    }
     if (ch?.isTextBased() && !ch.isDMBased()) {
       await ch
         .send({
-          content: `[AutoMod] ${message.author.tag} (${message.author.id}) - ${reason}\nmessage: ${String(message.content || "").slice(0, 1000)}`,
+          content:
+            `[AutoMod] ${message.author.tag} (${message.author.id}) - ${reason}\n` +
+            `${describeDeleteResult(deleteResult)} / ${describeTimeoutResult(timeoutResult)}\n` +
+            `message: ${String(message.content || "").slice(0, 1000)}`,
           allowedMentions: { parse: [] },
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          ctx.log.warn({ err, guildId, userId, messageId, channelId: logId }, "automod: failed to send modlog entry");
+        });
     }
   }
 }

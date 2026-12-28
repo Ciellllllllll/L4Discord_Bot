@@ -12,7 +12,7 @@ import {
 import { migrateLegacyBooleanColumns } from "../core/db/legacyBooleanColumns.js";
 import { LEGACY_FLAG_COLUMNS } from "../core/db/legacyFlagColumns.js";
 import { createPgPool } from "../core/db/postgres.js";
-import { ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
+import { dropPostgresUnusedEmptyTables, ensurePostgresMainSchema, migratePostgresDetecterIncidentsTimeoutIndex } from "../core/db/postgresMainSchema.js";
 import { applyPostgresMigrations, type PostgresMigration } from "../core/db/postgresMigrations.js";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, TicketDatabase } from "../core/db/types.js";
 import { ensurePostgresRuntimeUptimeSchema } from "./runtimeUptime.js";
@@ -177,6 +177,7 @@ async function createDatabaseRuntimeUnsafe(
     { version: 33, name: "model_tracker_releases", apply: migratePostgresModelTrackerReleases },
     { version: 34, name: "detecter_incidents_timeout_index", apply: migratePostgresDetecterIncidentsTimeoutIndex },
     { version: 35, name: "ai_provider_gemini", apply: (pool) => migratePostgresAiProviderGeminiSchema(pool, config.POSTGRES_MAIN_SCHEMA) },
+    { version: 36, name: "drop_unused_empty_tables", apply: dropPostgresUnusedEmptyTables },
     { version: 37, name: "ai_user_prompts", apply: ensurePostgresAiUserPromptSchema },
   ]);
   await migrateTemporarySchema(config.DATABASE_URL, config.POSTGRES_TICKET_SCHEMA, [

@@ -158,27 +158,25 @@ test("runtime shutdown stops resources registered after clientReady", async () =
   assert.deepEqual(calls, ["presence", "reminder", "deals", "lol", "vc", "client"]);
 });
 
-// AI モデルの定期確認は、Bot の終了時にも、起動の途中で失敗したときの後始末でも止める
-for (const method of ["shutdown", "stopClientReadyResources"] as const) {
-  test(`${method} stops the model tracker watcher once`, async () => {
-    let stopCount = 0;
-    const lifecycle = createRuntimeResourceLifecycle({
-      vcTemp: { stopSweep: () => undefined },
-      client: { destroy: () => undefined },
-    });
-    await lifecycle.setClientReadyResources({
-      modelTrackerWatcher: {
-        stop: async () => {
-          stopCount += 1;
-        },
-      },
-    });
-
-    await lifecycle[method]();
-    await lifecycle.shutdown();
-    assert.equal(stopCount, 1);
+// AI モデルの定期確認は、Bot の終了時に1回だけ止める
+test("shutdown stops the model tracker watcher once", async () => {
+  let stopCount = 0;
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => undefined },
+    client: { destroy: () => undefined },
   });
-}
+  await lifecycle.setClientReadyResources({
+    modelTrackerWatcher: {
+      stop: async () => {
+        stopCount += 1;
+      },
+    },
+  });
+
+  await lifecycle.shutdown();
+  await lifecycle.shutdown();
+  assert.equal(stopCount, 1);
+});
 
 test("runtime shutdown attempts every resource when a watcher stop fails", async () => {
   const calls: string[] = [];
@@ -296,9 +294,10 @@ test("clientReady background services start uptime before Presence and stop it w
   assert.deepEqual(calls, ["uptime:start", "presence", "uptime:stop"]);
 });
 
-test("Lol watcher startup failure stops already registered clientReady timers", async () => {
+test("Lol watcher startup failure is logged with the service name and other services keep running", async () => {
   const calls: string[] = [];
   const errors: unknown[] = [];
+  const messages: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => undefined },
     client: { destroy: () => undefined },
@@ -312,12 +311,44 @@ test("Lol watcher startup failure stops already registered clientReady timers", 
     startGameDeal: () => ({ stop: async () => { calls.push("deals"); } }),
     startLolWatcher: async () => { throw new Error("Lol startup failed"); },
     startYouTubeWatcher: () => ({ stop: () => { calls.push("youtube"); } }),
-    logError: (error) => { errors.push(error); },
+    logError: (error, message) => { errors.push(error); messages.push(message); },
   });
 
   assert.equal(started, false);
-  assert.deepEqual(calls, ["presence", "reminder", "deals"]);
   assert.equal(errors.length, 1);
+  assert.match(messages[0], /lolWatcher/);
+  await lifecycle.shutdown();
+  assert.deepEqual(calls, ["presence", "reminder", "deals", "youtube"]);
+});
+
+test("uptime startup failure still starts presence without an uptime source", async () => {
+  const calls: string[] = [];
+  const messages: string[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => undefined },
+    client: { destroy: () => undefined },
+  });
+  let receivedGetUptimeSeconds: (() => number) | undefined = () => 1;
+
+  const started = await startClientReadyBackgroundServices({
+    lifecycle,
+    startUptime: async () => { throw new Error("database unavailable"); },
+    startPresence: (getUptimeSeconds) => {
+      receivedGetUptimeSeconds = getUptimeSeconds;
+      calls.push("presence");
+      return {} as NodeJS.Timeout;
+    },
+    startReminder: () => ({} as NodeJS.Timeout),
+    startGameDeal: () => ({ stop: async () => undefined }),
+    startLolWatcher: async () => null,
+    startYouTubeWatcher: () => null,
+    logError: (_error, message) => { messages.push(message); },
+  });
+
+  assert.equal(started, false);
+  assert.equal(receivedGetUptimeSeconds, undefined);
+  assert.deepEqual(calls, ["presence"]);
+  assert.match(messages[0], /uptime/);
 });
 
 test("Japanese runtime startup failure shuts down the lifecycle before propagating", async () => {
@@ -383,7 +414,7 @@ test("cache maintenance starts before the watcher and lifecycle shutdown stops i
   assert.equal(calls.includes("maintenance:stop"), true);
 });
 
-test("cache maintenance startup failure clears already registered resources", async () => {
+test("cache maintenance startup failure does not stop later services or clear earlier ones", async () => {
   const calls: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => undefined },
@@ -396,16 +427,22 @@ test("cache maintenance startup failure clears already registered resources", as
     startReminder: () => ({ marker: "reminder" } as never),
     startGameDeal: () => ({ stop: async () => { calls.push("deals"); } }),
     startYouTubeVideoCacheMaintenance: async () => { throw new Error("cleanup unavailable"); },
-    startLolWatcher: async () => { calls.push("lol"); return null; },
+    startLolWatcher: async () => {
+      calls.push("lol");
+      return { stop: async () => { calls.push("lol:stop"); } };
+    },
     startYouTubeWatcher: () => null,
     logError: () => undefined,
   });
   assert.equal(started, false);
-  assert.deepEqual(calls, ["presence", "reminder", "deals"]);
+  assert.deepEqual(calls, ["lol"]);
+  await lifecycle.shutdown();
+  assert.deepEqual(calls, ["lol", "presence", "reminder", "deals", "lol:stop"]);
 });
 
-test("mid-startup failure stops timers created before the failing service", async () => {
+test("failing reminder startup still starts and registers the services after it", async () => {
   const calls: string[] = [];
+  const messages: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => undefined },
     client: { destroy: () => undefined },
@@ -418,13 +455,15 @@ test("mid-startup failure stops timers created before the failing service", asyn
     startGameDeal: () => ({ stop: async () => { calls.push("deals"); } }),
     startLolWatcher: async () => null,
     startYouTubeWatcher: () => null,
-    logError: () => undefined,
+    logError: (_error, message) => { messages.push(message); },
   });
   assert.equal(started, false);
-  assert.deepEqual(calls, ["presence"]);
+  assert.match(messages[0], /reminder/);
+  await lifecycle.shutdown();
+  assert.deepEqual(calls, ["presence", "deals"]);
 });
 
-test("YouTube watcher startup failure stops lolWatcher and earlier timers", async () => {
+test("YouTube watcher startup failure keeps lolWatcher and earlier timers running", async () => {
   const calls: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => undefined },
@@ -441,5 +480,66 @@ test("YouTube watcher startup failure stops lolWatcher and earlier timers", asyn
     logError: () => undefined,
   });
   assert.equal(started, false);
+  assert.deepEqual(calls, []);
+  await lifecycle.shutdown();
   assert.deepEqual(calls, ["presence", "reminder", "deals", "lol"]);
+});
+
+test("clientReady background services start nothing further once the lifecycle closes mid-startup", async () => {
+  const calls: string[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => undefined },
+    client: { destroy: () => undefined },
+    clearInterval: (timer) => { calls.push((timer as unknown as { marker: string }).marker); },
+  });
+  let shutdownDuringStartup: Promise<void> | undefined;
+
+  const started = await startClientReadyBackgroundServices({
+    lifecycle,
+    startPresence: () => ({ marker: "presence" } as never),
+    startReminder: () => {
+      shutdownDuringStartup = lifecycle.shutdown();
+      return { marker: "reminder" } as never;
+    },
+    startGameDeal: () => { calls.push("deals"); return { stop: async () => undefined }; },
+    startLolWatcher: async () => { calls.push("lol"); return null; },
+    startYouTubeWatcher: () => { calls.push("youtube"); return null; },
+    logError: () => undefined,
+  });
+
+  assert.equal(started, false);
+  await shutdownDuringStartup;
+  assert.equal(calls.includes("deals"), false);
+  assert.equal(calls.includes("lol"), false);
+  assert.equal(calls.includes("youtube"), false);
+  assert.equal(calls.includes("presence"), true);
+  assert.equal(calls.includes("reminder"), true);
+});
+
+test("a service started during shutdown is stopped and released instead of retained", async () => {
+  const calls: string[] = [];
+  const lifecycle = createRuntimeResourceLifecycle({
+    vcTemp: { stopSweep: () => undefined },
+    client: { destroy: () => undefined },
+    clearInterval: (timer) => { calls.push((timer as unknown as { marker: string }).marker); },
+  });
+
+  const started = await startClientReadyBackgroundServices({
+    lifecycle,
+    startPresence: () => ({ marker: "presence" } as never),
+    startReminder: () => ({ marker: "reminder" } as never),
+    startGameDeal: () => ({ stop: async () => undefined }),
+    startLolWatcher: async () => {
+      await lifecycle.shutdown();
+      return { stop: async () => { calls.push("lol:stop"); } };
+    },
+    startYouTubeWatcher: () => { calls.push("youtube"); return null; },
+    logError: () => undefined,
+  });
+
+  assert.equal(started, false);
+  assert.equal(calls.includes("presence"), true);
+  assert.equal(calls.includes("reminder"), true);
+  assert.equal(calls.includes("lol:stop"), true);
+  assert.equal(calls.includes("youtube"), false);
 });
