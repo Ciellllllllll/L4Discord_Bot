@@ -158,32 +158,6 @@ export interface WerewolfGamesRow {
   updated_at: TimestampColumn;
 }
 
-export interface EconomyAccountsRow {
-  guild_id: string;
-  user_id: string;
-  balance: bigint;
-  xp: bigint;
-  updated_at: TimestampColumn;
-}
-
-export interface EconomyLedgerRow {
-  id: Generated<bigint>;
-  guild_id: string;
-  user_id: string;
-  delta: bigint;
-  reason: string;
-  meta: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
-  created_at: TimestampColumn;
-}
-
-export interface KeywordStatsRow {
-  guild_id: string;
-  user_id: string;
-  keyword_key: string;
-  count: bigint;
-  updated_at: TimestampColumn;
-}
-
 export interface ReactionRoleMessagesRow {
   id: Generated<string>;
   guild_id: string;
@@ -260,15 +234,6 @@ export interface AnnouncementsRow {
   scheduled_at: string | null;
   posted_at: string | null;
   status: string;
-  created_at: TimestampColumn;
-}
-
-export interface VcPanelConfigsRow {
-  id: string;
-  guild_id: string;
-  category_id: string;
-  name: string;
-  data: ColumnType<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>;
   created_at: TimestampColumn;
 }
 
@@ -419,16 +384,12 @@ export interface Database {
   detecter_timeout_records: DetecterTimeoutRecordsRow;
   audit_log_cursors: AuditLogCursorsRow;
   werewolf_games: WerewolfGamesRow;
-  economy_accounts: EconomyAccountsRow;
-  economy_ledger: EconomyLedgerRow;
-  keyword_stats: KeywordStatsRow;
   reaction_role_messages: ReactionRoleMessagesRow;
   reaction_role_entries: ReactionRoleEntriesRow;
   panel_messages: PanelMessagesRow;
   stamp_usage: StampUsageRow;
   todos: TodosRow;
   announcements: AnnouncementsRow;
-  vc_panel_configs: VcPanelConfigsRow;
   polls: PollsRow;
   ai_r18_user_settings: AiR18UserSettingsRow;
   anonymous_survey_responses: AnonymousSurveyResponsesRow;

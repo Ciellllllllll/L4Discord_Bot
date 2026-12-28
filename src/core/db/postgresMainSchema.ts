@@ -212,3 +212,34 @@ export async function migratePostgresDetecterIncidentsTimeoutIndex(pool: PgQuery
       ON detecter_incidents (guild_id, target_id, action_type, created_at);
   `);
 }
+
+// どこからも使われていない表のうち、空のものだけを削除する。
+// 行が残る表は利用者のデータを守るため残して起動を続ける。表ごとに判定し、存在しない表は飛ばす。
+export async function dropPostgresUnusedEmptyTables(pool: PgQueryable): Promise<void> {
+  await pool.query(`
+    DO $migration$
+    DECLARE
+      target_table text;
+      has_rows boolean;
+    BEGIN
+      FOREACH target_table IN ARRAY ARRAY[
+        'economy_accounts',
+        'economy_ledger',
+        'keyword_stats',
+        'vc_panel_configs'
+      ] LOOP
+        IF to_regclass(format('%I.%I', current_schema(), target_table)) IS NULL THEN
+          CONTINUE;
+        END IF;
+
+        -- 空かどうかを調べる前に行が入らないよう、先に表をロックしてから確認と削除を行う。
+        EXECUTE format('LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE', current_schema(), target_table);
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I)', current_schema(), target_table) INTO has_rows;
+        IF NOT has_rows THEN
+          EXECUTE format('DROP TABLE %I.%I', current_schema(), target_table);
+        END IF;
+      END LOOP;
+    END
+    $migration$;
+  `);
+}
