@@ -195,7 +195,7 @@ async function handleRate(message: Message, ctx: PacchiPrefixDeps, args: string[
   await createPacchiRepositoryForContext(ctx).setRate(message.guildId!, rate);
   await replySafe(
     message,
-    `返信レートを ${rate} にしました。返信までの待ち時間は ${RATE_CONFIG[rate].cooldownSeconds} 秒です。`,
+    `返信レートを ${rate} にしました。一度返信すると、次の返信まで ${RATE_CONFIG[rate].cooldownSeconds} 秒空けます。`,
   );
   return true;
 }
@@ -213,7 +213,7 @@ async function handleStatus(message: Message, ctx: PacchiPrefixDeps): Promise<bo
       { name: "学習", value: channel.learnEnabled ? "ON" : "OFF", inline: true },
       { name: "発話", value: channel.talkEnabled ? "ON" : "OFF", inline: true },
       { name: "返信レート", value: settings.speakRate, inline: true },
-      { name: "待ち時間", value: `${settings.cooldownSeconds}秒`, inline: true },
+      { name: "返信の間隔", value: `${settings.cooldownSeconds}秒`, inline: true },
       { name: "単語", value: String(stats.wordCount), inline: true },
       { name: "短文", value: String(stats.phraseCount), inline: true },
       { name: "絵文字", value: String(stats.emojiCount), inline: true },

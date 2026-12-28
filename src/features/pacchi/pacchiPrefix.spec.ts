@@ -49,7 +49,7 @@ test("handlePacchiPrefixMessage tells that pacchi_rate changes the reply wait ti
   const handled = await handlePacchiPrefixMessage(message as never, ctx as never, "pacchi_rate", ["high"]);
 
   assert.equal(handled, true);
-  assert.deepEqual(replies, ["返信レートを high にしました。返信までの待ち時間は 30 秒です。"]);
+  assert.deepEqual(replies, ["返信レートを high にしました。一度返信すると、次の返信まで 30 秒空けます。"]);
   assert.deepEqual(updates.map((update) => update.params?.[0]), ["high"]);
   assert.deepEqual(updates.map((update) => update.params?.[1]), [30]);
 });
