@@ -17,6 +17,7 @@ function fakeDb(row?: unknown) {
     select: () => query,
     where: () => query,
     executeTakeFirst: async () => row,
+    execute: async () => [],
   };
   return { selectFrom: () => query, insertInto: () => insert };
 }
@@ -158,6 +159,112 @@ test("messageCreate still passes allowed messages to auto replies", async () => 
 
   assert.equal(result.deleted, 0);
   assert.equal(result.pacchiSql.length > 0, true);
+});
+
+// 一括削除イベントを流し、message_logs へ記録できたメッセージ ID と、挿入を試みた回数を返す。
+async function emitBulkDelete(
+  messageIds: string[],
+  options: { failMessageId?: string } = {},
+): Promise<{ inserted: string[]; errors: unknown[]; expansionCalls: string[] }> {
+  const client = new EventEmitter();
+  const inserted: string[] = [];
+  const errors: unknown[] = [];
+  const expansionCalls: string[] = [];
+  let insertAttempts = 0;
+  const pool = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (String(sql).includes("INSERT INTO message_logs")) {
+        insertAttempts += 1;
+        const messageId = String(params?.[11]);
+        if (messageId === options.failMessageId) {
+          throw new Error("message log insert failed");
+        }
+        inserted.push(messageId);
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  const ctx = {
+    client,
+    config: { GUILD_ID },
+    log: {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: (meta: { err?: unknown }) => {
+        if (meta.err) {
+          errors.push(meta.err);
+        }
+      },
+    },
+    db: fakeDb(),
+    ticketDb: fakeDb(),
+    mainPgPool: pool,
+    messageLogPgPool: pool,
+    messageAttachmentPgPool: pool,
+    vcTimePgPool: pool,
+  };
+  const lifecycle = { setJapaneseWorker: async () => undefined, shutdown: async () => undefined };
+  const utilitiesBundle = {
+    expansions: {
+      onDelete: async (message: { id: string }) => {
+        expansionCalls.push(message.id);
+      },
+    },
+  };
+  const messages = new Map(messageIds.map((id) => [id, {
+    id,
+    guildId: GUILD_ID,
+    channelId: "200000000000000001",
+    guild: { id: GUILD_ID },
+    author: {
+      id: "400000000000000001",
+      bot: false,
+      tag: "user",
+      username: "user",
+      globalName: "user",
+    },
+    member: { displayName: "user" },
+    content: `deleted ${id}`,
+    embeds: [],
+    attachments: new Map(),
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+  }]));
+
+  const handle = await registerClientEventHandlers(
+    ctx as never,
+    lifecycle as never,
+    utilitiesBundle as never,
+  );
+  try {
+    client.emit("messageDeleteBulk", messages);
+    const deadline = Date.now() + 5_000;
+    const isComplete = () =>
+      insertAttempts >= messageIds.length && (!options.failMessageId || errors.length > 0);
+    while (!isComplete() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  } finally {
+    await handle.shutdown();
+  }
+  return { inserted, errors, expansionCalls };
+}
+
+test("messageDeleteBulk records every deleted message in the message log", async () => {
+  const result = await emitBulkDelete(["300000000000000001", "300000000000000002", "300000000000000003"]);
+
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.inserted, ["300000000000000001", "300000000000000002", "300000000000000003"]);
+  assert.deepEqual(result.expansionCalls, ["300000000000000001", "300000000000000002", "300000000000000003"]);
+});
+
+test("messageDeleteBulk keeps recording remaining messages when one message fails", async () => {
+  const result = await emitBulkDelete(["300000000000000001", "300000000000000002", "300000000000000003"], {
+    failMessageId: "300000000000000002",
+  });
+
+  assert.equal(result.errors.length, 1);
+  assert.deepEqual(result.inserted, ["300000000000000001", "300000000000000003"]);
 });
 
 test("messageCreate continues AutoMod and replies even when message log options, log insert, or stamp tracking fail", async () => {
