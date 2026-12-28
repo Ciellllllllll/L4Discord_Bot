@@ -1,21 +1,27 @@
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import type { AiHistoryDatabase, AutomoderationDatabase, Database, ReminderDatabase, TicketDatabase } from "./types.js";
-import { attachPoolErrorLogger, PG_POOL_IDLE_TIMEOUT_MS, pgSearchPathOption, type PgPoolLogger } from "./postgres.js";
+import { attachPoolErrorLogger, createPgPoolConfig, PG_DEFAULT_POOL_MAX, type PgPoolLogger } from "./postgres.js";
 
 export type PostgresKyselyOptions = {
   connectionString: string;
   schema: string;
   log?: PgPoolLogger;
+  max?: number;
+  /** 同じスキーマの pg.Pool を使い回すときに渡す。渡したプールは呼び出し側が閉じる。 */
+  pool?: Pool;
 };
 
 function createPostgresKysely<T>(options: PostgresKyselyOptions): Kysely<T> {
-  const pool = new Pool({
+  // 共有プールには createPgPool がすでにエラーロガーを付けているため、二重に付けない。
+  const pool = options.pool ?? new Pool(createPgPoolConfig({
     connectionString: options.connectionString,
-    options: `-c search_path=${pgSearchPathOption(options.schema)},public`,
-    idleTimeoutMillis: PG_POOL_IDLE_TIMEOUT_MS,
-  });
-  attachPoolErrorLogger(pool, options.log);
+    schema: options.schema,
+    max: options.max ?? PG_DEFAULT_POOL_MAX,
+  }));
+  if (!options.pool) {
+    attachPoolErrorLogger(pool, options.log);
+  }
   return new Kysely<T>({
     dialect: new PostgresDialect({ pool }),
   });

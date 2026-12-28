@@ -231,3 +231,136 @@ test("global cache session lock permits a compensation query after a callback SQ
   assert.equal(upsertAttempts, 2);
   assert.equal(calls.at(-1), "SELECT pg_advisory_unlock(hashtext('youtube_video_cache'))");
 });
+
+test("same-name cache locks across repository instances keep only one pooled connection while waiting", async () => {
+  let activeConnections = 0;
+  let maxActiveConnections = 0;
+  let connectCalls = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+  const events: string[] = [];
+  const pool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => {
+      connectCalls += 1;
+      activeConnections += 1;
+      maxActiveConnections = Math.max(maxActiveConnections, activeConnections);
+      return {
+        query: async () => ({ rows: [], rowCount: 1 }),
+        release: () => { activeConnections -= 1; },
+      };
+    },
+  };
+  const firstRepo = new PostgresYouTubeVideoCacheRepository(pool as never);
+  const secondRepo = new PostgresYouTubeVideoCacheRepository(pool as never);
+
+  const first = firstRepo.withVideoCacheLock(async () => {
+    events.push("first:start");
+    markFirstStarted();
+    await firstGate;
+    events.push("first:end");
+  });
+  await firstStarted;
+  const second = secondRepo.withVideoCacheLock(async () => {
+    events.push("second:start");
+    return "second";
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(connectCalls, 1);
+  assert.equal(activeConnections, 1);
+  assert.deepEqual(events, ["first:start"]);
+
+  releaseFirst();
+  assert.equal(await second, "second");
+  await first;
+  assert.equal(connectCalls, 2);
+  assert.equal(maxActiveConnections, 1);
+  assert.deepEqual(events, ["first:start", "first:end", "second:start"]);
+});
+
+test("a failed cache lock holder lets the next waiting call proceed", async () => {
+  let activeConnections = 0;
+  let maxActiveConnections = 0;
+  let connectCalls = 0;
+  let failFirst!: (error: Error) => void;
+  const firstGate = new Promise<void>((_resolve, reject) => { failFirst = reject; });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+  const pool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => {
+      connectCalls += 1;
+      activeConnections += 1;
+      maxActiveConnections = Math.max(maxActiveConnections, activeConnections);
+      return {
+        query: async () => ({ rows: [], rowCount: 1 }),
+        release: () => { activeConnections -= 1; },
+      };
+    },
+  };
+  const firstRepo = new PostgresYouTubeVideoCacheRepository(pool as never);
+  const secondRepo = new PostgresYouTubeVideoCacheRepository(pool as never);
+  const first = firstRepo.withVideoCacheLock(async () => {
+    markFirstStarted();
+    await firstGate;
+  });
+  await firstStarted;
+  const second = secondRepo.withVideoCacheLock(async () => "second");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(connectCalls, 1);
+
+  failFirst(new Error("first failed"));
+  await assert.rejects(first, /first failed/);
+  assert.equal(await second, "second");
+  assert.equal(connectCalls, 2);
+  assert.equal(maxActiveConnections, 1);
+});
+
+test("different cache lock names do not wait for each other", async () => {
+  let activeConnections = 0;
+  let connectCalls = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+  let markRetryStarted!: () => void;
+  const retryStarted = new Promise<void>((resolve) => { markRetryStarted = resolve; });
+  const pool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => {
+      connectCalls += 1;
+      activeConnections += 1;
+      return {
+        query: async () => ({ rows: [], rowCount: 1 }),
+        release: () => { activeConnections -= 1; },
+      };
+    },
+  };
+  const repo = new PostgresYouTubeVideoCacheRepository(pool as never);
+  const first = repo.withVideoCacheLock(async () => {
+    markFirstStarted();
+    await firstGate;
+    return "video";
+  });
+  await firstStarted;
+  assert.equal(activeConnections, 1);
+
+  const second = repo.withGoogleVideoRetryLock(async () => {
+    markRetryStarted();
+    return "retry";
+  });
+  const startedWhileFirstHolds = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 5_000);
+    void retryStarted.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+  releaseFirst();
+  await first;
+  assert.equal(startedWhileFirstHolds, true, "the other lock name should start without waiting");
+  assert.equal(await second, "retry");
+  assert.equal(connectCalls, 2);
+});
