@@ -1,12 +1,16 @@
 import type { Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
+import { nowIso } from "../../core/db/nowIso.js";
 import { componentCardsPayload } from "../../core/componentCard.js";
 import {
   allPendingReplies,
+  allSendingReplies,
+  REPLY_STATUS,
   setReplyConfirmMessageId,
+  updateReplyStatus,
   type ModmailReplyRow,
 } from "./modmailRepliesDb.js";
-import { confirmReplyTextResolved } from "./modmailStaffFlow.js";
+import { confirmReplyTextResolved, editModmailConfirmMessage } from "./modmailStaffFlow.js";
 import {
   buildModmailCloseRow,
   buildModmailConfirmRow,
@@ -34,9 +38,38 @@ function messageHasButtonCustomId(msg: Message, predicate: (customId: string) =>
   return false;
 }
 
+const INTERRUPTED_SENDING_FAILURE_REASON = "送信中に停止したため、届いたか不明";
+const INTERRUPTED_SENDING_CONFIRM_TEXT =
+  "送信中に Bot が停止しました。メッセージが届いたか不明なため、必要なら再度送信してください。";
+
+// 起動時に「送信中」のまま残った返信を失敗として閉じる。
+// 届いたか分からないので自動では再送せず、二重送信を避ける。
+export async function recoverInterruptedModmailReplies(
+  ctx: Pick<CoreDeps, "ticketDb" | "client">,
+): Promise<void> {
+  const sending = await allSendingReplies(ctx);
+  for (const row of sending) {
+    const failedAt = nowIso();
+    const updated = await updateReplyStatus(
+      ctx,
+      row.id,
+      REPLY_STATUS.SENDING,
+      REPLY_STATUS.FAILED,
+      {
+        failed_at: failedAt,
+        failure_reason: INTERRUPTED_SENDING_FAILURE_REASON,
+      },
+    );
+    if (updated === 0) continue;
+    await editModmailConfirmMessage(ctx, row, INTERRUPTED_SENDING_CONFIRM_TEXT);
+  }
+}
+
 // 起動時: 未処理の承認パネル・要約パネルを再同期（DiscordBOTv2 registerPersistentUI 相当）
 
 export async function restoreModmailUiState(ctx: Pick<CoreDeps, "ticketDb" | "client">): Promise<void> {
+  await recoverInterruptedModmailReplies(ctx);
+
   const pending = await allPendingReplies(ctx);
   for (const row of pending) {
     const guild = await ctx.client.guilds.fetch(row.guild_id).catch(() => null);

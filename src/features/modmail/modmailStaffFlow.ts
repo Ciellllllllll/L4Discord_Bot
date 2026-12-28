@@ -201,20 +201,20 @@ async function approveAndSendModmailReply(
   confirmInteractionMessage: Message | null,
   target: ApprovedReplyTarget,
 ): Promise<{ ok: boolean; message: string }> {
-  // ステータスを保留中から承認・送信済みへ原子的に更新する。
+  // ステータスを保留中から送信中へ原子的に更新し、送信する権利を1人だけに渡す。
+  // 送信済みへ先に更新すると、DM 送信前に停止したとき未送信のまま送信済みになってしまう。
   const approvedAt = nowIso();
-  const updatedCount = await updateReplyStatus(
+  const claimedCount = await updateReplyStatus(
     ctx,
     reply.id,
     REPLY_STATUS.PENDING,
-    REPLY_STATUS.APPROVED_SENT,
+    REPLY_STATUS.SENDING,
     {
       approver_staff_id: staffId,
       approved_at: approvedAt,
-      sent_at: approvedAt,
     },
   );
-  if (updatedCount === 0) {
+  if (claimedCount === 0) {
     return { ok: false, message: "この返信予約は既に処理済みです。" };
   }
 
@@ -247,10 +247,10 @@ async function approveAndSendModmailReply(
     dmError = error;
   }
 
-  // DM 送信に失敗した場合は FAILED へ戻し、確認メッセージとイベントを更新する。
+  // DM 送信に失敗した場合は FAILED へ更新し、確認メッセージとイベントを更新する。
   if (dmError) {
     const failedAt = nowIso();
-    await updateReplyStatus(ctx, reply.id, REPLY_STATUS.APPROVED_SENT, REPLY_STATUS.FAILED, {
+    await updateReplyStatus(ctx, reply.id, REPLY_STATUS.SENDING, REPLY_STATUS.FAILED, {
       failed_at: failedAt,
       failure_reason: String(dmError),
     });
@@ -260,7 +260,10 @@ async function approveAndSendModmailReply(
     return { ok: false, message: "ユーザーへの DM 送信に失敗しました。" };
   }
 
-  // 送信成功時は確認メッセージとイベントを更新して完了を返す。
+  // 送信成功時は送信済みと送信時刻を記録してから、確認メッセージとイベントを更新する。
+  await updateReplyStatus(ctx, reply.id, REPLY_STATUS.SENDING, REPLY_STATUS.APPROVED_SENT, {
+    sent_at: nowIso(),
+  });
   await editModmailConfirmMessage(ctx, reply, "送信済み", confirmInteractionMessage);
   // 成功ログの記録は待たずに結果を返す。
   void logModmailEvent(ctx, "REPLY_SENT", { reply_id: reply.id, ...target.eventPayload });

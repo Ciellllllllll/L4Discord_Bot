@@ -11,6 +11,8 @@ import {
 
 export const REPLY_STATUS = {
   PENDING: "Pending",
+  // DM 送信の権利を確保した状態。送信中に停止した行は起動時に失敗として扱う。
+  SENDING: "Sending",
   APPROVED_SENT: "ApprovedSent",
   REJECTED: "Rejected",
   FAILED: "Failed",
@@ -39,6 +41,17 @@ export async function allPendingReplies(ctx: Pick<CoreDeps, "ticketDb">): Promis
     .selectFrom("modmail_replies")
     .selectAll()
     .where("status", "=", REPLY_STATUS.PENDING)
+    .orderBy("created_at", "asc")
+    .execute();
+}
+
+export async function allSendingReplies(
+  ctx: Pick<CoreDeps, "ticketDb">,
+): Promise<ModmailReplyRow[]> {
+  return await ctx.ticketDb
+    .selectFrom("modmail_replies")
+    .selectAll()
+    .where("status", "=", REPLY_STATUS.SENDING)
     .orderBy("created_at", "asc")
     .execute();
 }
