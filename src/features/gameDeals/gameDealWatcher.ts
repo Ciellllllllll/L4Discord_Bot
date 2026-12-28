@@ -205,13 +205,7 @@ export async function notifyFreeGameDealItems(
     ctx.log.warn({ channelId: configuredChannelId }, "game deal notify channel unavailable");
     return 0;
   }
-  const roleMention = gameDealRoleMention(ctx);
-  if (roleMention) {
-    throwIfAborted(signal);
-    await channel
-      .send({ content: roleMention, allowedMentions: gameDealAllowedRoleMentions(ctx) })
-      .catch((err) => ctx.log.warn({ err }, "game deal free role mention send failed"));
-  }
+  // 送信に成功したら、中断の確認より先に通知済みを記録する。記録の前に止まると、再起動後に同じ通知が二重に届く。
   for (const chunk of chunkItems(notifyItems)) {
     throwIfAborted(signal);
     if (chunk.some((item) => item.components && item.components.length > 0)) {
@@ -227,7 +221,6 @@ export async function notifyFreeGameDealItems(
             return null;
         });
         if (sent) {
-          throwIfAborted(signal);
           sentCount += 1;
           await markItemsNotified(repo, [item]);
         }
@@ -243,10 +236,20 @@ export async function notifyFreeGameDealItems(
           return null;
         });
       if (sent) {
-        throwIfAborted(signal);
         sentCount += chunk.length;
         await markItemsNotified(repo, chunk);
       }
+    }
+  }
+  throwIfAborted(signal);
+  // メンションを先に送ると、カード送信が失敗し続ける間、巡回のたびにメンションだけが届く。
+  // 全チャンクの処理後に1件以上カードを送れていれば、ロールメンションを1回だけ送る。
+  if (sentCount > 0) {
+    const roleMention = gameDealRoleMention(ctx);
+    if (roleMention) {
+      await channel
+        .send({ content: roleMention, allowedMentions: gameDealAllowedRoleMentions(ctx) })
+        .catch((err) => ctx.log.warn({ err }, "game deal free role mention send failed"));
     }
   }
   return sentCount;
@@ -281,14 +284,6 @@ export async function notifySubscriptionHits(
       subscriptionId: group.subscriptionIds[0]!,
       userId: users[0]!,
     });
-    await channel
-      .send({
-        content: `${users.map((userId) => `<@${userId}>`).join(" ")} 登録したゲームが割引されています。`,
-        allowedMentions: { users },
-      })
-      .catch((err) => {
-        ctx.log.warn({ err, subscriptionIds: group.subscriptionIds }, "game deal subscription mention send failed");
-      });
     const sent = await channel
       .send({
         ...componentCardsPayload([buildSubscriptionDealEmbed(hit)], [buildSubscriptionButtons(notificationId)]),
@@ -300,6 +295,16 @@ export async function notifySubscriptionHits(
       });
     if (sent) {
       await repo.markSubscriptionsNotified(group.subscriptionIds, hit.stateKey);
+      // メンションを先に送ると、カード送信が失敗し続ける間、巡回のたびにメンションだけが届く。
+      // カードを送れたときだけメンションを送り、メンションの失敗は警告だけで記録は取り消さない。
+      await channel
+        .send({
+          content: `${users.map((userId) => `<@${userId}>`).join(" ")} 登録したゲームが割引されています。`,
+          allowedMentions: { users },
+        })
+        .catch((err) => {
+          ctx.log.warn({ err, subscriptionIds: group.subscriptionIds }, "game deal subscription mention send failed");
+        });
       await repo.setNotificationMessage(notificationId, sent.id);
     }
   }
