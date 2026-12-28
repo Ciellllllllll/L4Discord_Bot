@@ -240,14 +240,6 @@ jobs:
             }
 
             check_release_sha
-
-            # 戻す先を checkout 前のコミットから記録する。形式は使う前に確かめる。
-            previous_commit=$(run_git rev-parse --verify HEAD 2>/dev/null || true)
-            if ! printf '%s\n' "$previous_commit" | grep -Eq '^[0-9a-f]{40}$'; then
-              echo "Could not determine the previous release commit; rollback will not be possible." >&2
-              previous_commit=
-            fi
-
             run_git checkout --force --detach "$RELEASE_SHA"
 
             image_env=/opt/L4_DiscordBot/.deploy-bot-image.env
@@ -255,31 +247,17 @@ jobs:
               sudo /usr/bin/docker "$@"
             }
             compose() {
-              if [ -f "$image_env" ]; then
-                sudo /usr/bin/docker compose -p l4discord --env-file "$compose_env" --env-file "$image_env" "$@"
-              else
-                sudo /usr/bin/docker compose -p l4discord --env-file "$compose_env" "$@"
-              fi
+              sudo /usr/bin/docker compose -p l4discord --env-file "$compose_env" --env-file "$image_env" "$@"
             }
             # shellcheck source=scripts/deploy-bot-health.sh
             . scripts/deploy-bot-health.sh
             # shellcheck source=scripts/deploy-bot-release.sh
             . scripts/deploy-bot-release.sh
 
-            # 配備前のイメージと .deploy-bot-image.env を、新しいイメージで上書きする前に控える。
-            previous_image_env_existed=false
-            previous_image_env_content=
-            if [ -f "$image_env" ]; then
-              previous_image_env_existed=true
-              previous_image_env_content=$(cat "$image_env")
-            fi
+            # 戻す先は、配備前に動いているコンテナのイメージだけから決める。
+            # 前回の配備が途中で止まっていても、HEAD や .deploy-bot-image.env の古い情報に引きずられない。
             previous_image=
-            previous_bot_container=$(compose ps -q bot || true)
-            if [ -n "$previous_bot_container" ]; then
-              previous_image=$(docker_cli inspect -f '{{.Config.Image}}' "$previous_bot_container" 2>/dev/null || true)
-            fi
-            if ! printf '%s\n' "$previous_image" | grep -Eq '^ghcr\.io/ciellllllllll/l4discord_bot:[0-9a-f]{40}$'; then
-              echo "Could not determine the previous bot image; rollback will not be possible (found: '${previous_image}')." >&2
+            if ! previous_image=$(capture_previous_bot_image); then
               previous_image=
             fi
 
@@ -324,9 +302,6 @@ jobs:
             if ! deploy_bot_release \
               "$BOT_IMAGE" \
               "$previous_image" \
-              "$previous_commit" \
-              "$previous_image_env_existed" \
-              "$previous_image_env_content" \
               "$pre_deploy_backup_path"; then
               exit 1
             fi

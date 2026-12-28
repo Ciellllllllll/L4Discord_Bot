@@ -9,7 +9,7 @@ trap 'rm -rf -- "$test_root"' EXIT
 
 new_image=ghcr.io/ciellllllllll/l4discord_bot:2222222222222222222222222222222222222222
 old_image=ghcr.io/ciellllllllll/l4discord_bot:1111111111111111111111111111111111111111
-old_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+old_commit=1111111111111111111111111111111111111111
 test_backup_path=/opt/L4_DiscordBot/.deploy-db-backups/pre-deploy-test.dump
 
 fail() {
@@ -80,6 +80,9 @@ if [[ ${1:-} == compose ]]; then
       exit 0
       ;;
     ps)
+      if [[ ${MOCK_MODE:-} == compose_ps_fail ]]; then
+        exit 1
+      fi
       printf 'NAME   IMAGE\nbot    test\n'
       exit 0
       ;;
@@ -188,50 +191,59 @@ setup_case() {
   printf '%s\n' "$case_root"
 }
 
+setup_mock_env() {
+  local case_root=$1
+  local mode=$2
+  export PATH="$case_root/bin:$PATH"
+  export MOCK_STATE_DIR="$case_root/state"
+  export MOCK_DOCKER_LOG="$case_root/docker.log"
+  export MOCK_COMPOSE_LOG="$case_root/compose.log"
+  export MOCK_GIT_LOG="$case_root/git.log"
+  export MOCK_SLEEP_LOG="$case_root/sleep.log"
+  export MOCK_NEW_IMAGE="$new_image"
+  export MOCK_OLD_IMAGE="$old_image"
+  export MOCK_MODE="$mode"
+  export MOCK_GIT_CAT_FILE_FAIL="${MOCK_GIT_CAT_FILE_FAIL:-0}"
+  export MOCK_PULL_FAIL="${MOCK_PULL_FAIL:-0}"
+  image_env="$case_root/image.env"
+  docker_cli() {
+    docker "$@"
+  }
+  compose() {
+    local env_image=
+    if [[ -f $image_env ]]; then
+      env_image=$(sed -n 's/^BOT_IMAGE=//p' "$image_env" | tail -n 1)
+    fi
+    BOT_IMAGE="$env_image" docker compose "$@"
+  }
+  run_git() {
+    git "$@"
+  }
+}
+
 run_deploy() {
   local case_root=$1
   local mode=$2
   local previous_image=$3
-  local previous_commit=$4
-  local previous_env_existed=$5
-  local previous_env_content=$6
   (
-    export PATH="$case_root/bin:$PATH"
-    export MOCK_STATE_DIR="$case_root/state"
-    export MOCK_DOCKER_LOG="$case_root/docker.log"
-    export MOCK_COMPOSE_LOG="$case_root/compose.log"
-    export MOCK_GIT_LOG="$case_root/git.log"
-    export MOCK_SLEEP_LOG="$case_root/sleep.log"
-    export MOCK_NEW_IMAGE="$new_image"
-    export MOCK_OLD_IMAGE="$old_image"
-    export MOCK_MODE="$mode"
-    export MOCK_GIT_CAT_FILE_FAIL="${MOCK_GIT_CAT_FILE_FAIL:-0}"
-    export MOCK_PULL_FAIL="${MOCK_PULL_FAIL:-0}"
-    image_env="$case_root/image.env"
-    docker_cli() {
-      docker "$@"
-    }
-    compose() {
-      local env_image=
-      if [[ -f $image_env ]]; then
-        env_image=$(sed -n 's/^BOT_IMAGE=//p' "$image_env" | tail -n 1)
-      fi
-      BOT_IMAGE="$env_image" docker compose "$@"
-    }
-    run_git() {
-      git "$@"
-    }
-    deploy_bot_release "$new_image" "$previous_image" "$previous_commit" \
-      "$previous_env_existed" "$previous_env_content" "$test_backup_path" \
+    setup_mock_env "$case_root" "$mode"
+    deploy_bot_release "$new_image" "$previous_image" "$test_backup_path" \
       >"$case_root/stdout"
+  )
+}
+
+run_capture() {
+  local case_root=$1
+  (
+    setup_mock_env "$case_root" healthy
+    capture_previous_bot_image
   )
 }
 
 run_success_case() {
   local case_root
   case_root=$(setup_case success)
-  if ! run_deploy "$case_root" healthy "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+  if ! run_deploy "$case_root" healthy "$old_image" 2>"$case_root/stderr"; then
     fail 'successful deployment was reported as failed'
   fi
   [[ ! -s $case_root/git.log ]] || fail 'successful deployment ran rollback git commands'
@@ -244,15 +256,30 @@ run_success_case() {
   [[ $(cat "$case_root/sleep.log") == 35 ]] || fail 'unexpected wait during successful deployment'
 }
 
+run_compose_ps_failure_case() {
+  local case_root
+  case_root=$(setup_case compose-ps-failure)
+  if ! run_deploy "$case_root" compose_ps_fail "$old_image" 2>"$case_root/stderr"; then
+    fail 'healthy deployment was reported as failed when compose ps failed'
+  fi
+  [[ ! -s $case_root/git.log ]] || fail 'compose ps failure rolled back a healthy deployment'
+  [[ $(grep -c 'compose up' "$case_root/compose.log") -eq 1 ]] ||
+    fail 'compose ps failure started another bot container'
+  grep -Fq 'Failed to show compose status after deployment' "$case_root/stderr" ||
+    fail 'compose ps failure was not reported'
+}
+
 run_rollback_case() {
   local case_root
   case_root=$(setup_case rollback)
-  if run_deploy "$case_root" new_exited "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+  if run_deploy "$case_root" new_exited "$old_image" 2>"$case_root/stderr"; then
     fail 'failed deployment was reported as successful'
   fi
   grep -Fq "checkout --force --detach $old_commit" "$case_root/git.log" ||
     fail 'rollback did not check out the previous commit'
+  if grep -Fq 'rev-parse' "$case_root/git.log"; then
+    fail 'rollback used HEAD instead of the image tag commit'
+  fi
   [[ $(cat "$case_root/image.env") == "BOT_IMAGE=$old_image" ]] ||
     fail 'rollback did not restore .deploy-bot-image.env'
   [[ $(grep -c 'compose up' "$case_root/compose.log") -eq 2 ]] ||
@@ -270,26 +297,41 @@ run_rollback_case() {
     fail 'successful rollback was not reported'
 }
 
-run_absent_image_env_case() {
+run_mismatched_state_rollback_case() {
   local case_root
-  case_root=$(setup_case absent-image-env)
-  if run_deploy "$case_root" new_exited "$old_image" "$old_commit" false "" \
-    2>"$case_root/stderr"; then
-    fail 'failed deployment without a previous image env file was reported as successful'
+  local previous_image
+  case_root=$(setup_case mismatched-state)
+  # 前回の配備が途中で止まり、HEAD と .deploy-bot-image.env は新しい版を指している。
+  # 動いているコンテナは前の版のまま。
+  printf 'old-bot\n' >"$case_root/state/current_container"
+  printf '%s\n' "$old_image" >"$case_root/state/current_image"
+  printf 'BOT_IMAGE=%s\n' "$new_image" >"$case_root/image.env"
+
+  previous_image=$(run_capture "$case_root") ||
+    fail 'could not capture the running container image'
+  [[ $previous_image == "$old_image" ]] ||
+    fail "captured image $previous_image instead of the running container image"
+
+  if run_deploy "$case_root" new_exited "$previous_image" 2>"$case_root/stderr"; then
+    fail 'failed deployment from mismatched state was reported as successful'
   fi
+  grep -Fq "checkout --force --detach $old_commit" "$case_root/git.log" ||
+    fail 'mismatched state did not check out the running container commit'
+  if grep -Fq "checkout --force --detach ${new_image##*:}" "$case_root/git.log"; then
+    fail 'mismatched state checked out the failed release commit instead of the running image commit'
+  fi
+  [[ $(cat "$case_root/image.env") == "BOT_IMAGE=$old_image" ]] ||
+    fail 'mismatched state did not write the running container image to .deploy-bot-image.env'
   grep -Fq "BOT_IMAGE=$old_image compose up -d --no-deps --force-recreate bot" "$case_root/compose.log" ||
-    fail 'rollback did not use the previous image when the env file did not exist before'
-  [[ ! -e $case_root/image.env ]] ||
-    fail 'rollback left .deploy-bot-image.env behind when it did not exist before'
+    fail 'mismatched state did not start the running container image'
   grep -Fq 'Rolled back the bot' "$case_root/stderr" ||
-    fail 'rollback without a previous image env file was not reported'
+    fail 'rollback from mismatched state was not reported'
 }
 
 run_compose_up_failure_case() {
   local case_root
   case_root=$(setup_case compose-up-failure)
-  if run_deploy "$case_root" compose_up_fail "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+  if run_deploy "$case_root" compose_up_fail "$old_image" 2>"$case_root/stderr"; then
     fail 'compose up failure was reported as successful'
   fi
   grep -Fq "checkout --force --detach $old_commit" "$case_root/git.log" ||
@@ -305,8 +347,7 @@ run_compose_up_failure_case() {
 run_unknown_image_case() {
   local case_root
   case_root=$(setup_case unknown-image)
-  if run_deploy "$case_root" new_exited '' "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+  if run_deploy "$case_root" new_exited '' 2>"$case_root/stderr"; then
     fail 'failed deployment with unknown previous image was reported as successful'
   fi
   [[ ! -s $case_root/git.log ]] || fail 'unknown rollback target ran git commands'
@@ -322,8 +363,7 @@ run_unknown_commit_case() {
   local case_root
   case_root=$(setup_case unknown-commit)
   if MOCK_GIT_CAT_FILE_FAIL=1 \
-    run_deploy "$case_root" new_exited "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+    run_deploy "$case_root" new_exited "$old_image" 2>"$case_root/stderr"; then
     fail 'failed deployment with missing previous commit was reported as successful'
   fi
   if grep -Fq "checkout --force --detach $old_commit" "$case_root/git.log"; then
@@ -338,7 +378,7 @@ run_unknown_commit_case() {
 run_rollback_failure_case() {
   local case_root
   case_root=$(setup_case rollback-failure)
-  if run_deploy "$case_root" rollback_compose_up_fail "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
+  if run_deploy "$case_root" rollback_compose_up_fail "$old_image" \
     2>"$case_root/stderr"; then
     fail 'failed rollback was reported as successful'
   fi
@@ -356,8 +396,7 @@ run_missing_old_image_pull_case() {
   local case_root
   case_root=$(setup_case pull-missing)
   rm -f "$case_root/state/old_image_present"
-  if run_deploy "$case_root" new_exited "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+  if run_deploy "$case_root" new_exited "$old_image" 2>"$case_root/stderr"; then
     fail 'failed deployment with missing previous image was reported as successful'
   fi
   grep -Fq "pull $old_image" "$case_root/docker.log" ||
@@ -375,8 +414,7 @@ run_pull_failure_case() {
   case_root=$(setup_case pull-failure)
   rm -f "$case_root/state/old_image_present"
   if MOCK_PULL_FAIL=1 \
-    run_deploy "$case_root" new_exited "$old_image" "$old_commit" true "BOT_IMAGE=$old_image" \
-    2>"$case_root/stderr"; then
+    run_deploy "$case_root" new_exited "$old_image" 2>"$case_root/stderr"; then
     fail 'failed pull during rollback was reported as successful'
   fi
   grep -Fq "pull $old_image" "$case_root/docker.log" || fail 'previous image pull was not attempted'
@@ -389,8 +427,9 @@ run_pull_failure_case() {
 }
 
 run_success_case
+run_compose_ps_failure_case
 run_rollback_case
-run_absent_image_env_case
+run_mismatched_state_rollback_case
 run_compose_up_failure_case
 run_unknown_image_case
 run_unknown_commit_case

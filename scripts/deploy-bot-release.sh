@@ -4,6 +4,29 @@
 
 bot_image_pattern='^ghcr\.io/ciellllllllll/l4discord_bot:[0-9a-f]{40}$'
 
+# 配備前に動いている Bot コンテナのイメージを返す。
+# イメージのタグはコミットの SHA なので、戻す先のコミットもこの値から決まる。
+# 使用前に docker_cli, compose 関数を定義しておく。分からないときは 1 を返す。
+capture_previous_bot_image() {
+  local bot_container
+  local image
+
+  bot_container=$(compose ps -q bot || true)
+  if [ -z "$bot_container" ]; then
+    echo 'Could not find a running bot container before deployment; rollback will not be possible.' >&2
+    return 1
+  fi
+  if ! image=$(docker_cli inspect -f '{{.Config.Image}}' "$bot_container" 2>/dev/null); then
+    echo "Could not inspect the running bot container $bot_container; rollback will not be possible." >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$image" | grep -Eq "$bot_image_pattern"; then
+    echo "Unexpected running bot image '$image'; rollback will not be possible." >&2
+    return 1
+  fi
+  printf '%s\n' "$image"
+}
+
 # 手動で前の版へ戻すときの手順をログに出す。
 print_manual_rollback_instructions() {
   local previous_image=$1
@@ -32,23 +55,17 @@ print_manual_rollback_instructions() {
 # 成功なら 0、失敗なら 1 を返す。
 rollback_bot_deployment() {
   local previous_image=$1
-  local previous_commit=$2
-  local previous_image_env_existed=$3
-  local previous_image_env_content=$4
-  local backup_path=$5
+  local backup_path=$2
+  local previous_commit=
   local restored_container
   local restored_logs
 
   if ! printf '%s\n' "$previous_image" | grep -Eq "$bot_image_pattern"; then
     echo "Cannot roll back because the previous bot image is unknown or invalid: '${previous_image}'." >&2
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
+    print_manual_rollback_instructions "$previous_image" '' "$backup_path"
     return 1
   fi
-  if ! printf '%s\n' "$previous_commit" | grep -Eq '^[0-9a-f]{40}$'; then
-    echo "Cannot roll back because the previous release commit is unknown or invalid: '${previous_commit}'." >&2
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
-    return 1
-  fi
+  previous_commit=${previous_image##*:}
   if ! run_git cat-file -e "${previous_commit}^{commit}" 2>/dev/null; then
     echo "Cannot roll back because the previous release commit $previous_commit is not in the repository." >&2
     print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
@@ -63,20 +80,12 @@ rollback_bot_deployment() {
     return 1
   fi
 
-  # compose は sudo 経由で環境変数が消えるため、.deploy-bot-image.env から BOT_IMAGE を読む。
-  # 前のファイルが無かった場合も、戻している間だけ前のイメージを書いておく。
-  if [ "$previous_image_env_existed" = true ]; then
-    if ! printf '%s\n' "$previous_image_env_content" > "$image_env"; then
-      echo "Failed to restore $image_env." >&2
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
-      return 1
-    fi
-  else
-    if ! printf 'BOT_IMAGE=%s\n' "$previous_image" > "$image_env"; then
-      echo "Failed to write $image_env for rollback." >&2
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
-      return 1
-    fi
+  # compose は .deploy-bot-image.env から BOT_IMAGE を読む。前のファイルの中身には頼らず、
+  # 動いているコンテナのイメージを常に書き戻す。
+  if ! printf 'BOT_IMAGE=%s\n' "$previous_image" > "$image_env"; then
+    echo "Failed to write $image_env for rollback." >&2
+    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path"
+    return 1
   fi
   if ! chmod 0644 "$image_env"; then
     echo "Failed to set permissions on $image_env." >&2
@@ -127,16 +136,12 @@ rollback_bot_deployment() {
 }
 
 # 新しい Bot を起動して判定する。失敗したら前の版へ戻し、成否に関係なく失敗を返す。
-# 引数: 新しいイメージ, 前のイメージ, 前のコミット, 前の .deploy-bot-image.env の有無,
-#       前の .deploy-bot-image.env の内容, 配備前 DB バックアップの場所
+# 引数: 新しいイメージ, 前のイメージ, 配備前 DB バックアップの場所
 # 成功なら 0、失敗（戻せた場合も含む）なら 1 を返す。
 deploy_bot_release() {
   local new_image=$1
   local previous_image=$2
-  local previous_commit=$3
-  local previous_image_env_existed=$4
-  local previous_image_env_content=$5
-  local backup_path=$6
+  local backup_path=$3
   local bot_container=
   local bot_logs=
   local bot_deployment_ok=false
@@ -155,7 +160,7 @@ deploy_bot_release() {
   fi
 
   if ! compose ps; then
-    bot_deployment_ok=false
+    echo 'Failed to show compose status after deployment.' >&2
   fi
   if [ -n "$bot_container" ]; then
     bot_logs=$(docker_cli logs "$bot_container" 2>&1 || true)
@@ -168,18 +173,8 @@ deploy_bot_release() {
 
   echo 'Deployment of the new bot image failed.' >&2
   echo "The database was not rolled back. Pre-deploy database backup: ${backup_path:-/opt/L4_DiscordBot/.deploy-db-backups}" >&2
-  if ! rollback_bot_deployment \
-    "$previous_image" \
-    "$previous_commit" \
-    "$previous_image_env_existed" \
-    "$previous_image_env_content" \
-    "$backup_path"; then
+  if ! rollback_bot_deployment "$previous_image" "$backup_path"; then
     echo 'Rollback to the previous release failed; manual recovery is required.' >&2
-  fi
-  if [ "$previous_image_env_existed" != true ]; then
-    if ! rm -f -- "$image_env"; then
-      echo "Failed to remove $image_env to restore its previous state." >&2
-    fi
   fi
   return 1
 }
