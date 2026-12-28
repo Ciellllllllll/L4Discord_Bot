@@ -73,6 +73,24 @@ export async function isModmailStaff(
   );
 }
 
+// 対応中の modmail / 異議申し立てスレッドと投稿者のスタッフ判定をまとめる。
+// 投稿時の転送処理と、編集時のモデレーション除外で同じ条件を使うため、判定だけをここに置く。
+async function resolveActiveModmailThreadForStaff(message: Message, ctx: Pick<CoreDeps, "config" | "ticketDb">) {
+  if (!message.guild || message.author.bot) return null;
+  if (!message.channel?.isThread()) return null;
+  const threadId = message.channel.id;
+  const ticket = await getOpenModmailByThreadId(ctx, threadId);
+  const appealHold = ticket ? undefined : await getAppealHoldByThreadId(ctx, threadId);
+  if (!ticket && !appealHold) return null;
+  const isStaff = await isModmailStaff(message.guild, message.author.id, message.member, ctx);
+  return { ticket, appealHold, isStaff };
+}
+
+// 対応中のスレッドでスタッフが書いたメッセージかどうかを返す。編集時のモデレーション除外で使う。
+export async function isStaffInActiveModmailThread(message: Message, ctx: Pick<CoreDeps, "config" | "ticketDb">): Promise<boolean> {
+  return (await resolveActiveModmailThreadForStaff(message, ctx))?.isStaff === true;
+}
+
 export function confirmReplyText(reply: {
   fixed_reply_body: string;
   attachment_metadata: string;
@@ -389,14 +407,12 @@ export async function handleModmailStaffReplyCommand(message: Message, ctx: Pick
   if (!message.guild || !message.channel?.isThread()) return false;
   if (!message.content.trim().startsWith(MODMAIL_REPLY_COMMAND)) return false;
 
-  const ticket = await getOpenModmailByThreadId(ctx, message.channel.id);
-  const appealHold = ticket ? undefined : await getAppealHoldByThreadId(ctx, message.channel.id);
-  if (!ticket && !appealHold) {
+  const resolved = await resolveActiveModmailThreadForStaff(message, ctx);
+  if (!resolved) {
     return false;
   }
-
-  const staff = await isModmailStaff(message.guild, message.author.id, message.member, ctx);
-  if (!staff) {
+  const { ticket, appealHold, isStaff } = resolved;
+  if (!isStaff) {
     await message.reply({ content: "スタッフ権限がありません。" }).catch(() => undefined);
     return true;
   }
@@ -469,14 +485,11 @@ export async function routeModmailGuildThreadMessage(message: Message, ctx: Pick
     return handleModmailStaffReplyCommand(message, ctx);
   }
   if (!message.channel?.isThread()) return false;
-  const ticket = await getOpenModmailByThreadId(ctx, message.channel.id);
-  const appealHold = ticket ? undefined : await getAppealHoldByThreadId(ctx, message.channel.id);
-  if (!ticket && !appealHold) return false;
-  const staff = await isModmailStaff(message.guild, message.author.id, message.member, ctx);
-  if (!staff) return false;
+  const resolved = await resolveActiveModmailThreadForStaff(message, ctx);
+  if (!resolved?.isStaff) return false;
   void logModmailEvent(ctx, "STAFF_NORMAL_MESSAGE", {
-    ticket_id: ticket?.id,
-    appeal_id: appealHold?.id,
+    ticket_id: resolved.ticket?.id,
+    appeal_id: resolved.appealHold?.id,
     author_staff_id: message.author.id,
     content: message.content?.slice(0, 500),
   });

@@ -9,7 +9,7 @@ import { handleSlashCommand } from "../commands/slashHandlers.js";
 import { getGuildSettingsData } from "../core/guildSettings.js";
 import { getDetecterService } from "../features/detecter/detecterService.js";
 import { startJapaneseWorkerIfEnabled } from "../features/japaneseAnalysis/japaneseWorkerProcess.js";
-import { cancelPendingRepliesBySource, routeModmailGuildThreadMessage } from "../features/modmail/modmailStaffFlow.js";
+import { cancelPendingRepliesBySource, isStaffInActiveModmailThread, routeModmailGuildThreadMessage } from "../features/modmail/modmailStaffFlow.js";
 import { handleModmailDmMessage } from "../features/modmail/modmailService.js";
 import { handleAutoModerationMessage } from "../features/moderation/autoModerationMessage.js";
 import { handleEmojiGuardMessage, handleEmojiGuardReaction } from "../features/moderation/emojiGuard.js";
@@ -48,6 +48,38 @@ async function hydrateEditedMessageForModeration(
       "messageUpdate moderation check skipped: failed to fetch partial message",
     );
     return null;
+  }
+}
+
+// message.fetch() の結果は member が null のことがある。管理者の除外を落とさないよう補ってから検査する。
+async function ensureEditedMessageMemberForModeration(
+  message: Message,
+  log: BotContext["log"],
+): Promise<boolean> {
+  if (message.member) return true;
+  if (!message.guild) {
+    log.warn(
+      { messageId: message.id, authorId: message.author.id },
+      "messageUpdate moderation check skipped: message guild is unavailable",
+    );
+    return false;
+  }
+  try {
+    const member = await message.guild.members.fetch(message.author.id);
+    if (!member) {
+      log.warn(
+        { messageId: message.id, authorId: message.author.id },
+        "messageUpdate moderation check skipped: failed to fetch message member",
+      );
+      return false;
+    }
+    return true;
+  } catch (err) {
+    log.warn(
+      { err, messageId: message.id, authorId: message.author.id },
+      "messageUpdate moderation check skipped: failed to fetch message member",
+    );
+    return false;
   }
 }
 
@@ -212,6 +244,10 @@ export async function registerClientEventHandlers(
       try {
         const target = await hydrateEditedMessageForModeration(message, log);
         if (!target) return;
+        if (!(await ensureEditedMessageMemberForModeration(target, log))) return;
+        // 対応中の modmail / 異議申し立てスレッドの担当者の投稿は、投稿時と同じ条件で検査しない。
+        // 対象サーバー以外では、この判定のための DB 問い合わせをしない。
+        if (target.guildId === config.GUILD_ID && (await isStaffInActiveModmailThread(target, ctx))) return;
         if (await handleAutoModerationMessage(target, ctx, { isEdit: true })) return;
         await handleEmojiGuardMessage(target, ctx);
       } catch (err) {

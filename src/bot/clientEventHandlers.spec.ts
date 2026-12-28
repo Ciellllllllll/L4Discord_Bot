@@ -301,6 +301,44 @@ test("messageCreate continues AutoMod and replies even when message log options,
   assert.equal(onStampFail.errors.length >= 1, true);
 });
 
+type UpdateMember = {
+  guild: { id: string };
+  roles: { cache: { has: (roleId: string) => boolean } };
+  permissions: { has: (flag: unknown) => boolean };
+  moderatable: boolean;
+};
+
+type UpdateMessage = {
+  id: string;
+  guildId: string;
+  channelId: string;
+  guild: {
+    id: string;
+    members: {
+      me: { permissionsIn: () => { has: () => boolean } };
+      fetch: (userId: string) => Promise<unknown>;
+    };
+  };
+  author?: { id: string; bot: boolean; tag: string; toString: () => string };
+  member: UpdateMember | null;
+  channel: {
+    id: string;
+    isThread: () => boolean;
+    isTextBased: () => boolean;
+    isDMBased: () => boolean;
+    send: (payload: { content?: string }) => Promise<null>;
+  };
+  attachments: Map<string, unknown>;
+  stickers: Map<string, unknown>;
+  embeds: unknown[];
+  content?: string;
+  editedTimestamp: number | null;
+  createdAt: Date;
+  partial: boolean;
+  delete: () => Promise<void>;
+  reply: (payload: { content?: string }) => Promise<void>;
+};
+
 // messageUpdate の検査用に、投稿時と同じ形のメッセージを作る。
 function createUpdateMessage(options: {
   content?: string;
@@ -308,37 +346,48 @@ function createUpdateMessage(options: {
   partial?: boolean;
   messageId: string;
   authorId: string;
+  guildId?: string;
+  isThread?: boolean;
+  member?: UpdateMember | null;
   onDelete: () => void;
-}) {
-  const message: {
-    id: string;
-    guildId: string;
-    channelId: string;
-    guild: { id: string; members: { me: { permissionsIn: () => { has: () => boolean } } } };
-    author?: { id: string; bot: boolean; tag: string; toString: () => string };
-    member: { permissions: { has: () => boolean }; moderatable: boolean };
-    channel: { id: string; isThread: () => boolean; isTextBased: () => boolean; isDMBased: () => boolean };
-    attachments: Map<string, unknown>;
-    stickers: Map<string, unknown>;
-    embeds: unknown[];
-    content?: string;
-    editedTimestamp: number | null;
-    createdAt: Date;
-    partial: boolean;
-    delete: () => Promise<void>;
-  } = {
+  onReply: (content: string) => void;
+  onChannelSend: (content: string) => void;
+}): UpdateMessage {
+  const guildId = options.guildId ?? GUILD_ID;
+  const defaultMember: UpdateMember = {
+    guild: { id: guildId },
+    roles: { cache: { has: () => false } },
+    permissions: { has: () => false },
+    moderatable: false,
+  };
+  const message: UpdateMessage = {
     id: options.messageId,
-    guildId: GUILD_ID,
+    guildId,
     channelId: "200000000000000001",
-    guild: { id: GUILD_ID, members: { me: { permissionsIn: () => ({ has: () => true }) } } },
+    guild: {
+      id: guildId,
+      members: {
+        me: { permissionsIn: () => ({ has: () => true }) },
+        fetch: async () => null,
+      },
+    },
     author: {
       id: options.authorId,
       bot: false,
       tag: "user",
       toString: () => "@user",
     },
-    member: { permissions: { has: () => false }, moderatable: false },
-    channel: { id: "200000000000000001", isThread: () => false, isTextBased: () => false, isDMBased: () => false },
+    member: options.member !== undefined ? options.member : defaultMember,
+    channel: {
+      id: "200000000000000001",
+      isThread: () => options.isThread ?? false,
+      isTextBased: () => false,
+      isDMBased: () => false,
+      send: async (payload) => {
+        options.onChannelSend(payload.content ?? "");
+        return null;
+      },
+    },
     attachments: new Map(),
     stickers: new Map(),
     embeds: [],
@@ -349,6 +398,9 @@ function createUpdateMessage(options: {
     delete: async () => {
       options.onDelete();
     },
+    reply: async (payload) => {
+      options.onReply(payload.content ?? "");
+    },
   };
   if (message.partial) {
     delete message.author;
@@ -357,8 +409,7 @@ function createUpdateMessage(options: {
   return message;
 }
 
-// messageUpdate を1回流し、削除回数・ログ・警告・記録した編集内容を返す。
-async function emitMessageUpdate(settings: {
+type EmitMessageUpdateSettings = {
   oldContent?: string;
   newContent?: string;
   newEditedTimestamp?: number | null;
@@ -367,23 +418,38 @@ async function emitMessageUpdate(settings: {
   automod?: unknown;
   guild?: unknown;
   authorId?: string;
+  guildId?: string;
+  adminRoleId?: string;
+  member?: UpdateMember | null;
+  fetchedMember?: UpdateMember;
+  memberFetchError?: unknown;
+  channelIsThread?: boolean;
+  ticketDb?: unknown;
   failMessageLogPool?: boolean;
   failAutomodSettings?: boolean;
-}): Promise<{
+};
+
+// messageUpdate を1回流し、削除回数・ログ・警告・記録した編集内容を返す。
+async function emitMessageUpdate(settings: EmitMessageUpdateSettings): Promise<{
   deleted: number;
   errors: unknown[];
   warns: { fields: Record<string, unknown>; message: string }[];
   loggedEdits: string[];
   events: string[];
+  replies: string[];
+  sends: string[];
 }> {
   const client = new EventEmitter();
   const errors: unknown[] = [];
   const warns: { fields: Record<string, unknown>; message: string }[] = [];
   const loggedEdits: string[] = [];
   const events: string[] = [];
+  const replies: string[] = [];
+  const sends: string[] = [];
   let deleted = 0;
   const messageId = "300000000000000001";
   const authorId = settings.authorId ?? "400000000000000001";
+  const guildId = settings.guildId ?? GUILD_ID;
   const recordDelete = () => {
     deleted += 1;
     events.push("delete");
@@ -392,19 +458,38 @@ async function emitMessageUpdate(settings: {
     content: settings.oldContent ?? "",
     messageId,
     authorId,
+    guildId,
     onDelete: recordDelete,
+    onReply: (content) => replies.push(content),
+    onChannelSend: (content) => sends.push(content),
   });
   const fullNewMessage = createUpdateMessage({
     content: settings.newContent ?? "",
     editedTimestamp: settings.newEditedTimestamp ?? null,
     messageId,
     authorId,
+    guildId,
+    isThread: settings.channelIsThread ?? false,
+    member: settings.member,
     onDelete: recordDelete,
+    onReply: (content) => replies.push(content),
+    onChannelSend: (content) => sends.push(content),
   });
+  fullNewMessage.guild.members.fetch = async () => {
+    if (settings.memberFetchError) {
+      throw settings.memberFetchError;
+    }
+    if (!settings.fetchedMember) {
+      return null;
+    }
+    // discord.js の fetch は取得したメンバーをキャッシュするため、message.member から参照できるよう差し替える。
+    fullNewMessage.member = settings.fetchedMember;
+    return settings.fetchedMember;
+  };
   const newMessage: Record<string, unknown> = settings.newPartial
     ? {
         id: messageId,
-        guildId: GUILD_ID,
+        guildId,
         channelId: "200000000000000001",
         editedTimestamp: settings.newEditedTimestamp ?? null,
         partial: true,
@@ -430,7 +515,7 @@ async function emitMessageUpdate(settings: {
   };
   const ctx = {
     client,
-    config: { GUILD_ID },
+    config: { GUILD_ID, ADMIN_ROLE_ID: settings.adminRoleId ?? "" },
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -446,7 +531,7 @@ async function emitMessageUpdate(settings: {
       settings.automod ? { data: settings.automod } : undefined,
       settings.failAutomodSettings ?? false,
     ),
-    ticketDb: fakeDb(),
+    ticketDb: settings.ticketDb ?? fakeDb(),
     mainPgPool: pool,
     messageLogPgPool: pool,
     messageAttachmentPgPool: pool,
@@ -471,7 +556,7 @@ async function emitMessageUpdate(settings: {
   } finally {
     await handle.shutdown();
   }
-  return { deleted, errors, warns, loggedEdits, events };
+  return { deleted, errors, warns, loggedEdits, events, replies, sends };
 }
 
 const BLOCKING_INVITE_AUTOMOD = {
@@ -608,4 +693,173 @@ test("messageUpdate still records the edit in the message log when AutoMod setti
   assert.equal(result.deleted, 0);
   assert.deepEqual(result.loggedEdits, ["こんにちは https://discord.gg/example"]);
   assert.equal(result.errors.length, 1);
+});
+
+const STAFF_ROLE_ID = "staff-role";
+
+const STAFF_MEMBER: UpdateMember = {
+  guild: { id: GUILD_ID },
+  roles: { cache: { has: (roleId) => roleId === STAFF_ROLE_ID } },
+  permissions: { has: () => false },
+  moderatable: false,
+};
+
+const ADMIN_MEMBER: UpdateMember = {
+  guild: { id: GUILD_ID },
+  roles: { cache: { has: () => false } },
+  permissions: { has: () => true },
+  moderatable: false,
+};
+
+// 開いている modmail チケットのスレッドを返す偽の DB。問い合わせと書き込みを記録する。
+function createModmailTicketDb() {
+  const selectCalls: string[] = [];
+  const insertedEvents: { table: string; value: Record<string, unknown> }[] = [];
+  return {
+    selectCalls,
+    insertedEvents,
+    ticketDb: {
+      selectFrom: (table: string) => {
+        selectCalls.push(table);
+        const query = {
+          selectAll: () => query,
+          where: () => query,
+          orderBy: () => query,
+          executeTakeFirst: async () => {
+            if (table === "modmail_threads") {
+              return {
+                id: "22222222-2222-4222-8222-222222222222",
+                guild_id: GUILD_ID,
+                user_id: "user-1",
+                channel_id: "parent-1",
+                thread_id: "200000000000000001",
+                status: "open",
+                data: {},
+                created_at: new Date("2026-01-01T00:00:00.000Z"),
+              };
+            }
+            return undefined;
+          },
+          execute: async () => [],
+        };
+        return query;
+      },
+      insertInto: (table: string) => ({
+        values: (value: Record<string, unknown>) => ({
+          execute: async () => {
+            insertedEvents.push({ table, value });
+            return [];
+          },
+        }),
+      }),
+    },
+  };
+}
+
+test("messageUpdate does not delete a staff edit in an active modmail thread", async () => {
+  const modmail = createModmailTicketDb();
+  const result = await emitMessageUpdate({
+    oldContent: "対応お願いします",
+    newContent: "対応お願いします https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    channelIsThread: true,
+    adminRoleId: STAFF_ROLE_ID,
+    member: STAFF_MEMBER,
+    ticketDb: modmail.ticketDb,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(modmail.insertedEvents, []);
+  assert.deepEqual(result.replies, []);
+  assert.deepEqual(result.sends, []);
+});
+
+test("messageUpdate checks an edit by a non-staff author in the same modmail thread", async () => {
+  const modmail = createModmailTicketDb();
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    channelIsThread: true,
+    adminRoleId: STAFF_ROLE_ID,
+    ticketDb: modmail.ticketDb,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(modmail.insertedEvents, []);
+});
+
+test("messageUpdate skips staff reply-command edits without sending a reply or logging an event", async () => {
+  const modmail = createModmailTicketDb();
+  const result = await emitMessageUpdate({
+    oldContent: "!reply 対応します",
+    newContent: "!reply 対応します https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    channelIsThread: true,
+    adminRoleId: STAFF_ROLE_ID,
+    member: STAFF_MEMBER,
+    ticketDb: modmail.ticketDb,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.replies, []);
+  assert.deepEqual(result.sends, []);
+  assert.deepEqual(modmail.insertedEvents, []);
+});
+
+test("messageUpdate does not query modmail state for edits outside the target guild", async () => {
+  const modmail = createModmailTicketDb();
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは",
+    newEditedTimestamp: 1767225660000,
+    guildId: "999999999999999999",
+    channelIsThread: true,
+    adminRoleId: STAFF_ROLE_ID,
+    member: STAFF_MEMBER,
+    ticketDb: modmail.ticketDb,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(modmail.selectCalls, []);
+});
+
+test("messageUpdate excludes an administrator edit after fetching the missing message member", async () => {
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    member: null,
+    fetchedMember: ADMIN_MEMBER,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.deleted, 0);
+});
+
+test("messageUpdate warns and skips moderation when the edited message member cannot be fetched", async () => {
+  const fetchError = new Error("Unknown Member");
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    member: null,
+    memberFetchError: fetchError,
+    automod: BLOCKING_INVITE_AUTOMOD,
+  });
+
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.errors, []);
+  const memberWarns = result.warns.filter((warn) => warn.message.includes("failed to fetch message member"));
+  assert.equal(memberWarns.length, 1);
+  assert.equal(memberWarns[0]!.fields.err, fetchError);
+  assert.equal(memberWarns[0]!.fields.messageId, "300000000000000001");
 });
