@@ -9,7 +9,7 @@ import { handleSlashCommand } from "../commands/slashHandlers.js";
 import { getGuildSettingsData } from "../core/guildSettings.js";
 import { getDetecterService } from "../features/detecter/detecterService.js";
 import { startJapaneseWorkerIfEnabled } from "../features/japaneseAnalysis/japaneseWorkerProcess.js";
-import { cancelPendingRepliesBySource, routeModmailGuildThreadMessage } from "../features/modmail/modmailStaffFlow.js";
+import { cancelPendingRepliesBySource, isStaffInActiveModmailThread, routeModmailGuildThreadMessage } from "../features/modmail/modmailStaffFlow.js";
 import { handleModmailDmMessage } from "../features/modmail/modmailService.js";
 import { handleAutoModerationMessage } from "../features/moderation/autoModerationMessage.js";
 import { handleEmojiGuardMessage, handleEmojiGuardReaction } from "../features/moderation/emojiGuard.js";
@@ -31,6 +31,57 @@ import { handleAiChatMonitorMessage } from "../features/ai/aiQueryHandlers.js";
 import { hydrateMessageIfPartial, ingestMessageCreatePostgres, ingestMessageDeletePostgres, ingestMessageUpdatePostgres, isRealMessageEdit } from "../features/messageLog/messageLogsCore.js";
 import { scheduleArchiveMessageAttachmentsPostgres } from "../features/messageLog/messageAttachmentArchive.js";
 import { registerWrappedTelemetryHandlers } from "../features/wrapped/wrappedEventRegistrar.js";
+
+// 編集の検査には本文と投稿者が揃ったメッセージが要る。partial のままなら取得し、取れなければ検査をあきらめる。
+async function hydrateEditedMessageForModeration(
+  message: Message | PartialMessage,
+  log: BotContext["log"],
+): Promise<Message | null> {
+  if (!message.partial && message.author && typeof message.content === "string") {
+    return message as Message;
+  }
+  try {
+    return await message.fetch();
+  } catch (err) {
+    log.warn(
+      { err, messageId: message.id },
+      "messageUpdate moderation check skipped: failed to fetch partial message",
+    );
+    return null;
+  }
+}
+
+// message.fetch() の結果は member が null のことがある。管理者の除外を落とさないよう補ってから検査する。
+async function ensureEditedMessageMemberForModeration(
+  message: Message,
+  log: BotContext["log"],
+): Promise<boolean> {
+  if (message.member) return true;
+  if (!message.guild) {
+    log.warn(
+      { messageId: message.id, authorId: message.author.id },
+      "messageUpdate moderation check skipped: message guild is unavailable",
+    );
+    return false;
+  }
+  try {
+    const member = await message.guild.members.fetch(message.author.id);
+    if (!member) {
+      log.warn(
+        { messageId: message.id, authorId: message.author.id },
+        "messageUpdate moderation check skipped: failed to fetch message member",
+      );
+      return false;
+    }
+    return true;
+  } catch (err) {
+    log.warn(
+      { err, messageId: message.id, authorId: message.author.id },
+      "messageUpdate moderation check skipped: failed to fetch message member",
+    );
+    return false;
+  }
+}
 
 // Discord のイベントハンドラ登録。
 
@@ -169,13 +220,41 @@ export async function registerClientEventHandlers(
     void runUtilitiesMessageUpdate(utilitiesBundle, oldMessage, newMessage);
     try {
       const message = newMessage;
-      if (!message.guildId || message.author?.bot) return;
-      if (message.guildId !== config.GUILD_ID) return;
-      if (isRealMessageEdit(oldMessage, message)) {
-        const messageLogOptions = await getMessageLogOptions(message.guildId);
-        await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+      const isRealEdit = isRealMessageEdit(oldMessage, message);
+      if (message.guildId && message.guildId === config.GUILD_ID && !message.author?.bot) {
+        if (isRealEdit) {
+          // モデレーションで削除される前に、編集後の内容をメッセージログへ残す。
+          try {
+            const messageLogOptions = await getMessageLogOptions(message.guildId);
+            await ingestMessageUpdatePostgres(messageLogPgPool, message, messageLogOptions);
+          } catch (err) {
+            log.error({ err }, "messageUpdate message log failed");
+          }
+        }
+        try {
+          archiveAttachmentsIfEnabled(message);
+        } catch (err) {
+          log.error({ err }, "messageUpdate attachment archive failed");
+        }
       }
-      archiveAttachmentsIfEnabled(message);
+
+      // DM と Bot の投稿は検査対象外。参加者の取得まで進むと、編集のたびに無意味な警告が出るため先に抜ける。
+      if (!isRealEdit || !message.guildId || message.author?.bot) return;
+
+      // 無害な投稿を編集して招待リンクや絵文字を足す抜け道を塞ぐため、投稿時と同じ検査をやり直す。
+      try {
+        const target = await hydrateEditedMessageForModeration(message, log);
+        // partial は取得するまで投稿者が分からないので、取得後にも Bot を除く。
+        if (!target || target.author.bot) return;
+        if (!(await ensureEditedMessageMemberForModeration(target, log))) return;
+        // 対応中の modmail / 異議申し立てスレッドの担当者の投稿は、投稿時と同じ条件で検査しない。
+        // 対象サーバー以外では、この判定のための DB 問い合わせをしない。
+        if (target.guildId === config.GUILD_ID && (await isStaffInActiveModmailThread(target, ctx))) return;
+        if (await handleAutoModerationMessage(target, ctx, { isEdit: true })) return;
+        await handleEmojiGuardMessage(target, ctx);
+      } catch (err) {
+        log.error({ err, messageId: message.id }, "messageUpdate moderation check failed");
+      }
     } catch (err) {
       log.error({ err }, "messageUpdate");
     }

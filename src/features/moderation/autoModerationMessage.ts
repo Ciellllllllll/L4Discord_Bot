@@ -157,10 +157,19 @@ async function handleViolation(message: Message, reason: string, settings: AutoM
   }
 }
 
+type AutoModerationMessageOptions = {
+  // 編集では同じ本文を再検査しても連投の回数に数えない。
+  isEdit?: boolean;
+};
+
 // ギルドメッセージの自動モデレーション（DiscordBOTv2 AutoModeration.js と同順序）
 // 違反として処理したときは true を返し、呼び出し側は後続の処理を止める。
-
-export async function handleAutoModerationMessage(message: Message, ctx: AutoModerationMessageDeps): Promise<boolean> {
+// 編集の検査（options.isEdit）では連投判定を行わず、リンクと招待だけを調べる。
+export async function handleAutoModerationMessage(
+  message: Message,
+  ctx: AutoModerationMessageDeps,
+  options: AutoModerationMessageOptions = {},
+): Promise<boolean> {
   if (!message.guild || message.author.bot) return false;
   if (message.guild.id !== ctx.config.GUILD_ID) return false;
 
@@ -181,7 +190,7 @@ export async function handleAutoModerationMessage(message: Message, ctx: AutoMod
     return true;
   }
 
-  if (settings.spamBlock) {
+  if (!options.isEdit && settings.spamBlock) {
     const times = trackSpam(message.guild.id, message.author.id);
     const cutoff = Date.now() - settings.spamWindowSec * 1000;
     while (times.length > 0 && times[0]! < cutoff) {
