@@ -32,6 +32,21 @@ export function startPreviewStateCleanup(options: {
   return (options.setInterval ?? setInterval)(() => run(false), 60 * 60 * 1_000);
 }
 
+// 1つのサービスの起動失敗をサービス名付きで記録し、他のサービスの起動は続ける。
+async function startBackgroundService(
+  name: string,
+  start: () => void | Promise<void>,
+  logError: (error: unknown, message: string) => void,
+): Promise<boolean> {
+  try {
+    await start();
+    return true;
+  } catch (error) {
+    logError(error, `background service startup failed: ${name}`);
+    return false;
+  }
+}
+
 export async function startClientReadyBackgroundServices(options: {
   lifecycle: ReturnType<typeof createRuntimeResourceLifecycle>;
   startUptime?(): Promise<RuntimeUptimeController>;
@@ -48,51 +63,74 @@ export async function startClientReadyBackgroundServices(options: {
 }): Promise<boolean> {
   if (options.lifecycle.isClosed()) return false;
   let uptimeController: RuntimeUptimeController | undefined;
-  try {
-    uptimeController = await options.startUptime?.();
-    if (uptimeController) {
-      await options.lifecycle.setClientReadyResources({ uptimeController });
-      if (options.lifecycle.isClosed()) return false;
-    }
+  const startedServices: boolean[] = [];
+
+  startedServices.push(await startBackgroundService("uptime", async () => {
+    const controller = await options.startUptime?.();
+    if (!controller) return;
+    await options.lifecycle.setClientReadyResources({ uptimeController: controller });
+    uptimeController = controller;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("presence", async () => {
     const presenceTimer = options.startPresence(uptimeController?.getUptimeSeconds);
     await options.lifecycle.setClientReadyResources({ presenceTimer });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("reminder", async () => {
     const reminderTimer = options.startReminder();
     await options.lifecycle.setClientReadyResources({ reminderTimer });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("vxTwitterPreviewCleanup", async () => {
     const vxTwitterPreviewCleanupTimer = options.startVxTwitterPreviewCleanup?.();
-    if (vxTwitterPreviewCleanupTimer) {
-      await options.lifecycle.setClientReadyResources({ vxTwitterPreviewCleanupTimer });
-      if (options.lifecycle.isClosed()) return false;
-    }
+    if (!vxTwitterPreviewCleanupTimer) return;
+    await options.lifecycle.setClientReadyResources({ vxTwitterPreviewCleanupTimer });
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("gameDealWatcher", async () => {
     const gameDealWatcher = options.startGameDeal();
     await options.lifecycle.setClientReadyResources({ gameDealWatcher });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("steamExchangeRateUpdater", async () => {
     const steamExchangeRateUpdater = options.startSteamExchangeRateUpdater?.() ?? null;
     await options.lifecycle.setClientReadyResources({ steamExchangeRateUpdater });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("youtubeVideoCacheMaintenance", async () => {
     const youtubeVideoCacheMaintenance = await options.startYouTubeVideoCacheMaintenance?.();
-    await options.lifecycle.setClientReadyResources({ youtubeVideoCacheMaintenance: youtubeVideoCacheMaintenance ?? null });
-    if (options.lifecycle.isClosed()) return false;
+    await options.lifecycle.setClientReadyResources({
+      youtubeVideoCacheMaintenance: youtubeVideoCacheMaintenance ?? null,
+    });
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("lolWatcher", async () => {
     const lolWatcher = await options.startLolWatcher();
     await options.lifecycle.setClientReadyResources({ lolWatcher });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("youtubeWatcher", async () => {
     const youtubeWatcher = options.startYouTubeWatcher();
     await options.lifecycle.setClientReadyResources({ youtubeWatcher });
-    if (options.lifecycle.isClosed()) return false;
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  startedServices.push(await startBackgroundService("modelTrackerWatcher", async () => {
     const modelTrackerWatcher = options.startModelTracker?.() ?? null;
     await options.lifecycle.setClientReadyResources({ modelTrackerWatcher });
-    if (options.lifecycle.isClosed()) return false;
-    return true;
-  } catch (error) {
-    options.logError(error, "background service startup failed; startup timers stopped");
-    try {
-      await options.lifecycle.stopClientReadyResources();
-    } catch (cleanupError) {
-      options.logError(cleanupError, "startup timer cleanup after background service failure failed");
-    }
-    return false;
-  }
+  }, options.logError));
+  if (options.lifecycle.isClosed()) return false;
+
+  return startedServices.every((started) => started);
 }
 
 /**
