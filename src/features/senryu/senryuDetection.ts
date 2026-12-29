@@ -1,6 +1,5 @@
 import type { Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
-import type { AiProviderRouter } from "../ai/aiProviderRouter.js";
 import { analyzeSenryu } from "../japaneseAnalysis/japaneseAnalysisClient.js";
 import { pickSenryuCandidate } from "./senryuDetector.js";
 import {
@@ -9,13 +8,11 @@ import {
   initKuromojiTokenizer,
   isKuromojiTokenizerReady,
 } from "./senryuKuromoji.js";
-import { buildSenryuAiReviewUserBlock, reviewSenryuCandidateWithAi } from "./senryuAiReview.js";
-import { buildSenryuReviewContextExcerpt } from "./senryuReviewContext.js";
 import { senryuCandidateMatchesJsHaiku575 } from "./senryuJsHaikuVerify.js";
 import type { KuromojiToken, SenryuCandidate } from "./senryuTypes.js";
 
-// 川柳パイプラインが使う依存。AI 添削で aiRouter を使う。
-export type SenryuServiceDeps = Pick<CoreDeps, "config" | "db" | "log"> & { aiRouter: AiProviderRouter };
+// 川柳パイプラインが使う依存。
+export type SenryuServiceDeps = Pick<CoreDeps, "config" | "db" | "log">;
 
 // 1件のメッセージを処理する間、各段階へ渡すもの。
 export type SenryuRun = {
@@ -27,7 +24,7 @@ export type SenryuRun = {
 
 // 川柳の検出: Bot の中で文章を単語に分けて探す。
 async function detectWithKuromoji(run: SenryuRun, normalized: string): Promise<SenryuCandidate | null> {
-  const { ctx, message, base, logSkip } = run;
+  const { ctx, base, logSkip } = run;
   const { log, config } = ctx;
   // 起動時に読み込んでいない場合は、初回の fallback でここで辞書を読み込む。
   await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
@@ -67,24 +64,6 @@ async function detectWithKuromoji(run: SenryuRun, normalized: string): Promise<S
     }
   }
 
-  if (config.SENRYU_AI_REVIEW_ENABLED) {
-    // API 失敗・JSON 不正時は ai.ok が false のため reject せず、検出結果どおり通過する
-    const contextExcerpt = buildSenryuReviewContextExcerpt(normalized, kuromojiCandidate);
-    const reviewBlock = buildSenryuAiReviewUserBlock(contextExcerpt, tokens, kuromojiCandidate);
-    const ai = await reviewSenryuCandidateWithAi(config, ctx.aiRouter, message.guildId!, log, reviewBlock);
-    if (ai.ok && ai.verdict === "reject") {
-      log.info(
-        {
-          ...base,
-          candidateFormatted: kuromojiCandidate.formatted,
-          aiReviewMs: ai.ms,
-        },
-        "senryu ai review rejected",
-      );
-      return null;
-    }
-  }
-
   return kuromojiCandidate;
 }
 
@@ -115,15 +94,11 @@ async function detectWithWorker(run: SenryuRun, normalized: string): Promise<Sen
   if (config.SENRYU_JS_HAIKU_VERIFY_ENABLED) {
     log.info(base, "senryu worker mode skips js-haiku verify");
   }
-  if (config.SENRYU_AI_REVIEW_ENABLED) {
-    log.info(base, "senryu worker mode skips ai review");
-  }
   return {
     kamigo: phrases[0]!,
     nakashichi: phrases[1]!,
     shimogo: phrases[2]!,
     formatted: result.data.text ?? phrases.join(" "),
-    tokenSpan: { start: 0, end: 0 },
     moraUsed: [5, 7, 5],
   };
 }

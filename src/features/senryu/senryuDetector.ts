@@ -143,7 +143,6 @@ export function extractAll575(
         nakashichi,
         shimogo,
         formatted,
-        tokenSpan: { start, end: i + 1 },
         moraUsed: [...phraseConsumed] as [number, number, number],
       });
       continue outer;
@@ -170,7 +169,7 @@ export function pickSenryuCandidate(
   for (let k = 1; k < all.length; k++) {
     const c = all[k]!;
     const s = senryuCandidate575MismatchScore(c);
-    if (s < bestScore || (s === bestScore && c.tokenSpan.start < best.tokenSpan.start)) {
+    if (s < bestScore) {
       best = c;
       bestScore = s;
     }

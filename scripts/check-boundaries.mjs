@@ -38,7 +38,7 @@ export const FEATURE_ALLOWLIST = Object.freeze({
   panelHub: ["ai", "messageLog", "moderation", "modmail", "panels", "reactionRoles", "reminders", "vc"],
   reactionRoles: ["panels"],
   reminders: ["panels"],
-  senryu: ["ai", "japaneseAnalysis"],
+  senryu: ["japaneseAnalysis"],
   utilities: ["linkPreviews"],
   vc: ["panels", "messageLog"],
   youtube: [],

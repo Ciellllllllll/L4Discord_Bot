@@ -1,6 +1,5 @@
 import type { ChatMessage } from "./chatTypes.js";
 import type { AiRequestError } from "./aiRequestError.js";
-import type { AppConfig } from "../../core/config.js";
 import type { AiProviderBudgetRepository } from "./aiProviderRepository.js";
 import type { AiFallbackReason, AiTask } from "./aiRouterTypes.js";
 
@@ -20,9 +19,8 @@ export function reservationEstimate(messages: ChatMessage[], maxOutputTokens: nu
   return Math.max(1, inputBytes + 1_024 + maxOutputTokens);
 }
 
-export function deepSeekModel(config: Pick<AppConfig, "DEEPSEEK_MODEL" | "SENRYU_AI_REVIEW_MODEL">, task: AiTask): string | undefined {
+export function deepSeekModel(task: AiTask): string | undefined {
   if (task === "prompt_generator") return "deepseek-v4-pro";
-  if (task === "senryu_review") return config.SENRYU_AI_REVIEW_MODEL ?? config.DEEPSEEK_MODEL;
   return undefined;
 }
 
@@ -71,7 +69,6 @@ export const TASK_MAX_OUTPUT: Record<AiTask, number> = {
   prompt_generator: 4_096,
   prompt_optimizer: 2_048,
   judge: 512,
-  senryu_review: 512,
   pacchi_final_check: 512,
   vx_translation: 512,
   preview_translation: 4_096,

@@ -14,13 +14,13 @@ import { deepseekChat, type DeepSeekMessage, type DeepSeekRequestOptions, type D
 
 export type DeepSeekChat = (messages: DeepSeekMessage[], options: DeepSeekRequestOptions) => Promise<DeepSeekResult>;
 
-type DeepSeekProviderConfig = Pick<AppConfig, "DEEPSEEK_MODEL" | "SENRYU_AI_REVIEW_MODEL">;
+type DeepSeekProviderConfig = Pick<AppConfig, "DEEPSEEK_MODEL">;
 
 // AI の提供元: DeepSeek。ほかの提供元が使えないときの代わりも担当する。
 export class DeepSeekProvider implements AiProviderModule {
   private readonly send: DeepSeekChat;
 
-  constructor(private readonly config: DeepSeekProviderConfig, send?: DeepSeekChat) {
+  constructor(config: DeepSeekProviderConfig, send?: DeepSeekChat) {
     this.send = send ?? ((messages, options) => deepseekChat(config as AppConfig, messages, options));
   }
 
@@ -58,8 +58,7 @@ export class DeepSeekProvider implements AiProviderModule {
       sanitizeOutput: options.sanitizeOutput,
       temperature: options.temperature,
       timeoutMs: options.timeoutMs,
-      maxRetries: options.maxRetries,
-      model: options.imageDataUrl ? "deepseek-flash" : deepSeekModel(this.config, task),
+      model: options.imageDataUrl ? "deepseek-flash" : deepSeekModel(task),
     });
     if (!result.content.trim()) {
       throw new AiRequestError("invalid_response", "DeepSeek returned an empty response.");

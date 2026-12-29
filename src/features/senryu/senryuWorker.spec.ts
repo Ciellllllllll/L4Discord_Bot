@@ -40,7 +40,6 @@ function makeCtx(timeoutMs = 100, workerFallbackEnabled = false): SenryuServiceD
       SENRYU_MORA_TOLERANCE: 0,
       SENRYU_BEST_CANDIDATE: false,
       SENRYU_JS_HAIKU_VERIFY_ENABLED: true,
-      SENRYU_AI_REVIEW_ENABLED: true,
       SENRYU_SAVE_ENABLED: false,
       SENRYU_REPLY_ENABLED: false,
       SENRYU_AUTO_MUTE_ON_PERMISSION_ERROR: true,

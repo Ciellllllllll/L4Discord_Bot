@@ -42,7 +42,6 @@ type RouterConfig = Pick<AppConfig,
   | "AI_REQUEST_TIMEOUT_MS"
   | "AI_MAX_RESPONSE_BYTES"
   | "DEEPSEEK_MODEL"
-  | "SENRYU_AI_REVIEW_MODEL"
 >;
 
 export type AiProviderRouterDeps = {
