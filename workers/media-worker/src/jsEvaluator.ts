@@ -31,6 +31,7 @@ type ChildResponse = {
 };
 
 // YouTube から届いた JS を、空の環境変数を持つ使い捨ての子プロセスで実行する。
+// --permission で FS 書き込み・子プロセス・ワーカースレッドを禁止し、読み取りは子スクリプトだけに限る。
 // 時間切れや出力過多のときは子プロセス（と孫プロセス）を SIGKILL で終了し、close を待たずに返す。
 export function evaluateJavaScript(
   code: string,
@@ -48,6 +49,8 @@ export function evaluateJavaScript(
     // 非 Windows では別プロセスグループで起動し、孫プロセスごと止められるようにする。
     // V8 の JS ヒープを 64MB に制限する（Uint8Array 等のヒープ外メモリはコンテナの mem_limit で抑える）。
     const child = spawn(process.execPath, [
+      "--permission",
+      `--allow-fs-read=${childScriptPath}`,
       `--max-old-space-size=${CHILD_MAX_OLD_SPACE_MB}`,
       childScriptPath,
     ], {
