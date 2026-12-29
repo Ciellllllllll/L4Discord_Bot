@@ -55,7 +55,7 @@ TypeScript と discord.js で書いた Discord Bot。設定と利用履歴は Po
 - `npm test` は Docker で一時的な PostgreSQL を起動し、終了時に削除する。
 - PostgreSQL を使うテストは、`DATABASE_URL` と `TEST_DATABASE_URL` が無いと、DB の確認をスキップして成功扱いになる（`npm test` は `REQUIRE_POSTGRES_TESTS=1` で必須にしている）。単体で実行してスキップされたときは、「DB の確認は未実施」と報告する。
 - `npm start` は `debug` へ切り替えない。`.env` の `BOT_PROFILE` が `production` のままだと、本番の設定で動く。
-- `*.sh` のテストは `bash scripts/<名前>.spec.sh` で実行する。Go（`workers/japanese-worker/`）と Python（`experiments/tiny-ai/`）は、それぞれの標準のテストコマンド（`go test`、`python -m unittest`）を使う。
+- `*.sh` のテストは `bash scripts/<名前>.spec.sh` で実行する。Go（`workers/japanese-worker/`）は標準のテストコマンド（`go test`）を使う。
 - 次の確認は、Bot を Discord に接続して実機で試すまで「未確認」と報告する。コマンドの見た目、ボタンの動き、応答時間、Docker イメージ、配備後の動作。
 - 手順がどこにも見つからないときだけ、ユーザーに聞く。
 
@@ -186,7 +186,6 @@ TypeScript と discord.js で書いた Discord Bot。設定と利用履歴は Po
 
 ## TypeScript 以外
 
-- Python（`experiments/tiny-ai/`）: PEP 8 に従う。関数・変数は `snake_case`、クラスは `PascalCase`、定数は `UPPER_SNAKE_CASE`、インデントは半角スペース4つ。`async def` の中でブロッキング処理（`time.sleep`、同期の `requests`）を呼ばない。
 - Go（`workers/japanese-worker/`）: `gofmt` の形式と、Go の標準の命名に従う。
 - シェルスクリプト（`scripts/*.sh`）: 改行は LF（`.gitattributes` で固定）。`set -Eeuo pipefail` を使う既存のスクリプトに合わせる。
 
