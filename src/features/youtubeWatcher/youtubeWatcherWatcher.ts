@@ -1,9 +1,7 @@
-import { constants } from "node:fs";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
 import { MessageFlags, type GuildTextBasedChannel, type Message } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError } from "../../core/discordErrors.js";
+import { checkYouTubeVideoExistsViaWorker, type YouTubeVideoExistsResult } from "../youtube/mediaWorkerClient.js";
 import {
   sendYouTubeWatcherNotification,
   type TranslateYouTubeWatcherPreview,
@@ -123,19 +121,23 @@ async function resolveYouTubeWatcherRecoveryMedia(
   ctx: Pick<CoreDeps, "config" | "log">,
   candidate: YouTubeVideoCacheReferenceRecoveryCandidate,
   deps: {
-    videoExists?: (videoId: string) => Promise<boolean>;
+    videoExists?: (videoId: string) => Promise<YouTubeVideoExistsResult>;
     resolveMedia?: (url: string) => Promise<{ status: "ok"; mediaUrl: string } | { status: "fallback"; reason: string }>;
   },
 ): Promise<YouTubeWatcherPostMedia> {
   const publicUrl = ctx.config.ADHD_VIDEO_PUBLIC_BASE_URL
     ? youtubeVideoPublicUrl(ctx.config.ADHD_VIDEO_PUBLIC_BASE_URL, candidate.entry.videoId)
     : null;
-  const videoExists = deps.videoExists ?? ((videoId) => access(
-    join(ctx.config.ADHD_VIDEO_FILES_DIR, `${videoId}.mp4`),
-    constants.F_OK,
-  ).then(() => true).catch(() => false));
-  if (publicUrl && await videoExists(candidate.entry.videoId)) {
-    return { mediaMode: "vps", mediaUrl: publicUrl, lastError: null };
+  const videoExists = deps.videoExists ?? checkYouTubeVideoExistsViaWorker;
+  if (publicUrl) {
+    const videoCheck = await videoExists(candidate.entry.videoId);
+    if (videoCheck.status === "unavailable") {
+      // ワーカーに接続できないだけで、保存済み動画を none へ上書きしない。
+      throw new Error("media worker unavailable");
+    }
+    if (videoCheck.exists) {
+      return { mediaMode: "vps", mediaUrl: publicUrl, lastError: null };
+    }
   }
   try {
     const resolved = await (deps.resolveMedia ?? ((url) => resolveYouTubeVideoMediaWithRetry(url, {
@@ -161,7 +163,7 @@ export async function recoverYouTubeWatcherVideoCacheReferenceCandidate(
   cacheRepo: Pick<PostgresYouTubeVideoCacheRepository, "upsertVideoCacheReference" | "updateVideoCacheReferenceMedia" | "withVideoCacheLock">,
   candidate: YouTubeVideoCacheReferenceRecoveryCandidate,
   deps: {
-    videoExists?: (videoId: string) => Promise<boolean>;
+    videoExists?: (videoId: string) => Promise<YouTubeVideoExistsResult>;
     resolveMedia?: (url: string) => Promise<{ status: "ok"; mediaUrl: string } | { status: "fallback"; reason: string }>;
   } = {},
 ): Promise<void> {

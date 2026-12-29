@@ -15,6 +15,7 @@ import {
 } from "./youtube/youtubeLinkExpansion.js";
 import { buildGithubFailurePayload, type GithubPreviewPayload } from "./github/githubLinkExpansion.js";
 import { parseGithubUrl } from "./github/githubPreviewSource.js";
+import { setMediaWorkerBaseUrl } from "../youtube/mediaWorkerClient.js";
 
 function createDb(settings: Record<string, unknown> = {}): LinkPreviewHandlerDeps["db"] {
   const db = {
@@ -1287,6 +1288,56 @@ async function run(): Promise<void> {
   finish();
   await handled;
   assert.deepEqual(events, ["background", "Error: expand failed"]);
+}
+
+// リンクプレビューの既定のメディア解決は、失敗時に media-worker を1回だけ呼ぶ。
+// 既定の resolver を渡しても resolveYouTubeVideoMediaWithRetry が1回で終える。
+{
+  const originalFetch = globalThis.fetch;
+  let resolveMediaCalls = 0;
+  setMediaWorkerBaseUrl("http://media-worker.test:8788");
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/youtube/resolve-media")) {
+      resolveMediaCalls += 1;
+      return new Response(JSON.stringify({ status: "fallback", reason: "timeout" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("unavailable", { status: 503 });
+  }) as typeof fetch;
+  try {
+    const previewReplies: unknown[] = [];
+    await new LinkPreviewMessageHandler(createCtx(), {
+      fetcher: async () => new Response("unavailable", { status: 503 }),
+      lateEmbedWatcher: null,
+    }).onMessage(createMessage({
+      id: "youtube-worker-once",
+      author: { bot: false, id: "user-1" },
+      guild: { id: "guild-1", premiumTier: 3 },
+      guildId: "guild-1",
+      channelId: "channel-1",
+      content: "youtube.com/watch?v=worker-once",
+      embeds: [{
+        toJSON: () => ({
+          type: "video",
+          title: "Worker once",
+          url: "https://www.youtube.com/watch?v=worker-once",
+          thumbnail: { url: "https://i.ytimg.com/vi/worker-once/hqdefault.jpg" },
+        }),
+      }],
+      suppressEmbeds: async () => undefined,
+      reply: async (payload: unknown) => {
+        previewReplies.push(payload);
+      },
+    }));
+    assert.equal(resolveMediaCalls, 1);
+    assert.equal(previewReplies.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setMediaWorkerBaseUrl("http://127.0.0.1:8788");
+  }
 }
 
 try {

@@ -168,7 +168,7 @@ async function prefetchChannelGroupFeeds(
   for (const subscription of group) {
     try {
       const { history } = postStates.get(subscription.id)!;
-      // RSS を優先し、RSS が取れないときだけ代替手段（youtubei.js の動画一覧）で補う
+      // RSS を優先し、RSS が取れないときだけ代替手段（media-worker の動画一覧）で補う
       const feed = await resolveYouTubeWatcherEntries(channelId, history.sent, {
         failedVideoIds: history.failed,
         fetchFeed: fetchFeedOnce,

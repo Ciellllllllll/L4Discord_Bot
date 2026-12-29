@@ -1,9 +1,14 @@
-import { Innertube } from "youtubei.js";
 import { toUnnotifiedEntries } from "./youtubeWatcherRepository.js";
 import type { YouTubeFeedEntry } from "./youtubeRss.js";
+import {
+  checkYouTubeVideoPlayabilityViaWorker,
+  fetchYouTubeChannelVideosViaWorker,
+  type YouTubeChannelVideo,
+  type YouTubeChannelVideosResult,
+} from "../youtube/mediaWorkerClient.js";
 
 /**
- * RSS が取れないときの代替手段（フォールバック）。YouTube の Web クライアント（youtubei.js）で
+ * RSS が取れないときの代替手段（フォールバック）。media-worker が YouTube の Web クライアントで
  * チャンネルの「動画」タブの一覧を取得する。投稿日時は「4 hours ago」のような大まかな表記しか無く、
  * ショート動画も含まれないため、あくまで RSS が復旧するまでのつなぎとして使う。
  */
@@ -19,8 +24,6 @@ const FALLBACK_MIN_INTERVAL_MS = 5 * 60 * 1000;
 /** チャンネルごとに、代替手段で最後に取得した時刻とその結果 */
 export type FallbackCache = Map<string, { fetchedAt: number; result: YouTubeChannelVideosResult }>;
 const fallbackResults: FallbackCache = new Map();
-/** 使い回すクライアントを作り直す間隔（訪問者情報の期限切れに備える） */
-const CLIENT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const UNIT_MS: Readonly<Record<string, number>> = {
   second: 1_000,
   minute: 60 * 1_000,
@@ -31,17 +34,7 @@ const UNIT_MS: Readonly<Record<string, number>> = {
   year: 365 * 24 * 60 * 60 * 1_000,
 };
 
-export type YouTubeChannelVideo = {
-  videoId: string;
-  title: string;
-  /** "4 hours ago" などの投稿時期の表記 */
-  publishedText?: string;
-  thumbnailUrl?: string;
-};
-
-export type YouTubeChannelVideosResult =
-  | { ok: true; channelTitle: string; videos: YouTubeChannelVideo[] }
-  | { ok: false; error: string };
+export type { YouTubeChannelVideo, YouTubeChannelVideosResult } from "../youtube/mediaWorkerClient.js";
 
 export type YouTubeFeedResult = { ok: true; entries: YouTubeFeedEntry[] } | { ok: false; error: string };
 
@@ -50,75 +43,6 @@ export function parseRelativePublishedText(text: string, now: number): number | 
   const match = /(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/i.exec(text);
   if (!match) return undefined;
   return now - Number(match[1]) * UNIT_MS[match[2]!.toLowerCase()]!;
-}
-
-function nodeText(value: unknown): string {
-  if (typeof value === "string") return value.trim();
-  if (value && typeof value === "object" && typeof (value as { toString?: unknown }).toString === "function") {
-    const text = String(value);
-    return text === "[object Object]" ? "" : text.trim();
-  }
-  return "";
-}
-
-function httpsUrl(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    return new URL(value).protocol === "https:" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** 構造の決まっていない youtubei.js のノードから、パスをたどって値を取り出す（配列は数値のキーで指定する）。 */
-function pick(value: unknown, ...path: Array<string | number>): unknown {
-  let current = value;
-  for (const key of path) {
-    if (!current || typeof current !== "object") return undefined;
-    current = (current as Record<string | number, unknown>)[key];
-  }
-  return current;
-}
-
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-/** youtubei.js の「動画」タブの項目（新しいレイアウトの LockupView と、従来の Video 系）を共通の形にする。 */
-export function normalizeYouTubeChannelVideos(nodes: readonly unknown[]): YouTubeChannelVideo[] {
-  const videos: YouTubeChannelVideo[] = [];
-  for (const node of nodes) {
-    if (!node || typeof node !== "object") continue;
-    let video: YouTubeChannelVideo | undefined;
-    if (pick(node, "type") === "LockupView") {
-      const videoId = pick(node, "content_id");
-      if (pick(node, "content_type") !== "VIDEO" || typeof videoId !== "string") continue;
-      const parts = asArray(pick(node, "metadata", "metadata", "metadata_rows"))
-        .flatMap((row) => asArray(pick(row, "metadata_parts")))
-        .map((part) => nodeText(pick(part, "text")));
-      const publishedText = parts.find((part) => /\bago\b/i.test(part));
-      const thumbnailUrl = httpsUrl(pick(node, "content_image", "image", 0, "url"));
-      video = {
-        videoId,
-        title: nodeText(pick(node, "metadata", "title")),
-        ...(publishedText ? { publishedText } : {}),
-        ...(thumbnailUrl ? { thumbnailUrl } : {}),
-      };
-    } else {
-      const id = pick(node, "id") ?? pick(node, "video_id");
-      if (typeof id !== "string") continue;
-      const publishedText = nodeText(pick(node, "published"));
-      const thumbnailUrl = httpsUrl(pick(node, "thumbnails", 0, "url"));
-      video = {
-        videoId: id,
-        title: nodeText(pick(node, "title")),
-        ...(publishedText ? { publishedText } : {}),
-        ...(thumbnailUrl ? { thumbnailUrl } : {}),
-      };
-    }
-    if (video.videoId && video.title) videos.push(video);
-  }
-  return videos;
 }
 
 /**
@@ -204,56 +128,30 @@ export async function resolveYouTubeWatcherEntries(
   };
 }
 
-let clientCache: { promise: Promise<Innertube>; createdAt: number } | undefined;
-
-function getClient(timeoutMs: number): Promise<Innertube> {
-  if (clientCache && Date.now() - clientCache.createdAt < CLIENT_MAX_AGE_MS) return clientCache.promise;
-  const promise = Innertube.create({
-    // 投稿時期を "4 hours ago" の形で受け取って解釈するため英語にする
-    lang: "en",
-    location: "US",
-    retrieve_player: false,
-    fetch: (input, init) => fetch(input, {
-      ...init,
-      signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init?.signal ? [init.signal] : [])]),
-    }),
-  });
-  clientCache = { promise, createdAt: Date.now() };
-  promise.catch(() => {
-    if (clientCache?.promise === promise) clientCache = undefined;
-  });
-  return promise;
-}
-
 /** ログインしていない視聴者が、一般公開された本編を今再生できる場合だけ通知する。 */
 export async function isYouTubeVideoPubliclyPlayable(
   videoId: string,
-  options: { timeoutMs?: number; getInfo?: Innertube["getBasicInfo"] } = {},
+  options: {
+    timeoutMs?: number;
+    baseUrl?: string;
+    fetcher?: typeof fetch;
+  } = {},
 ): Promise<boolean> {
-  const info = await (options.getInfo ?? (async (id) => (await getClient(options.timeoutMs ?? 10_000)).getBasicInfo(id)))(videoId);
-  return info.playability_status?.status === "OK"
-    && info.basic_info.is_private === false
-    && info.basic_info.is_unlisted === false
-    && !info.basic_info.is_upcoming;
+  return await checkYouTubeVideoPlayabilityViaWorker(videoId, {
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+    ...(options.fetcher !== undefined ? { fetcher: options.fetcher } : {}),
+  });
 }
 
-/** 代替手段：youtubei.js でチャンネルの「動画」タブの一覧を新しい順に取得する。 */
+/** 代替手段：media-worker でチャンネルの「動画」タブの一覧を新しい順に取得する。 */
 export async function fetchYouTubeChannelVideos(
   channelId: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; baseUrl?: string; fetcher?: typeof fetch } = {},
 ): Promise<YouTubeChannelVideosResult> {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  try {
-    const client = await getClient(timeoutMs);
-    const channel = await client.getChannel(channelId);
-    const tab = await channel.getVideos();
-    const channelTitle = nodeText(channel.metadata?.title);
-    if (!channelTitle) return { ok: false, error: "代替手段でチャンネル名を取得できませんでした。" };
-    return { ok: true, channelTitle, videos: normalizeYouTubeChannelVideos(tab.videos as unknown[]) };
-  } catch (error) {
-    // 壊れたクライアントを使い続けないよう、次回は作り直す
-    clientCache = undefined;
-    const timedOut = error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
-    return { ok: false, error: timedOut ? "代替手段での取得がタイムアウトしました。" : "代替手段での取得に失敗しました。" };
-  }
+  return await fetchYouTubeChannelVideosViaWorker(channelId, {
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+    ...(options.fetcher !== undefined ? { fetcher: options.fetcher } : {}),
+  });
 }

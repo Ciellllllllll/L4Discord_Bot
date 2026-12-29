@@ -1,10 +1,8 @@
-import { constants } from "node:fs";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
 import { MessageFlags } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError as isUnknownDiscordResourceError } from "../../core/discordErrors.js";
 import { replacePreviewMedia } from "../../core/previewMedia.js";
+import { checkYouTubeVideoExistsViaWorker } from "./mediaWorkerClient.js";
 import {
   isGoogleVideoMediaUrl as isGoogleVideoUrl,
   resolveYouTubeVideoMediaWithRetry,
@@ -50,13 +48,11 @@ export function createYouTubeVideoCacheMaintenanceForContext(
       maxBytes: Number.MAX_SAFE_INTEGER,
     }),
     cleanup: () => cleanupYouTubeVideoCache({
-      directory: ctx.config.ADHD_VIDEO_FILES_DIR,
       cacheMaxBytes: ctx.config.ADHD_VIDEO_CACHE_MAX_BYTES,
       retentionDays: ctx.config.ADHD_VIDEO_RETENTION_DAYS,
     }),
-    videoExists: async (videoId) => access(join(ctx.config.ADHD_VIDEO_FILES_DIR, `${videoId}.mp4`), constants.F_OK)
-      .then(() => true)
-      .catch(() => false),
+    videoExists: (videoId) => checkYouTubeVideoExistsViaWorker(videoId),
+    warn: (fields, message) => ctx.log.warn(fields, message),
     enableVpsMaintenance: ctx.config.BOT_PROFILE === "production",
     onError: (error) => ctx.log.warn({ err: error }, "youtube video cache maintenance failed"),
   });
@@ -174,7 +170,13 @@ export function createYouTubeVideoCacheMaintenanceService(deps: MaintenanceDepen
     const references = await cacheRepo.listVpsVideoCacheReferences();
     const missingVideoIds: string[] = [];
     for (const videoId of new Set(references.map((reference) => reference.videoId))) {
-      if (!(await deps.videoExists(videoId))) missingVideoIds.push(videoId);
+      const result = await deps.videoExists(videoId);
+      if (result.status === "unavailable") {
+        // ワーカーに接続できないだけのときは、保存済み動画を消失とみなさない。
+        deps.warn?.({ videoId }, "youtube video cache exists check unavailable");
+        continue;
+      }
+      if (!result.exists) missingVideoIds.push(videoId);
     }
     return missingVideoIds;
   };
@@ -234,6 +236,11 @@ export function createYouTubeVideoCacheMaintenanceService(deps: MaintenanceDepen
     if (deps.enableVpsMaintenance !== false) {
       await withLock(async (lockedRepo) => {
         const result = await deps.cleanup();
+        if (result.status === "unavailable") {
+          // ワーカーが応答しないだけで削除0件と誤認し、動画をフォールバックへ書き換えない。
+          deps.warn?.({}, "youtube video cache cleanup unavailable");
+          return;
+        }
         await fallbackVideos([...result.evictedVideoIds, ...await missingVpsVideoIds(lockedRepo)], lockedRepo);
       });
     }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { ComponentType, EmbedType, MessageFlags, type APIEmbed, type Client, type GuildTextBasedChannel } from "discord.js";
+import pino from "pino";
+import { Client, ComponentType, EmbedType, MessageFlags, type APIEmbed, type GuildTextBasedChannel } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import type { PreviewDocument } from "../linkPreviews/shared/previewDocument.js";
 import type { PreviewDocumentTranslations } from "../linkPreviews/shared/previewTranslationGate.js";
@@ -9,6 +10,10 @@ import {
   sendYouTubeWatcherNotification,
 } from "./adhdYouTubeExpansion.js";
 import { PREVIEW_YOUTUBE_MEDIA_REFRESH_ID } from "../linkPreviews/youtube/youtubeMediaRefresh.js";
+import { loadConfig } from "../../core/config.js";
+import { setMediaWorkerBaseUrl } from "../youtube/mediaWorkerClient.js";
+import type { PostgresYouTubeVideoCacheRepository } from "../youtube/youtubeVideoCacheRepository.js";
+import { cacheYouTubeWatcherVideo } from "./youtubeWatcherWatcher.js";
 
 const entry = {
   videoId: "video-adhd",
@@ -519,6 +524,86 @@ for (const mediaResolver of [
   assert.equal(sentPayloads.length, 1);
   assert.equal(textFrom(sentPayloads[0]!).includes("翻訳タイトル"), true);
   assert.equal(textFrom(sentPayloads[0]!).includes("翻訳説明"), true);
+}
+
+// 監視通知の既定のメディア解決は、失敗時に media-worker を1回だけ呼ぶ。
+// 既定の resolver を渡しても resolveYouTubeVideoMediaWithRetry が1回で終える。
+{
+  const originalFetch = globalThis.fetch;
+  setMediaWorkerBaseUrl("http://media-worker.test:8788");
+  let resolveMediaCalls = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/youtube/resolve-media")) {
+      resolveMediaCalls += 1;
+      return new Response(JSON.stringify({ status: "fallback", reason: "timeout" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const config = loadConfig({
+      DISCORD_TOKEN: "test-token",
+      DISCORD_CLIENT_ID: "test-client",
+      GUILD_ID: "guild-1",
+      OWNER_ID: "owner-1",
+      ADMIN_ROLE_ID: "admin-1",
+      BOT_PROFILE: "production",
+      DATABASE_URL: "postgres://user:pass@127.0.0.1:5432/l4discord_test",
+      YOUTUBE_DATA_API_KEY: "",
+      YOUTUBE_REQUEST_TIMEOUT_MS: "1000",
+      ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
+      ADHD_VIDEO_MIN_FREE_BYTES: "0",
+      ADHD_VIDEO_CACHE_MAX_BYTES: "1000",
+      ADHD_VIDEO_RETENTION_DAYS: "7",
+    });
+    const log = pino({ enabled: false });
+    const ctx = {
+      client: new Client({ intents: [] }),
+      config,
+      log,
+      translateYouTubeWatcherPreview: async () => translations,
+    } as Parameters<typeof prepareAdhdYouTubeNotification>[0];
+    let passedResolver: unknown = "not-called";
+    const plan = await prepareAdhdYouTubeNotification(
+      ctx,
+      {} as Parameters<typeof prepareAdhdYouTubeNotification>[1],
+      entry,
+      {
+        cacheForPost: async (candidate, mediaResolver) => {
+          passedResolver = mediaResolver;
+          return await cacheYouTubeWatcherVideo(ctx, candidate, {
+            withVideoCacheLock: async (run) => await run({} as PostgresYouTubeVideoCacheRepository),
+          }, {
+            persistVideo: async () => ({
+              status: "fallback",
+              reason: "download_error",
+              evictedVideoIds: [],
+            }),
+            maintenance: {
+              fallbackVideos: async () => undefined,
+              restoreCachedVideo: async () => undefined,
+            },
+            ...(mediaResolver ? { mediaResolver } : {}),
+            attachmentSizeLimitBytes: 100_000_000,
+          });
+        },
+        probeNative: async () => nativeEmbed,
+        translate: async () => translations,
+      },
+    );
+    assert.equal(passedResolver, undefined);
+    assert.equal(resolveMediaCalls, 1);
+    assert.deepEqual(plan.media, {
+      mediaMode: "none",
+      lastError: "googlevideo_pending:timeout",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    setMediaWorkerBaseUrl("http://127.0.0.1:8788");
+  }
 }
 
 console.log("adhdYouTubeExpansion.spec.ts: all assertions passed");

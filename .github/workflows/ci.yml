@@ -353,6 +353,7 @@ jobs:
           BOT_ENV_FILE: .env.example
           BOT_IMAGE: l4discord-bot:ci
           JAPANESE_WORKER_IMAGE: l4-japanese-worker:ci
+          MEDIA_WORKER_IMAGE: l4-media-worker:ci
           POSTGRES_PASSWORD: ci-only-password
           BOT_DATABASE_URL: postgres://l4bot:ci-only-password@postgres:5432/l4discord
         run: docker compose -f docker-compose.yml config --quiet
@@ -378,6 +379,7 @@ jobs:
           BOT_ENV_FILE: .env.example
           BOT_IMAGE: l4discord-bot:ci
           JAPANESE_WORKER_IMAGE: l4-japanese-worker:ci
+          MEDIA_WORKER_IMAGE: l4-media-worker:ci
           POSTGRES_PASSWORD: ci-only-password
           POSTGRES_HOST_PORT: "15432"
           BOT_DATABASE_URL: postgres://postgres:ci-only-password@postgres:5432/postgres
@@ -386,7 +388,7 @@ jobs:
           set -Eeuo pipefail
           mkdir -p "$BOT_DATA_DIR"
           trap 'docker compose -p l4discord-ci down -v; rm -rf -- "$BOT_DATA_DIR"' EXIT
-          # japanese-worker は起動しない。ワーカーが止まっていても Bot が起動できることを確認する。
+          # japanese-worker と media-worker は起動しない。ワーカーが止まっていても Bot が起動できることを確認する。
           docker compose -p l4discord-ci up -d postgres --wait
           set +e
           docker compose -p l4discord-ci run --rm \

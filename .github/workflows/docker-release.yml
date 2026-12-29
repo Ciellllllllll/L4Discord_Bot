@@ -38,12 +38,14 @@ jobs:
           name="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "japanese_worker_name=${name}-japanese-worker" >> "$GITHUB_OUTPUT"
+          echo "media_worker_name=${name}-media-worker" >> "$GITHUB_OUTPUT"
 
       - name: Reject an existing immutable tag
         shell: bash
         env:
           IMAGE: ${{ steps.image.outputs.name }}
           JAPANESE_WORKER_IMAGE: ${{ steps.image.outputs.japanese_worker_name }}
+          MEDIA_WORKER_IMAGE: ${{ steps.image.outputs.media_worker_name }}
           TAG: ${{ github.sha }}
         run: |
           if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
@@ -52,6 +54,10 @@ jobs:
           fi
           if docker buildx imagetools inspect "$JAPANESE_WORKER_IMAGE:$TAG" >/dev/null 2>&1; then
             echo "Image tag already exists: $JAPANESE_WORKER_IMAGE:$TAG" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "$MEDIA_WORKER_IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "Image tag already exists: $MEDIA_WORKER_IMAGE:$TAG" >&2
             exit 1
           fi
 
@@ -80,3 +86,16 @@ jobs:
           tags: ${{ steps.image.outputs.japanese_worker_name }}:${{ github.sha }}
           cache-from: type=gha,scope=japanese-worker
           cache-to: type=gha,mode=max,scope=japanese-worker
+
+      - name: Build and publish media worker
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: workers/media-worker
+          file: workers/media-worker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.media_worker_name }}:${{ github.sha }}
+          cache-from: type=gha,scope=media-worker
+          cache-to: type=gha,mode=max,scope=media-worker

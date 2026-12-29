@@ -79,7 +79,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     PROMPT_FILE_PATH: R(data.PROMPT_FILE_PATH),
     USER_PROMPT_DIR: R(data.USER_PROMPT_DIR),
     COLD_LAUGH_STORE_PATH: R(data.COLD_LAUGH_STORE_PATH),
-    ADHD_VIDEO_FILES_DIR: R(data.ADHD_VIDEO_FILES_DIR),
     SENRYU_KUROMOJI_DICT_PATH: data.SENRYU_KUROMOJI_DICT_PATH ? R(data.SENRYU_KUROMOJI_DICT_PATH) : undefined,
   };
 }

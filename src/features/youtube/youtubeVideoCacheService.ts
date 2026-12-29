@@ -1,11 +1,8 @@
-import { constants } from "node:fs";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
 import { MessageFlags } from "discord.js";
 import type { CoreDeps } from "../../core/deps.js";
 import { isDiscordMissingResourceError as isUnknownDiscordResourceError } from "../../core/discordErrors.js";
 import { replacePreviewMedia } from "../../core/previewMedia.js";
-import { resolveYouTubeAdaptiveVideoMedia } from "./youtubeAdaptiveMedia.js";
+import { checkYouTubeVideoExistsViaWorker, type YouTubeVideoExistsResult } from "./mediaWorkerClient.js";
 import {
   isGoogleVideoMediaUrl as isGoogleVideoUrl,
   resolveYouTubeVideoMedia,
@@ -28,7 +25,6 @@ export type YouTubeVideoCachePostMedia = {
   mediaMode: YouTubeVideoCacheMediaMode;
   mediaUrl?: string;
   lastError: string | null;
-  resolvedGoogleVideoUrl?: string;
 };
 
 export function youtubeVideoThumbnailUrl(videoId: string): string {
@@ -44,7 +40,6 @@ export async function cacheYouTubeVideoForPost(
     persistVideo?: typeof persistYouTubeVideo;
     resolveMedia?: (url: string) => Promise<{ status: "ok"; mediaUrl: string } | { status: "fallback"; reason: string }>;
     mediaResolver?: typeof resolveYouTubeVideoMedia;
-    adaptiveMediaResolver?: typeof resolveYouTubeAdaptiveVideoMedia;
     attachmentSizeLimitBytes?: number;
   } = {},
 ): Promise<YouTubeVideoCachePostMedia> {
@@ -52,26 +47,11 @@ export async function cacheYouTubeVideoForPost(
 
   const repo = deps.repo ?? new PostgresYouTubeVideoCacheRepository(ctx.mainPgPool);
   const maintenance = deps.maintenance ?? createYouTubeVideoCacheMaintenanceForContext(ctx);
-  const baseMediaResolver = deps.mediaResolver ?? resolveYouTubeVideoMedia;
-  let mediaResolution: ReturnType<typeof resolveYouTubeVideoMediaWithRetry> | undefined;
-  let settledMediaResolution: Awaited<ReturnType<typeof resolveYouTubeVideoMediaWithRetry>> | undefined;
-  const mediaResolver: typeof resolveYouTubeVideoMedia = (url, options) => {
-    mediaResolution ??= resolveYouTubeVideoMediaWithRetry(url, options, { resolver: baseMediaResolver })
-      .then((result) => {
-        settledMediaResolution = result;
-        return result;
-      });
-    return mediaResolution;
-  };
-  const resolveMedia = deps.resolveMedia ?? (deps.attachmentSizeLimitBytes === undefined
-    ? ((url) => mediaResolver(url, {
-      timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    }))
-    : ((url) => resolveYouTubeVideoMediaWithRetry(url, {
-      timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS,
-      maxBytes: deps.attachmentSizeLimitBytes,
-    }, { resolver: baseMediaResolver })));
+  const injectedMediaResolver = deps.mediaResolver;
+  const resolveMedia = deps.resolveMedia ?? ((url: string) => resolveYouTubeVideoMediaWithRetry(url, {
+    timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS,
+    maxBytes: deps.attachmentSizeLimitBytes ?? Number.MAX_SAFE_INTEGER,
+  }, injectedMediaResolver ? { resolver: injectedMediaResolver } : {}));
   const fallback = async (lastError: string): Promise<YouTubeVideoCachePostMedia> => {
     try {
       const resolved = await resolveMedia(input.videoUrl);
@@ -90,22 +70,11 @@ export async function cacheYouTubeVideoForPost(
   try {
     return await repo.withVideoCacheLock(async (lockedRepo) => {
       const persisted = await (deps.persistVideo ?? persistYouTubeVideo)(input, {
-        directory: ctx.config.ADHD_VIDEO_FILES_DIR,
         publicBaseUrl: ctx.config.ADHD_VIDEO_PUBLIC_BASE_URL!,
         timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS,
         minFreeBytes: ctx.config.ADHD_VIDEO_MIN_FREE_BYTES,
         cacheMaxBytes: ctx.config.ADHD_VIDEO_CACHE_MAX_BYTES,
         retentionDays: ctx.config.ADHD_VIDEO_RETENTION_DAYS,
-        mediaResolver,
-        // テストで独自の mediaResolver を差し替えたときだけ 720p 実通信を抑止し、
-        // 本番の既定 resolver（Watcher 経路を含む）や明示指定時は 720p 解決を有効にする。
-        adaptiveMediaResolver: deps.adaptiveMediaResolver
-          ?? (deps.mediaResolver && deps.mediaResolver !== resolveYouTubeVideoMedia
-            ? undefined
-            : resolveYouTubeAdaptiveVideoMedia),
-        onAdaptiveFallback: (reason) => {
-          ctx.log.warn({ videoId: input.videoId, reason }, "youtube 720p adaptive failed; falling back to 360p");
-        },
       });
       try {
         await maintenance.fallbackVideos(persisted.evictedVideoIds, lockedRepo);
@@ -118,16 +87,7 @@ export async function cacheYouTubeVideoForPost(
         } catch (error) {
           ctx.log.warn({ err: error, videoId: input.videoId }, "youtube cached video restore failed");
         }
-        // 720p が先に成功したときに遅い 360p 解決の完了を待たないよう、完了済みの結果だけ参照する。
-        const resolved = settledMediaResolution;
-        return {
-          mediaMode: "vps",
-          mediaUrl: persisted.mediaUrl,
-          lastError: null,
-          ...(resolved?.status === "ok" && isGoogleVideoUrl(resolved.mediaUrl)
-            ? { resolvedGoogleVideoUrl: resolved.mediaUrl }
-            : {}),
-        };
+        return { mediaMode: "vps", mediaUrl: persisted.mediaUrl, lastError: null };
       }
       if (deps.attachmentSizeLimitBytes === undefined
         && persisted.googleVideoUrl
@@ -158,19 +118,12 @@ export async function saveYouTubeVideoCacheReferenceForPost(
   },
   deps: {
     resolveMedia?: (url: string) => Promise<{ status: "ok"; mediaUrl: string } | { status: "fallback"; reason: string }>;
-    videoExists?: (videoId: string) => Promise<boolean>;
+    videoExists?: (videoId: string) => Promise<YouTubeVideoExistsResult>;
   } = {},
 ): Promise<YouTubeVideoCachePostMedia> {
   const resolveFallbackUncached = async (): Promise<YouTubeVideoCachePostMedia> => {
     if (notification.media.mediaMode === "google" && notification.media.mediaUrl) {
       return { ...notification.media, lastError: "reference_save_error" };
-    }
-    if (notification.media.resolvedGoogleVideoUrl && isGoogleVideoUrl(notification.media.resolvedGoogleVideoUrl)) {
-      return {
-        mediaMode: "google",
-        mediaUrl: notification.media.resolvedGoogleVideoUrl,
-        lastError: "reference_save_error",
-      };
     }
     if (notification.media.mediaMode === "none"
       && notification.media.lastError?.startsWith(YOUTUBE_GOOGLEVIDEO_PENDING_PREFIX)) {
@@ -226,24 +179,25 @@ export async function saveYouTubeVideoCacheReferenceForPost(
   const sameDisplayedMedia = (left: YouTubeVideoCachePostMedia, right: YouTubeVideoCachePostMedia): boolean => (
     left.mediaMode === right.mediaMode && left.mediaUrl === right.mediaUrl
   );
-  const videoExists = deps.videoExists ?? (async (videoId: string) => {
-    const directory = ctx.config.ADHD_VIDEO_FILES_DIR;
-    if (!directory) return false;
-    return access(join(directory, `${videoId}.mp4`), constants.F_OK).then(() => true).catch(() => false);
-  });
+  const videoExists = deps.videoExists ?? checkYouTubeVideoExistsViaWorker;
 
   return await repo.withVideoCacheLock(async (lockedRepo) => {
     const cacheRepo = lockedRepo ?? repo;
     const publicMediaUrl = ctx.config.ADHD_VIDEO_PUBLIC_BASE_URL
       ? youtubeVideoPublicUrl(ctx.config.ADHD_VIDEO_PUBLIC_BASE_URL, input.videoId)
       : null;
-    const cachedFileExists = ctx.config.BOT_PROFILE === "debug"
-      ? false
+    const videoCheck: YouTubeVideoExistsResult = ctx.config.BOT_PROFILE === "debug"
+      ? { status: "ok", exists: false }
       : await videoExists(input.videoId);
+    if (videoCheck.status === "unavailable") {
+      // ワーカー停止中に保存済み動画を消失と誤認せず、通知の媒体をそのまま維持する。
+      ctx.log.warn({ videoId: input.videoId }, "youtube video cache exists check unavailable");
+    }
+    const cachedFileExists = videoCheck.status === "ok" && videoCheck.exists;
     let desiredMedia: YouTubeVideoCachePostMedia = cachedFileExists && publicMediaUrl
       ? { mediaMode: "vps", mediaUrl: publicMediaUrl, lastError: null }
       : notification.media;
-    if (!cachedFileExists && notification.media.mediaMode === "vps") {
+    if (videoCheck.status === "ok" && !videoCheck.exists && notification.media.mediaMode === "vps") {
       const fallbackMedia = await resolveFallback();
       desiredMedia = fallbackMedia.mediaMode === "google"
         ? { ...fallbackMedia, lastError: "vps_file_missing" }

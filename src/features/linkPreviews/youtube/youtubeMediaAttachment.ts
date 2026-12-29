@@ -1,6 +1,8 @@
 import { replacePreviewMedia } from "../../../core/previewMedia.js";
+import { readResponseArrayBufferWithLimit } from "../../../core/http/fetchWithLimits.js";
 import { AttachmentBuilder, type APIMessageTopLevelComponent } from "discord.js";
-import { fetchGoogleVideoBuffer } from "../../youtube/googleVideoDownload.js";
+import { downloadYouTubeVideoViaWorker } from "../../youtube/mediaWorkerClient.js";
+import { cancelBody } from "../shared/previewMediaDownload.js";
 import { safeYouTubeHttpsUrl } from "./youtubePreviewSource.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -26,6 +28,40 @@ export type YouTubeMediaAttachment = {
   files: AttachmentBuilder[];
 };
 
+// テストで fetcher を差し替えたときは、これまでどおりメディア URL を直接取得する。
+// 本番の取得は media-worker に委譲し、Bot から外部の動画 URL へ直接アクセスしない。
+async function downloadWithFetcher(
+  url: string,
+  fetcher: (url: string, init?: RequestInit) => Promise<Response>,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<Buffer | undefined> {
+  let response: Response | undefined;
+  try {
+    response = await fetcher(url, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: "video/mp4,video/*;q=0.9,*/*;q=0.1" },
+    });
+    if (!response.ok) {
+      return undefined;
+    }
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (contentType && !contentType.startsWith("video/")) {
+      return undefined;
+    }
+    const contentLength = Number(response.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      return undefined;
+    }
+    const buffer = Buffer.from(await readResponseArrayBufferWithLimit(response, maxBytes));
+    return buffer.byteLength > 0 ? buffer : undefined;
+  } finally {
+    if (response) {
+      await cancelBody(response);
+    }
+  }
+}
+
 export async function downloadYouTubeMediaAttachment(
   mediaUrl: string,
   options: YouTubeMediaAttachmentOptions = {},
@@ -34,25 +70,17 @@ export async function downloadYouTubeMediaAttachment(
   if (!url) return undefined;
 
   const maxBytes = options.attachmentSizeLimitBytes ?? DEFAULT_YOUTUBE_MEDIA_ATTACHMENT_MAX_BYTES;
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   try {
-    const downloaded = await fetchGoogleVideoBuffer(url, {
-      ...(options.fetcher ? { fetcher: options.fetcher } : {}),
-      signal: AbortSignal.timeout(options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
-      headers: { Accept: "video/mp4,video/*;q=0.9,*/*;q=0.1" },
-      maxBytes,
-      beforeWrite: ({ contentType }) => {
-        const normalized = contentType?.toLowerCase() ?? "";
-        return normalized && !normalized.startsWith("video/")
-          ? "invalid_source_content_type"
-          : null;
-      },
-    });
-    if (!downloaded) {
+    const buffer = options.fetcher
+      ? await downloadWithFetcher(url, options.fetcher, maxBytes, timeoutMs)
+      : await downloadYouTubeVideoViaWorker(url, { maxBytes, timeoutMs });
+    if (!buffer) {
       return undefined;
     }
     return {
       mediaUrl: `attachment://${YOUTUBE_MEDIA_ATTACHMENT_FILENAME}`,
-      files: [new AttachmentBuilder(downloaded.buffer, { name: YOUTUBE_MEDIA_ATTACHMENT_FILENAME })],
+      files: [new AttachmentBuilder(buffer, { name: YOUTUBE_MEDIA_ATTACHMENT_FILENAME })],
     };
   } catch {
     return undefined;

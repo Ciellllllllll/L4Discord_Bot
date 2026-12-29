@@ -17,7 +17,10 @@ export const youtubeEnvShape = {
   ADHD_WATCHER_ENABLED: z.preprocess(envFlagTrueByDefault, z.boolean()),
   ADHD_POLL_INTERVAL_MS: z.coerce.number().int().min(60_000).default(60_000),
   ADHD_RSS_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(10_000),
-  ADHD_VIDEO_FILES_DIR: z.string().min(1).default("data/production/adhd-videos"),
+  MEDIA_WORKER_URL: z.preprocess(
+    (v) => (v === "" || v === undefined || v === null ? undefined : v),
+    z.string().url().default("http://127.0.0.1:8788"),
+  ),
   ADHD_VIDEO_PUBLIC_BASE_URL: z.preprocess(
     (v) => (v === "" || v === undefined || v === null ? undefined : v),
     z.string().url().startsWith("https://").optional(),
