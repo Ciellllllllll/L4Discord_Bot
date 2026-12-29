@@ -141,6 +141,94 @@ jobs:
           docker logs "$container_id" >&2
           exit 1
 
+  media-worker:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.24.0"
+          cache: npm
+          cache-dependency-path: workers/media-worker/package-lock.json
+
+      - name: Typecheck, build, and test media worker
+        working-directory: workers/media-worker
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build media worker image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: workers/media-worker
+          file: workers/media-worker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: l4-media-worker:ci
+          cache-from: type=gha,scope=media-worker
+          cache-to: type=gha,mode=max,scope=media-worker
+
+      - name: Smoke test media worker container
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          container_id=$(docker run -d --network none --read-only --tmpfs /tmp:size=64m --tmpfs /data/adhd-videos:size=64m,uid=1000,gid=1000 --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 64 l4-media-worker:ci)
+          trap 'docker rm -f "$container_id" > /dev/null 2>&1 || true' EXIT
+          healthy=false
+          for _ in $(seq 1 30); do
+            if [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" != "true" ]]; then
+              docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container_id" >&2
+              docker logs "$container_id" >&2
+              exit 1
+            fi
+            if docker exec "$container_id" node dist/index.js --healthcheck; then
+              healthy=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$healthy" != "true" ]]; then
+            echo "Media worker healthcheck did not pass" >&2
+            docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container_id" >&2
+            docker logs "$container_id" >&2
+            exit 1
+          fi
+          if ! docker exec "$container_id" node -e 'require("node:fs").writeFileSync("/data/adhd-videos/.smoke", "ok"); require("node:fs").unlinkSync("/data/adhd-videos/.smoke")'; then
+            echo "Media worker cannot write to the video directory" >&2
+            docker logs "$container_id" >&2
+            exit 1
+          fi
+          if ! docker exec "$container_id" ffmpeg -version > /dev/null; then
+            echo "Media worker ffmpeg is unavailable" >&2
+            docker logs "$container_id" >&2
+            exit 1
+          fi
+          stop_status=0
+          docker stop "$container_id" > /dev/null || stop_status=$?
+          if [[ "$stop_status" -ne 0 ]]; then
+            echo "Media worker did not stop gracefully (exit $stop_status)" >&2
+            docker logs "$container_id" >&2
+            exit 1
+          fi
+          exit_code=$(docker inspect -f '{{.State.ExitCode}}' "$container_id")
+          if [[ "$exit_code" != "0" ]]; then
+            echo "Media worker exited with status $exit_code after stop" >&2
+            docker logs "$container_id" >&2
+            exit 1
+          fi
+
   quality:
     needs: gate
     if: needs.gate.outputs.run == 'true'
