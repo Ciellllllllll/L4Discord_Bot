@@ -17,6 +17,27 @@ services:
       retries: 12
       start_period: 5s
 
+  japanese-worker:
+    image: "${JAPANESE_WORKER_IMAGE:?JAPANESE_WORKER_IMAGE is required}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    cpus: 1.0
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - japanese-net
+    healthcheck:
+      test: ["CMD", "/japanese-worker", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
   bot:
     image: "${BOT_IMAGE:?BOT_IMAGE is required}"
     init: true
@@ -32,14 +53,17 @@ services:
       PRODUCTION_USER_PROMPT_DIR: data/production/AI/prompt/user
       PRODUCTION_COLD_LAUGH_STORE_PATH: data/production/server/json/cold_laugh_counts.json
       PRODUCTION_ADHD_VIDEO_FILES_DIR: data/production/adhd-videos
-      JAPANESE_WORKER_URL: http://127.0.0.1:8787
-      PRODUCTION_JAPANESE_WORKER_URL: http://127.0.0.1:8787
+      JAPANESE_WORKER_URL: http://japanese-worker:8787
+      PRODUCTION_JAPANESE_WORKER_URL: http://japanese-worker:8787
       JAPANESE_WORKER_ENABLED: "${JAPANESE_WORKER_ENABLED:-1}"
       PRODUCTION_JAPANESE_WORKER_ENABLED: "${PRODUCTION_JAPANESE_WORKER_ENABLED:-1}"
       POSTGRES_PASSWORD: ""
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - default
+      - japanese-net
     # 生存ファイル（os.tmpdir()/l4-bot-health）が 60 秒以内に更新されたかを確認する。
     # 値は src/bot/healthMonitor.ts の HEALTH_CHECK_INTERVAL_MS（15秒ごとに更新）と
     # HEALTH_MAX_AGE_MS（60秒）に対応する。片方を変えるときは両方合わせる。
@@ -101,3 +125,7 @@ services:
 
 volumes:
   postgres-data:
+
+networks:
+  japanese-net:
+    internal: true

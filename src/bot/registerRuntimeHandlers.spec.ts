@@ -94,7 +94,7 @@ test("interaction errors stop after Discord reports an unknown interaction", asy
   assert.deepEqual(failures, ["reply", "editReply"]);
 });
 
-test("runtime shutdown stops timers, watcher, worker, VC sweep, and Discord client", async () => {
+test("runtime shutdown stops timers, watcher, VC sweep, and Discord client", async () => {
   const calls: string[] = [];
   const shutdown = createRuntimeShutdown({
     presenceTimer: { marker: "presence" } as unknown as NodeJS.Timeout,
@@ -102,12 +102,11 @@ test("runtime shutdown stops timers, watcher, worker, VC sweep, and Discord clie
     gameDealWatcher: { stop: async () => { calls.push("deals"); } },
     clearInterval: (timer) => { calls.push((timer as unknown as { marker: string }).marker); },
     lolWatcher: { stop: async () => { calls.push("lol"); } },
-    japaneseWorker: { stop: async () => { calls.push("worker"); } },
     vcTemp: { stopSweep: () => { calls.push("vc"); } },
     client: { destroy: () => { calls.push("client"); } },
   });
   await shutdown();
-  assert.deepEqual(calls, ["presence", "reminder", "deals", "lol", "worker", "vc", "client"]);
+  assert.deepEqual(calls, ["presence", "reminder", "deals", "lol", "vc", "client"]);
 });
 
 test("runtime shutdown awaits async reminder scheduler stop before destroying Discord client", async () => {
@@ -196,13 +195,12 @@ test("runtime shutdown attempts every resource when a watcher stop fails", async
     presenceTimer: { marker: "presence" } as unknown as NodeJS.Timeout,
     clearInterval: () => { calls.push("presence"); },
     lolWatcher: { stop: async () => { calls.push("lol"); throw new Error("lol stop failed"); } },
-    japaneseWorker: { stop: async () => { calls.push("worker"); } },
     vcTemp: { stopSweep: () => { calls.push("vc"); } },
     client: { destroy: () => { calls.push("client"); } },
   });
 
   await assert.rejects(shutdown(), /lol stop failed/);
-  assert.deepEqual(calls, ["presence", "lol", "worker", "vc", "client"]);
+  assert.deepEqual(calls, ["presence", "lol", "vc", "client"]);
 });
 
 test("resources registered after shutdown are stopped instead of being retained", async () => {
@@ -218,9 +216,8 @@ test("resources registered after shutdown are stopped instead of being retained"
     presenceTimer: { marker: "presence" } as unknown as NodeJS.Timeout,
     lolWatcher: { stop: async () => { calls.push("lol"); } },
   });
-  await lifecycle.setJapaneseWorker({ stop: async () => { calls.push("worker"); } });
 
-  assert.deepEqual(calls, ["vc", "client", "presence", "lol", "worker"]);
+  assert.deepEqual(calls, ["vc", "client", "presence", "lol"]);
 });
 
 test("lifecycle clears deferred command synchronization timer during shutdown", async () => {
@@ -374,7 +371,6 @@ test("Japanese runtime startup failure shuts down the lifecycle before propagati
     () => initializeJapaneseRuntime({
       lifecycle,
       initTokenizer: async () => { throw new Error("kuromoji unavailable"); },
-      startWorker: async () => null,
       logError: () => undefined,
     }),
     /kuromoji unavailable/,
@@ -383,28 +379,24 @@ test("Japanese runtime startup failure shuts down the lifecycle before propagati
   assert.equal(lifecycle.isClosed(), true);
 });
 
-test("Japanese worker startup failure is logged and runtime startup continues", async () => {
-  const errors: { error: unknown; message: string }[] = [];
+test("Japanese runtime only initializes the tokenizer at startup", async () => {
+  const calls: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => { throw new Error("lifecycle must stay open"); } },
     client: { destroy: () => { throw new Error("lifecycle must stay open"); } },
   });
-  const workerError = new Error("japanese worker unavailable");
 
   await initializeJapaneseRuntime({
     lifecycle,
-    initTokenizer: async () => undefined,
-    startWorker: async () => { throw workerError; },
-    logError: (error, message) => { errors.push({ error, message }); },
+    initTokenizer: async () => { calls.push("tokenizer"); },
+    logError: () => { calls.push("error"); },
   });
 
+  assert.deepEqual(calls, ["tokenizer"]);
   assert.equal(lifecycle.isClosed(), false);
-  assert.equal(errors.length, 1);
-  assert.equal(errors[0]?.error, workerError);
-  assert.match(errors[0]?.message ?? "", /worker/i);
 });
 
-test("Japanese runtime does not start tokenizer or worker when shutdown has already closed the lifecycle", async () => {
+test("Japanese runtime does not start tokenizer when shutdown has already closed the lifecycle", async () => {
   const calls: string[] = [];
   const lifecycle = createRuntimeResourceLifecycle({
     vcTemp: { stopSweep: () => { calls.push("vc"); } },
@@ -415,31 +407,10 @@ test("Japanese runtime does not start tokenizer or worker when shutdown has alre
   await initializeJapaneseRuntime({
     lifecycle,
     initTokenizer: async () => { calls.push("tokenizer"); },
-    startWorker: async () => { calls.push("worker"); return null; },
     logError: () => { calls.push("error"); },
   });
 
   assert.deepEqual(calls, ["vc", "client"]);
-});
-
-test("Japanese runtime does not start worker when shutdown begins while the tokenizer loads", async () => {
-  const calls: string[] = [];
-  const lifecycle = createRuntimeResourceLifecycle({
-    vcTemp: { stopSweep: () => { calls.push("vc"); } },
-    client: { destroy: () => { calls.push("client"); } },
-  });
-
-  await initializeJapaneseRuntime({
-    lifecycle,
-    initTokenizer: async () => {
-      calls.push("tokenizer:start");
-      await lifecycle.shutdown();
-    },
-    startWorker: async () => { calls.push("worker"); return null; },
-    logError: () => { calls.push("error"); },
-  });
-
-  assert.deepEqual(calls, ["tokenizer:start", "vc", "client"]);
 });
 
 test("YouTube cache maintenance starts in debug and production when either preview path is enabled", async () => {

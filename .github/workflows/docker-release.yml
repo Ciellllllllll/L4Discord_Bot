@@ -31,19 +31,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve image name
+      - name: Resolve image names
         id: image
         shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "japanese_worker_name=${name}-japanese-worker" >> "$GITHUB_OUTPUT"
 
       - name: Reject an existing immutable tag
         shell: bash
         env:
           IMAGE: ${{ steps.image.outputs.name }}
+          JAPANESE_WORKER_IMAGE: ${{ steps.image.outputs.japanese_worker_name }}
           TAG: ${{ github.sha }}
         run: |
           if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
             echo "Image tag already exists: $IMAGE:$TAG" >&2
+            exit 1
+          fi
+          if docker buildx imagetools inspect "$JAPANESE_WORKER_IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "Image tag already exists: $JAPANESE_WORKER_IMAGE:$TAG" >&2
             exit 1
           fi
 
@@ -60,3 +68,15 @@ jobs:
           tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
           cache-from: type=gha,scope=bot
           cache-to: type=gha,mode=max,scope=bot
+
+      - name: Build and publish Japanese worker
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: workers/japanese-worker
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.japanese_worker_name }}:${{ github.sha }}
+          cache-from: type=gha,scope=japanese-worker
+          cache-to: type=gha,mode=max,scope=japanese-worker

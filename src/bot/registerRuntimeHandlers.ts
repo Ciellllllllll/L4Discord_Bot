@@ -55,7 +55,7 @@ export async function registerRuntimeHandlers(
   const registrationSettled = new Promise<void>((resolve) => { settleRegistration = resolve; });
   const shutdownRegisteredResources = async (): Promise<void> => {
     const shutdown = lifecycle.shutdown();
-    // 登録中の worker 起動などが終わって lifecycle に登録された資源も止まるまで待つ。
+    // 登録中の初期化処理などが終わって lifecycle に登録された資源も止まるまで待つ。
     await registrationSettled;
     await shutdown;
   };

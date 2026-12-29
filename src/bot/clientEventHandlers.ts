@@ -8,7 +8,6 @@ import { initializeJapaneseRuntime } from "./clientReadyServices.js";
 import { handleSlashCommand } from "../commands/slashHandlers.js";
 import { getGuildSettingsData } from "../core/guildSettings.js";
 import { getDetecterService } from "../features/detecter/detecterService.js";
-import { startJapaneseWorkerIfEnabled } from "../features/japaneseAnalysis/japaneseWorkerProcess.js";
 import { cancelPendingRepliesBySource, isStaffInActiveModmailThread, routeModmailGuildThreadMessage } from "../features/modmail/modmailStaffFlow.js";
 import { handleModmailDmMessage } from "../features/modmail/modmailService.js";
 import { handleAutoModerationMessage } from "../features/moderation/autoModerationMessage.js";
@@ -361,7 +360,6 @@ export async function registerClientEventHandlers(
           await initKuromojiTokenizer(config.SENRYU_KUROMOJI_DICT_PATH, log);
         }
       },
-      startWorker: () => startJapaneseWorkerIfEnabled(config, log),
       logError: (error, message) => log.error({ err: error }, message),
     });
   } catch (err) {

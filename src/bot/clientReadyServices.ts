@@ -1,6 +1,5 @@
 import type { BotContext } from "./context.js";
 import type { GameDealWatcherController } from "../features/gameDeals/gameDealWatcher.js";
-import type { JapaneseWorkerController } from "../features/japaneseAnalysis/japaneseWorkerProcess.js";
 import type { ModelTrackerWatcherController } from "../features/modelTracker/modelTrackerWatcher.js";
 import type { YouTubeVideoCacheMaintenanceController } from "../features/youtube/youtubeVideoCacheMaintenance.js";
 import { type RuntimeUptimeController } from "./runtimeUptime.js";
@@ -135,13 +134,11 @@ export async function startClientReadyBackgroundServices(options: {
 
 /**
  * 登録中に形態素解析器の起動が失敗した場合、既に登録済みのlistener資源を残さない。
- * workerの起動失敗はログへ記録し、workerなしで起動を続ける。
  * lifecycle.shutdown の失敗は元の起動失敗を隠さずログへ記録する。
  */
 export async function initializeJapaneseRuntime(options: {
   lifecycle: ReturnType<typeof createRuntimeResourceLifecycle>;
   initTokenizer(): Promise<void>;
-  startWorker(): Promise<JapaneseWorkerController | null>;
   logError(error: unknown, message: string): void;
 }): Promise<void> {
   if (options.lifecycle.isClosed()) return;
@@ -153,14 +150,5 @@ export async function initializeJapaneseRuntime(options: {
       options.logError(cleanupError, "runtime lifecycle shutdown after Japanese runtime startup failure failed");
     });
     throw error;
-  }
-  // 形態素解析器の読み込み中に停止が始まった場合は、worker を起動しない。
-  if (options.lifecycle.isClosed()) return;
-
-  try {
-    const worker = await options.startWorker();
-    await options.lifecycle.setJapaneseWorker(worker);
-  } catch (error) {
-    options.logError(error, "japanese worker startup failed; continuing without managed worker");
   }
 }
