@@ -56,7 +56,17 @@ BotからDocker内部ネットワークの`tiny-ai:8790`へHTTP要求を送り�
 
 4. 自動応答機能が有効なチャンネルでメッセージを送り、応答を確認します。連続送信時は既存のクールダウンを待ってください。
 
-このモードはBot全体の設定です。試験対象を限定したい場合は、既存のチャンネルごとの有効設定を使います。推論に失敗してもテンプレート返信は続くため、疎通不良はBotログの`pacchi tiny AI`警告とサービスのhealth状態で確認してください。推論側のコードを変更したときは、別リポジトリ`Ciellllllllll/l4-tiny-ai`を新しい確定コミット（`<SHA>`）でチェックアウトし、`docker build -f Dockerfile.serve -t l4-tiny-ai:<SHA> .`で版固定タグの推論イメージを再ビルドします。手順1の`PACCHI_TINY_AI_IMAGE`を新しい版固定タグ（例: `l4-tiny-ai:<SHA>`）へ更新して起動し直してください。既定のタグも更新する場合は`docker-compose.yml`の`image`の値を新しい版固定タグへ合わせます。
+このモードはBot全体の設定です。試験対象を限定したい場合は、既存のチャンネルごとの有効設定を使います。推論に失敗してもテンプレート返信は続くため、疎通不良はBotログの`pacchi tiny AI`警告とサービスのhealth状態で確認してください。推論側のコードを変更したときは、手順1のクローンへ移動して最新のコミットを取得し、新しい確定コミット（`<SHA>`）で版固定タグの推論イメージを再ビルドします。
+
+```bash
+cd ../l4-tiny-ai-src
+git fetch origin
+git checkout <SHA>
+docker build -f Dockerfile.serve -t l4-tiny-ai:<SHA> .
+cd -
+```
+
+そのうえで、手順1の`PACCHI_TINY_AI_IMAGE`を新しい版固定タグ（例: `l4-tiny-ai:<SHA>`）へ更新して起動し直してください。既定のタグも更新する場合は`docker-compose.yml`の`image`の値を新しい版固定タグへ合わせます。
 
 ## 元に戻す
 

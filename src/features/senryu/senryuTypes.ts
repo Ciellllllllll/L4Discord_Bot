@@ -14,8 +14,7 @@ export type SenryuCandidate = {
   nakashichi: string;
   shimogo: string;
   formatted: string;
-    // 各句の実モーラ数（スコアリング・ログ用。許容検出時は 5,7,5 と一致しないことがある）
-
+  // 各句の実モーラ数（スコアリング・ログ用。許容検出時は 5,7,5 と一致しないことがある）
   moraUsed: [number, number, number];
 };
 
