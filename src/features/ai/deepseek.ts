@@ -34,7 +34,6 @@ export type DeepSeekRequestOptions = {
 
   sanitizeOutput?: boolean;
   timeoutMs?: number;
-  maxRetries?: number;
   // テストで待ち時間を省くための、試行ごとの再送待ち（ミリ秒）。
   retryDelaysMs?: readonly number[];
 };
@@ -61,7 +60,7 @@ export async function deepseekChat(
   }
   const temperature = options.temperature ?? config.AI_TEMPERATURE;
   const timeoutMs = options.timeoutMs ?? config.AI_REQUEST_TIMEOUT_MS;
-  const maxRetries = options.maxRetries ?? config.AI_MAX_RETRIES;
+  const maxRetries = config.AI_MAX_RETRIES;
   const sanitize = options.sanitizeOutput !== false;
   const maxResponseBytes = config.AI_MAX_RESPONSE_BYTES;
 

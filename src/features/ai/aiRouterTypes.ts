@@ -9,7 +9,6 @@ export type AiTask =
   | "judge"
   | "prompt_optimizer"
   | "prompt_generator"
-  | "senryu_review"
   | "pacchi_final_check"
   | "vx_translation"
   | "preview_translation"
@@ -64,7 +63,6 @@ export type AiRouterChatOptions = {
   sanitizeOutput?: boolean;
   temperature?: number;
   timeoutMs?: number;
-  maxRetries?: number;
 };
 
 // 提供元に依頼した結果。失敗したときは、代わりに DeepSeek を使う理由を返す。

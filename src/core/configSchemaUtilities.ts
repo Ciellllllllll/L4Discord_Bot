@@ -56,16 +56,6 @@ export const utilitiesEnvShape = {
   SENRYU_BEST_CANDIDATE: z.preprocess(envFlagFalseByDefault, z.boolean()),
   // go-haiku 相当（js-haiku）の find(5-7-5) と候補が一致する場合のみ採用（未設定・空は false）
   SENRYU_JS_HAIKU_VERIFY_ENABLED: z.preprocess(envFlagFalseByDefault, z.boolean()),
-  // 川柳検出後に DeepSeek で候補を審査（未設定・空は false）
-  SENRYU_AI_REVIEW_ENABLED: z.preprocess(envFlagFalseByDefault, z.boolean()),
-  SENRYU_AI_REVIEW_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.15),
-  SENRYU_AI_REVIEW_TIMEOUT_MS: z.coerce.number().int().min(3_000).default(20_000),
-  SENRYU_AI_REVIEW_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(1),
-  // 未設定時は DEEPSEEK_MODEL
-  SENRYU_AI_REVIEW_MODEL: z.preprocess(
-    (v) => (v === "" || v === undefined ? undefined : v),
-    z.string().min(1).optional(),
-  ),
   // kuromoji 辞書ディレクトリ（未設定はパッケージ既定）
   SENRYU_KUROMOJI_DICT_PATH: z.preprocess(
     (v) => (v === "" || v === undefined ? undefined : v),

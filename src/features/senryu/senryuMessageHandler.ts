@@ -1,12 +1,11 @@
 import type { Message } from "discord.js";
 import type { Pool } from "pg";
 import type { CoreDeps } from "../../core/deps.js";
-import type { AiProviderRouter } from "../ai/aiProviderRouter.js";
 import { createPostgresSenryuRepository, type SenryuRepository } from "./senryuRepository.js";
 import { runSenryuPipeline } from "./senryuService.js";
 
 // SenryuMessage が使う依存。
-type SenryuMessageDeps = Pick<CoreDeps, "config" | "db" | "log" | "client"> & { aiRouter: AiProviderRouter };
+type SenryuMessageDeps = Pick<CoreDeps, "config" | "db" | "log" | "client">;
 
 let repo: SenryuRepository | null = null;
 

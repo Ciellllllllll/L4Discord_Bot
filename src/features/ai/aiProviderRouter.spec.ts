@@ -29,7 +29,6 @@ const baseConfig = {
   AI_REQUEST_TIMEOUT_MS: 1_000,
   AI_MAX_RESPONSE_BYTES: 10_000,
   DEEPSEEK_MODEL: "deepseek-v4-flash",
-  SENRYU_AI_REVIEW_MODEL: "senryu-legacy",
 };
 
 function repositories(

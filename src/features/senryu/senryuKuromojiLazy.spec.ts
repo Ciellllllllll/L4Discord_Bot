@@ -43,7 +43,6 @@ function makeCtx(): SenryuServiceDeps {
       SENRYU_MORA_TOLERANCE: 0,
       SENRYU_BEST_CANDIDATE: false,
       SENRYU_JS_HAIKU_VERIFY_ENABLED: false,
-      SENRYU_AI_REVIEW_ENABLED: false,
       SENRYU_SAVE_ENABLED: false,
       SENRYU_REPLY_ENABLED: false,
       SENRYU_AUTO_MUTE_ON_PERMISSION_ERROR: true,

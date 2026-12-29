@@ -18,16 +18,11 @@ import {
   initKuromojiTokenizer,
 } from "./senryuKuromoji.js";
 import {
-  buildSenryuAiReviewUserBlock,
-  parseSenryuAiReviewVerdict,
-} from "./senryuAiReview.js";
-import {
   extractAll575,
   pickSenryuCandidate,
   senryuCandidate575MismatchScore,
 } from "./senryuDetector.js";
 import { senryuCandidateMatchesJsHaiku575 } from "./senryuJsHaikuVerify.js";
-import { buildSenryuReviewContextExcerpt } from "./senryuReviewContext.js";
 import type { KuromojiToken } from "./senryuTypes.js";
 
 function tok(
@@ -146,7 +141,9 @@ async function run(): Promise<void> {
   assert.equal(pickSenryuCandidate(punctBetween, exactFirst)?.formatted, `${five} ${seven} ${five2}`);
 
   const first575 = pickSenryuCandidate(threePhrase, exactFirst);
-  assert.deepEqual(first575?.tokenSpan, { start: 0, end: 3 });
+  assert.equal(first575?.kamigo, five);
+  assert.equal(first575?.nakashichi, seven);
+  assert.equal(first575?.shimogo, five2);
   assert.deepEqual(first575?.moraUsed, [5, 7, 5]);
 
   const threePhraseHiraSurface = [
@@ -186,61 +183,29 @@ async function run(): Promise<void> {
     tok(five2, five2),
   ];
   const pickLooseFirst = pickSenryuCandidate(twoExact, { moraTolerance: 1, bestCandidate: false });
-  assert.equal(pickLooseFirst?.tokenSpan.start, 0);
+  assert.equal(pickLooseFirst?.formatted, `${fourMora} ${seven} ${five2}`);
+  assert.deepEqual(pickLooseFirst?.moraUsed, [4, 7, 5]);
   const pickBest = pickSenryuCandidate(twoExact, { moraTolerance: 1, bestCandidate: true });
-  assert.equal(pickBest?.tokenSpan.start, 4);
+  assert.equal(pickBest?.formatted, `${five} ${seven} ${five2}`);
   assert.deepEqual(pickBest?.moraUsed, [5, 7, 5]);
   assert.equal(senryuCandidate575MismatchScore(pickBest!), 0);
 
-  const pad = "0".repeat(120);
-  const needle = `${five}${seven}${five2}`;
-  const longNorm = `${pad}${needle}${pad}`;
-  const excerpt = buildSenryuReviewContextExcerpt(longNorm, {
-    kamigo: five,
-    nakashichi: seven,
-    shimogo: five2,
-    formatted: `${five} ${seven} ${five2}`,
-    tokenSpan: { start: 0, end: 3 },
-    moraUsed: [5, 7, 5],
-  });
-  assert.ok(excerpt.includes(needle));
-  assert.ok(excerpt.length < longNorm.length);
-
-  const excerptFallback = buildSenryuReviewContextExcerpt("まったく別", {
-    kamigo: five,
-    nakashichi: seven,
-    shimogo: five2,
-    formatted: `${five} ${seven} ${five2}`,
-    tokenSpan: { start: 0, end: 3 },
-    moraUsed: [5, 7, 5],
-  });
-  assert.ok(excerptFallback.length > 0);
-
+  const secondFive = "タチツテト";
+  const secondSeven = "ナニヌネノハヒ";
+  const secondFiveEnd = "マミムメモ";
   const twoCandidates: KuromojiToken[] = [
     ...threePhrase,
     tok("ノ", "ノ"),
-    tok(five, five),
-    tok(seven, seven),
-    tok(five2, five2),
+    tok(secondFive, secondFive),
+    tok(secondSeven, secondSeven),
+    tok(secondFiveEnd, secondFiveEnd),
   ];
   const multi = extractAll575(twoCandidates);
   assert.ok(multi.length >= 2);
-  assert.deepEqual(multi[1]?.tokenSpan, { start: 4, end: 7 });
-
-  assert.equal(parseSenryuAiReviewVerdict('{"verdict":"accept"}'), "accept");
-  assert.equal(parseSenryuAiReviewVerdict("```json\n{\"verdict\":\"reject\"}\n```"), "reject");
-  assert.equal(parseSenryuAiReviewVerdict("not json"), null);
-
-  const reviewUser = buildSenryuAiReviewUserBlock("近傍だけ", threePhrase, {
-    kamigo: five,
-    nakashichi: seven,
-    shimogo: five2,
-    formatted: `${five} ${seven} ${five2}`,
-    tokenSpan: { start: 0, end: 3 },
-    moraUsed: [5, 7, 5],
-  });
-  assert.ok(reviewUser.includes("上句:"));
-  assert.ok(reviewUser.includes("周辺文脈"));
+  assert.equal(multi[0]?.formatted, `${five} ${seven} ${five2}`);
+  assert.deepEqual(multi[0]?.moraUsed, [5, 7, 5]);
+  assert.equal(multi[1]?.formatted, `${secondFive} ${secondSeven} ${secondFiveEnd}`);
+  assert.deepEqual(multi[1]?.moraUsed, [5, 7, 5]);
 
   let replied = "";
   const fakeMessage = {
@@ -255,7 +220,6 @@ async function run(): Promise<void> {
       nakashichi: "b",
       shimogo: "c",
       formatted: "a b c",
-      tokenSpan: { start: 0, end: 0 },
       moraUsed: [1, 1, 1],
     },
     false,
@@ -270,7 +234,6 @@ async function run(): Promise<void> {
       nakashichi: "b",
       shimogo: "c",
       formatted: "a b c",
-      tokenSpan: { start: 0, end: 0 },
       moraUsed: [1, 1, 1],
     },
     true,

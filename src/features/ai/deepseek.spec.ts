@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { AppConfig } from "../../core/config.js";
 import { deepseekChat } from "./deepseek.js";
 
-function testConfig(): AppConfig {
+function testConfig(maxRetries = 0): AppConfig {
   return {
     DEEPSEEK_API_KEY: "deepseek-secret",
     DEEPSEEK_API_BASE: "https://deepseek.test/v1",
@@ -11,7 +11,7 @@ function testConfig(): AppConfig {
     DEEPSEEK_THINKING_EFFORT: "high",
     AI_TEMPERATURE: 0,
     AI_REQUEST_TIMEOUT_MS: 10_000,
-    AI_MAX_RETRIES: 0,
+    AI_MAX_RETRIES: maxRetries,
     AI_MAX_RESPONSE_BYTES: 64_000,
   } as AppConfig;
 }
@@ -19,13 +19,11 @@ function testConfig(): AppConfig {
 const SHORT_TIMEOUT_MS = 20;
 const HANG_SAFETY_TIMEOUT_MS = 5_000;
 
-function timeoutOptions(maxRetries: number): {
-  maxRetries: number;
+function timeoutOptions(): {
   timeoutMs: number;
   retryDelaysMs: number[];
 } {
   return {
-    maxRetries,
     timeoutMs: SHORT_TIMEOUT_MS,
     retryDelaysMs: [0, 0, 0, 0, 0, 0],
   };
@@ -95,7 +93,6 @@ async function run(): Promise<void> {
     const responseModel = await deepseekChat(
       testConfig(),
       [{ role: "user", content: "hello" }],
-      { maxRetries: 0 },
     );
     assert.equal(responseModel.model, "deepseek-response-model");
 
@@ -108,7 +105,7 @@ async function run(): Promise<void> {
     const requestedModel = await deepseekChat(
       testConfig(),
       [{ role: "user", content: "hello" }],
-      { model: "deepseek-override", maxRetries: 0 },
+      { model: "deepseek-override" },
     );
     assert.equal(requestedModel.model, "deepseek-override");
     assert.deepEqual(requestModels, ["deepseek-request-model", "deepseek-override"]);
@@ -118,7 +115,7 @@ async function run(): Promise<void> {
       headers: { "Content-Type": "application/json" },
     })) as typeof fetch;
     await assert.rejects(
-      () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], { maxRetries: 0 }),
+      () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }]),
       (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.equal(error.message, "DeepSeek returned invalid JSON");
@@ -136,8 +133,7 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       await assert.rejects(
-        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
-          maxRetries: 2,
+        () => deepseekChat(testConfig(2), [{ role: "user", content: "hello" }], {
           retryDelaysMs: [0, 0, 0],
         }),
         (error: unknown) => {
@@ -158,8 +154,7 @@ async function run(): Promise<void> {
         return Response.json({ choices: [{ message: { content: "recovered" } }] });
       }) as typeof fetch;
 
-      const recovered = await deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
-        maxRetries: 2,
+      const recovered = await deepseekChat(testConfig(2), [{ role: "user", content: "hello" }], {
         retryDelaysMs: [0, 0, 0],
       });
       assert.equal(recovered.content, "recovered");
@@ -175,8 +170,7 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       await assert.rejects(
-        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
-          maxRetries: 2,
+        () => deepseekChat(testConfig(2), [{ role: "user", content: "hello" }], {
           retryDelaysMs: [0, 0, 0],
         }),
         (error: unknown) => {
@@ -200,7 +194,7 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       await assert.rejects(
-        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(5)),
+        () => deepseekChat(testConfig(5), [{ role: "user", content: "hello" }], timeoutOptions()),
         (error: unknown) => {
           assert.ok(error instanceof DOMException);
           assert.equal(error.name, "TimeoutError");
@@ -222,9 +216,9 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       const recovered = await deepseekChat(
-        testConfig(),
+        testConfig(5),
         [{ role: "user", content: "hello" }],
-        timeoutOptions(5),
+        timeoutOptions(),
       );
       assert.equal(recovered.content, "recovered");
       assert.equal(attempts, 2);
@@ -240,9 +234,9 @@ async function run(): Promise<void> {
 
       await assert.rejects(
         () => deepseekChat(
-          testConfig(),
+          testConfig(maxRetries),
           [{ role: "user", content: "hello" }],
-          timeoutOptions(maxRetries),
+          timeoutOptions(),
         ),
         (error: unknown) => {
           assert.ok(error instanceof DOMException);
@@ -265,7 +259,7 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       await assert.rejects(
-        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(2)),
+        () => deepseekChat(testConfig(2), [{ role: "user", content: "hello" }], timeoutOptions()),
         (error: unknown) => {
           assert.ok(error instanceof Error);
           assert.equal(error.message, "DeepSeek HTTP 500");
@@ -290,7 +284,7 @@ async function run(): Promise<void> {
       }) as typeof fetch;
 
       await assert.rejects(
-        () => deepseekChat(testConfig(), [{ role: "user", content: "hello" }], timeoutOptions(5)),
+        () => deepseekChat(testConfig(5), [{ role: "user", content: "hello" }], timeoutOptions()),
         (error: unknown) => {
           assert.ok(error instanceof DOMException);
           assert.equal(error.name, "TimeoutError");
@@ -310,8 +304,7 @@ async function run(): Promise<void> {
         return Response.json({ choices: [{ message: { content: "recovered" } }] });
       }) as typeof fetch;
 
-      const recovered = await deepseekChat(testConfig(), [{ role: "user", content: "hello" }], {
-        maxRetries: 2,
+      const recovered = await deepseekChat(testConfig(2), [{ role: "user", content: "hello" }], {
         retryDelaysMs: [0, 0, 0],
       });
       assert.equal(recovered.content, "recovered");
