@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { evaluateJavaScript, JavaScriptEvaluationError } from "./jsEvaluator.js";
+
+const currentModulePath = fileURLToPath(import.meta.url);
+// テストは tsx で src の .ts を直接動かすため、通常は .ts の子スクリプトが対象になる。
+const expectedChildScriptPath = fileURLToPath(
+  new URL(currentModulePath.endsWith(".ts") ? "./jsEvalChild.ts" : "./jsEvalChild.js", import.meta.url),
+);
 
 function createTempDir(): string {
   return mkdtempSync(join(tmpdir(), "l4-js-eval-"));
@@ -59,12 +66,23 @@ test("limits the child process V8 heap and enables the permission model", async 
   const execArgv = await evaluateJavaScript("return process.execArgv;", {}) as string[];
   assert.ok(execArgv.includes("--max-old-space-size=64"), `unexpected execArgv: ${execArgv.join(" ")}`);
   assert.ok(execArgv.includes("--permission"), `unexpected execArgv: ${execArgv.join(" ")}`);
+  assert.ok(execArgv.includes("--no-experimental-sqlite"), `unexpected execArgv: ${execArgv.join(" ")}`);
   assert.ok(
-    execArgv.some((arg) => arg.startsWith("--allow-fs-read=") && arg.endsWith("jsEvalChild.ts"))
-      || execArgv.some(
-        (arg) => arg.startsWith("--allow-fs-read=") && arg.endsWith("jsEvalChild.js"),
-      ),
+    execArgv.includes("--freeze-flags-after-init"),
+    `unexpected execArgv: ${execArgv.join(" ")}`,
+  );
+  assert.ok(
+    execArgv.includes(`--allow-fs-read=${expectedChildScriptPath}`),
     `missing allow-fs-read: ${execArgv.join(" ")}`,
+  );
+});
+
+test("rejects when the child writes JSON null instead of a response object", async () => {
+  const script = "process.stdout.write(\"null\"); process.exit(0);";
+  await assert.rejects(
+    evaluateJavaScript(script, {}),
+    (error: unknown) => error instanceof JavaScriptEvaluationError
+      && /invalid evaluation result/.test(error.message),
   );
 });
 
@@ -100,6 +118,46 @@ test("denies writing an arbitrary file and does not create it", async () => {
       "return \"wrote\";",
     ].join("\n");
     await assert.rejects(evaluateJavaScript(script, { path: filePath }), isPermissionError);
+    assert.equal(existsSync(filePath), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("denies changing V8 flags to overwrite an existing file", async () => {
+  const dir = createTempDir();
+  try {
+    const filePath = join(dir, "existing.txt");
+    writeFileSync(filePath, "ORIGINAL-VIDEO", "utf8");
+    const script = [
+      "const v8 = process.getBuiltinModule(\"node:v8\");",
+      "v8.setFlagsFromString(`--redirect-code-traces-to=${path}`);",
+      "v8.setFlagsFromString(\"--redirect-code-traces\");",
+      "return \"changed\";",
+    ].join("\n");
+    await assert.rejects(
+      evaluateJavaScript(script, { path: filePath }),
+      (error: unknown) => error instanceof JavaScriptEvaluationError,
+    );
+    assert.equal(readFileSync(filePath, "utf8"), "ORIGINAL-VIDEO");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("disables node:sqlite and cannot create a SQLite file", async () => {
+  const dir = createTempDir();
+  try {
+    const filePath = join(dir, "created.db");
+    const script = [
+      "const sqlite = process.getBuiltinModule(\"node:sqlite\");",
+      "if (sqlite === undefined) { return \"unavailable\"; }",
+      "const db = new sqlite.DatabaseSync(path);",
+      "db.close();",
+      "return \"created\";",
+    ].join("\n");
+    const result = await evaluateJavaScript(script, { path: filePath });
+    assert.equal(result, "unavailable");
     assert.equal(existsSync(filePath), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });

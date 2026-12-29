@@ -31,7 +31,12 @@ type ChildResponse = {
 };
 
 // YouTube から届いた JS を、空の環境変数を持つ使い捨ての子プロセスで実行する。
-// --permission で FS 書き込み・子プロセス・ワーカースレッドを禁止し、読み取りは子スクリプトだけに限る。
+// 本来の隔離境界は秘密情報を持たない media-worker コンテナであり、
+// --permission（fs モジュール経由の読み書き・child_process・worker_threads などの抑止。
+// 読み取りは子スクリプトだけを許可し、UNIX ソケット作成など対象外の経路は残る）と
+// --no-experimental-sqlite（node:sqlite 経由のファイル書き込みの禁止）はコンテナ内の多層防御。
+// --freeze-flags-after-init は、実行中の外部 JS が node:v8 の setFlagsFromString() で
+// --logfile や --redirect-code-traces-to などのログ出力先を変更し、任意ファイルを上書きする経路を防ぐ。
 // 時間切れや出力過多のときは子プロセス（と孫プロセス）を SIGKILL で終了し、close を待たずに返す。
 export function evaluateJavaScript(
   code: string,
@@ -50,6 +55,8 @@ export function evaluateJavaScript(
     // V8 の JS ヒープを 64MB に制限する（Uint8Array 等のヒープ外メモリはコンテナの mem_limit で抑える）。
     const child = spawn(process.execPath, [
       "--permission",
+      "--no-experimental-sqlite",
+      "--freeze-flags-after-init",
       `--allow-fs-read=${childScriptPath}`,
       `--max-old-space-size=${CHILD_MAX_OLD_SPACE_MB}`,
       childScriptPath,
@@ -134,19 +141,26 @@ export function evaluateJavaScript(
         return;
       }
       const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-      let parsed: ChildResponse;
+      let parsed: unknown;
       try {
-        parsed = JSON.parse(stdout) as ChildResponse;
+        parsed = JSON.parse(stdout);
       } catch {
         const detail = errorOutput.trim() || `exit=${code ?? signal ?? "unknown"}`;
         settle(new JavaScriptEvaluationError(`invalid evaluation result: ${detail}`));
         return;
       }
-      if (parsed.ok === true) {
-        settle(null, parsed.value);
+      // JSON の null やプリミティブは子プロセスの応答形式ではない。ここで弾かないと
+      // parsed.ok の参照で TypeError になり、close ハンドラ内の未処理例外でプロセスが落ちる。
+      if (typeof parsed !== "object" || parsed === null) {
+        settle(new JavaScriptEvaluationError("invalid evaluation result"));
         return;
       }
-      const message = typeof parsed.error === "string" ? parsed.error : "evaluation failed";
+      const response = parsed as ChildResponse;
+      if (response.ok === true) {
+        settle(null, response.value);
+        return;
+      }
+      const message = typeof response.error === "string" ? response.error : "evaluation failed";
       settle(new JavaScriptEvaluationError(message));
     };
 
