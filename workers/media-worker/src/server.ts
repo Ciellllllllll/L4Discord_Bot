@@ -7,7 +7,7 @@ import { Limiter, LimiterAbortError, WorkerBusyError } from "./limiter.js";
 import { isGoogleVideoMediaUrl, resolveYouTubeVideoMediaWithRetry } from "./youtubeMedia.js";
 import { resolveYouTubeAdaptiveVideoMedia } from "./youtubeAdaptiveMedia.js";
 import { fetchYouTubeChannelVideos, isYouTubeVideoPubliclyPlayable } from "./youtubeChannel.js";
-import { downloadGoogleVideoToBuffer } from "./googleVideoDownload.js";
+import { downloadGoogleVideoToBuffer } from "./googleVideoBufferDownload.js";
 import { muxVideoWithFfmpeg } from "./ffmpegMux.js";
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -71,6 +71,11 @@ export type MediaServerOptions = {
   videoDir: string;
   limiter?: Limiter;
   persistVideo?: typeof persistYouTubeVideo;
+  resolveMedia?: typeof resolveYouTubeVideoMediaWithRetry;
+  fetchChannelVideos?: typeof fetchYouTubeChannelVideos;
+  checkPlayability?: typeof isYouTubeVideoPubliclyPlayable;
+  downloadVideo?: typeof downloadGoogleVideoToBuffer;
+  allowedPublicOrigins?: ReadonlySet<string>;
 };
 
 class HttpError extends Error {
@@ -259,6 +264,7 @@ async function handleMux(
 }
 
 async function handleDownload(
+  options: MediaServerOptions,
   req: IncomingMessage,
   res: ServerResponse,
   limiter: Limiter,
@@ -269,10 +275,11 @@ async function handleDownload(
     throw new HttpError(400, { error: "invalid_media_url" });
   }
 
+  const downloadVideo = options.downloadVideo ?? downloadGoogleVideoToBuffer;
   const result = await limiter.run(async () => {
     const timeoutSignal = AbortSignal.timeout(body.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS);
     const combinedSignal = AbortSignal.any([signal, timeoutSignal]);
-    return await downloadGoogleVideoToBuffer(body.mediaUrl, {
+    return await downloadVideo(body.mediaUrl, {
       maxBytes: body.maxBytes,
       signal: combinedSignal,
       headers: { Accept: "video/mp4,video/*;q=0.9,*/*;q=0.1" },
@@ -333,7 +340,8 @@ async function routeRequest(
   switch (pathname) {
     case "/youtube/resolve-media": {
       const body = await readJsonBody(req, resolveMediaSchema);
-      const result = await limiter.run(() => resolveYouTubeVideoMediaWithRetry(body.url, {
+      const resolveMedia = options.resolveMedia ?? resolveYouTubeVideoMediaWithRetry;
+      const result = await limiter.run(() => resolveMedia(body.url, {
         timeoutMs: body.timeoutMs,
         maxBytes: body.maxBytes,
         bypassCache: body.bypassCache,
@@ -356,6 +364,7 @@ async function routeRequest(
             cacheMaxBytes: body.cacheMaxBytes,
             retentionDays: body.retentionDays,
             adaptiveMediaResolver: resolveYouTubeAdaptiveVideoMedia,
+            allowedPublicOrigins: options.allowedPublicOrigins,
             signal,
           },
         )),
@@ -388,8 +397,9 @@ async function routeRequest(
     }
     case "/youtube/channel-videos": {
       const body = await readJsonBody(req, channelVideosSchema);
+      const fetchChannelVideos = options.fetchChannelVideos ?? fetchYouTubeChannelVideos;
       const result = await limiter.run(
-        () => fetchYouTubeChannelVideos(body.channelId, { timeoutMs: body.timeoutMs }),
+        () => fetchChannelVideos(body.channelId, { timeoutMs: body.timeoutMs, signal }),
         signal,
       );
       sendJson(res, 200, result);
@@ -397,9 +407,13 @@ async function routeRequest(
     }
     case "/youtube/playability": {
       const body = await readJsonBody(req, playabilitySchema);
+      const checkPlayability = options.checkPlayability ?? isYouTubeVideoPubliclyPlayable;
       const outcome = await limiter.run(async () => {
         try {
-          const playable = await isYouTubeVideoPubliclyPlayable(body.videoId, { timeoutMs: body.timeoutMs });
+          const playable = await checkPlayability(body.videoId, {
+            timeoutMs: body.timeoutMs,
+            signal,
+          });
           return { ok: true as const, playable };
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -415,7 +429,7 @@ async function routeRequest(
       return;
     }
     case "/youtube/download":
-      await handleDownload(req, res, limiter, signal);
+      await handleDownload(options, req, res, limiter, signal);
       return;
     case "/media/mux":
       await handleMux(req, res, limiter, signal);

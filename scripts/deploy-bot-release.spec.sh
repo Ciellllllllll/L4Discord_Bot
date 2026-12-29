@@ -178,7 +178,7 @@ if [[ ${1:-} == compose ]]; then
 fi
 
 if [[ ${1:-} == ps ]]; then
-  for service in japanese-worker media-worker; do
+  for service in japanese-worker media-worker bot; do
     if [[ "$*" == *"com.docker.compose.service=$service"* ]]; then
       key=$(state_key "$service")
       if [[ -f $state_dir/${key}_container ]]; then
@@ -382,6 +382,11 @@ setup_mock_env() {
       japanese_worker_image=$(sed -n 's/^JAPANESE_WORKER_IMAGE=//p' "$image_env" | tail -n 1)
       media_worker_image=$(sed -n 's/^MEDIA_WORKER_IMAGE=//p' "$image_env" | tail -n 1)
     fi
+    # 新しい docker-compose.yml は3つのイメージ変数を必須にする。
+    if [[ -z $japanese_worker_image || -z $media_worker_image ]]; then
+      echo 'JAPANESE_WORKER_IMAGE and MEDIA_WORKER_IMAGE are required' >&2
+      return 1
+    fi
     BOT_IMAGE="$bot_image" JAPANESE_WORKER_IMAGE="$japanese_worker_image" MEDIA_WORKER_IMAGE="$media_worker_image" docker compose "$@"
   }
   run_git() {
@@ -411,6 +416,42 @@ run_capture() {
     setup_mock_env "$case_root" healthy
     capture_previous_bot_image
   )
+}
+
+run_initial_migration_capture_case() {
+  local case_root
+  local previous_image
+  case_root=$(setup_case initial-migration-capture)
+  # 旧単一 Bot 版の .deploy-bot-image.env には BOT_IMAGE しか無い。
+  printf 'BOT_IMAGE=%s\n' "$old_image" >"$case_root/image.env"
+  printf 'old-bot\n' >"$case_root/state/bot_container"
+  printf '%s\n' "$old_image" >"$case_root/state/bot_image"
+
+  previous_image=$(run_capture "$case_root") ||
+    fail 'could not capture the running container image from an old image env'
+  [[ $previous_image == "$old_image" ]] ||
+    fail "captured image $previous_image instead of the running container image"
+  [[ ! -s $case_root/compose.log ]] ||
+    fail 'capturing the previous image used compose when worker variables were missing'
+  grep -Fq "ps -q --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=bot --filter label=com.docker.compose.oneoff=False" \
+    "$case_root/docker.log" ||
+    fail 'capturing the previous image did not exclude compose oneoff containers'
+}
+
+run_capture_multiple_containers_case() {
+  local case_root
+  case_root=$(setup_case capture-multiple-containers)
+  printf 'old-bot-1\nold-bot-2\n' >"$case_root/state/bot_container"
+  printf '%s\n' "$old_image" >"$case_root/state/bot_image"
+
+  if run_capture "$case_root" >"$case_root/stdout" 2>"$case_root/stderr"; then
+    fail 'capturing the previous image succeeded with multiple bot containers'
+  fi
+  grep -Fq 'multiple running bot containers' "$case_root/stderr" ||
+    fail 'multiple bot containers were not reported'
+  if grep -Fq 'inspect -f' "$case_root/docker.log"; then
+    fail 'capturing the previous image inspected multiple containers at once'
+  fi
 }
 
 sleep_log_values() {
@@ -933,6 +974,10 @@ run_unknown_manual_instructions_case() {
     fail 'unknown worker manual steps omitted how to pull the media-worker image'
   grep -Fq 'BOT_IMAGE=%s\nJAPANESE_WORKER_IMAGE=%s\nMEDIA_WORKER_IMAGE=%s\n' "$case_root/stderr" ||
     fail 'unknown worker manual steps did not write all image variables'
+  grep -Fq 'com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker stop' "$case_root/stderr" ||
+    fail 'unknown worker manual steps did not stop leftover japanese-worker containers'
+  grep -Fq 'com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker rm -f' "$case_root/stderr" ||
+    fail 'unknown worker manual steps did not remove leftover japanese-worker containers'
   grep -Fq 'com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker stop' "$case_root/stderr" ||
     fail 'unknown worker manual steps did not stop leftover media-worker containers'
   grep -Fq 'com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker rm -f' "$case_root/stderr" ||
@@ -940,6 +985,8 @@ run_unknown_manual_instructions_case() {
 }
 
 run_success_case
+run_initial_migration_capture_case
+run_capture_multiple_containers_case
 run_compose_ps_failure_case
 run_rollback_case
 run_worker_health_failure_case

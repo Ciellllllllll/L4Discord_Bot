@@ -43,6 +43,11 @@ test("runs the child process with an empty environment", async () => {
   }
 });
 
+test("limits the child process V8 heap to 64MB", async () => {
+  const execArgv = await evaluateJavaScript("return process.execArgv;", {}) as string[];
+  assert.ok(execArgv.includes("--max-old-space-size=64"), `unexpected execArgv: ${execArgv.join(" ")}`);
+});
+
 test("rejects syntax errors", async () => {
   await assert.rejects(
     evaluateJavaScript("return (", {}),

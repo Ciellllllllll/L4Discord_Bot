@@ -40,6 +40,8 @@ services:
 
   media-worker:
     image: "${MEDIA_WORKER_IMAGE:?MEDIA_WORKER_IMAGE is required}"
+    environment:
+      MEDIA_WORKER_ALLOWED_PUBLIC_ORIGINS: "${MEDIA_WORKER_ALLOWED_PUBLIC_ORIGINS:-}"
     init: true
     restart: unless-stopped
     stop_grace_period: 15s

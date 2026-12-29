@@ -84,9 +84,13 @@ POSTGRES_PASSWORD=<initial_postgres_password>
 POSTGRES_HOST_PORT=5432
 BOT_DATA_DIR=./data/production
 BOT_LEGACY_ATTACHMENT_DATA_DIR=./data/message_log_attachments
+# 制限しない場合はコメントのままにするか行を削除する（ローカルでは .env も変数展開に読まれる）
+# MEDIA_WORKER_ALLOWED_PUBLIC_ORIGINS=
 ```
 
 `BOT_DATABASE_URL`はBot用ロールとデータベースへ接続するURLです。パスワードに記号を含む場合はURLエンコードしてください。ComposeはこれをBotの`DATABASE_URL`と`PRODUCTION_DATABASE_URL`に設定し、`.env`の同名設定より優先します。
+
+`MEDIA_WORKER_ALLOWED_PUBLIC_ORIGINS`は`media-worker`コンテナが読む任意の設定です。未設定・空の場合は、予約 IP 以外の公開 HTTPS ホストを許可します。値がある場合は`media-worker`の起動時に検証し、`https://`でない・パスや認証情報を含む・予約 IP や内部向けホスト名の項目が1つでもあれば起動エラーで止まります。特定の配信オリジンに制限したい場合のみ実際の配信オリジンを指定し、設定例のドメイン（例: `https://media.example.com`）を有効にしたまま残さないでください。本番の`docker compose --env-file /etc/l4discord/l4discord-compose.env ...`では`/etc/l4discord/l4discord-compose.env`へ設定します。`media-worker`は`BOT_ENV_FILE`を読まないため、Botの`.env`ではなくこのCompose用の環境変数ファイルへ設定してください。一方、ローカルで`--env-file`を付けずに`docker compose`を実行すると、同じフォルダの`.env`が変数展開に読まれて`media-worker`コンテナへ渡されます。`.env`にダミーのオリジンを有効にしたまま残すと、そのオリジンだけに制限されるため注意してください。
 
 `POSTGRES_PASSWORD`は空のデータ領域を初期化するときの`postgres`ロールのパスワードです。Bot用のロールとデータベースはCompose定義だけでは作成されないため、新規環境では別途作成するか、既存バックアップから復元してください。
 

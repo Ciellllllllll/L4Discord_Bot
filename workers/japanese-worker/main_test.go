@@ -209,27 +209,47 @@ func TestIsNonLoopbackAllowed(t *testing.T) {
 	}
 }
 
-func TestBuildHealthcheckURL(t *testing.T) {
+func TestBuildHealthcheckURLs(t *testing.T) {
 	tests := []struct {
 		name    string
 		addr    string
-		want    string
+		want    []string
 		wantErr bool
 	}{
 		{
 			name: "wildcard host",
 			addr: "0.0.0.0:8787",
-			want: "http://127.0.0.1:8787/health",
+			want: []string{"http://127.0.0.1:8787/health"},
 		},
 		{
 			name: "empty host",
 			addr: ":8787",
-			want: "http://127.0.0.1:8787/health",
+			want: []string{"http://127.0.0.1:8787/health"},
 		},
 		{
 			name: "custom port",
 			addr: "127.0.0.1:9123",
-			want: "http://127.0.0.1:9123/health",
+			want: []string{"http://127.0.0.1:9123/health"},
+		},
+		{
+			name: "ipv6 loopback host",
+			addr: "[::1]:8787",
+			want: []string{"http://[::1]:8787/health"},
+		},
+		{
+			name: "ipv6 wildcard tries ipv4 loopback after ipv6 loopback",
+			addr: "[::]:8787",
+			want: []string{"http://[::1]:8787/health", "http://127.0.0.1:8787/health"},
+		},
+		{
+			name: "expanded ipv6 wildcard tries ipv4 loopback after ipv6 loopback",
+			addr: "[0:0:0:0:0:0:0:0]:8787",
+			want: []string{"http://[::1]:8787/health", "http://127.0.0.1:8787/health"},
+		},
+		{
+			name: "specific ipv4 host",
+			addr: "192.168.1.5:8787",
+			want: []string{"http://192.168.1.5:8787/health"},
 		},
 		{
 			name:    "missing port",
@@ -259,42 +279,148 @@ func TestBuildHealthcheckURL(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := buildHealthcheckURL(test.addr)
+			got, err := buildHealthcheckURLs(test.addr)
 			if test.wantErr && err == nil {
-				t.Fatalf("buildHealthcheckURL(%q) = %q, want error", test.addr, got)
+				t.Fatalf("buildHealthcheckURLs(%q) = %v, want error", test.addr, got)
 			}
 			if !test.wantErr && err != nil {
-				t.Fatalf("buildHealthcheckURL(%q) failed: %v", test.addr, err)
+				t.Fatalf("buildHealthcheckURLs(%q) failed: %v", test.addr, err)
 			}
-			if got != test.want {
-				t.Fatalf("buildHealthcheckURL(%q) = %q, want %q", test.addr, got, test.want)
+			if len(got) != len(test.want) {
+				t.Fatalf("buildHealthcheckURLs(%q) = %v, want %v", test.addr, got, test.want)
+			}
+			for i := range test.want {
+				if got[i] != test.want[i] {
+					t.Fatalf("buildHealthcheckURLs(%q) = %v, want %v", test.addr, got, test.want)
+				}
 			}
 		})
 	}
 }
 
-func TestHealthcheckURLFromEnv(t *testing.T) {
-	t.Run("uses JAPANESE_WORKER_ADDR port", func(t *testing.T) {
-		t.Setenv("JAPANESE_WORKER_ADDR", "0.0.0.0:9123")
-		got, err := healthcheckURLFromEnv()
-		if err != nil {
-			t.Fatalf("healthcheckURLFromEnv failed: %v", err)
-		}
-		if got != "http://127.0.0.1:9123/health" {
-			t.Fatalf("healthcheckURLFromEnv = %q, want %q", got, "http://127.0.0.1:9123/health")
+func TestRunHealthcheckURLs(t *testing.T) {
+	t.Run("falls back to the second URL after the first fails", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer server.Close()
+		if err := runHealthcheckURLs([]string{"http://127.0.0.1:1/health", server.URL + "/health"}); err != nil {
+			t.Fatalf("runHealthcheckURLs did not fall back to the second URL: %v", err)
 		}
 	})
 
-	t.Run("falls back to default addr", func(t *testing.T) {
-		t.Setenv("JAPANESE_WORKER_ADDR", "")
-		got, err := healthcheckURLFromEnv()
+	t.Run("falls back to the second URL when the first hangs past its time slice", func(t *testing.T) {
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer first.Close()
+		secondCalled := make(chan struct{}, 1)
+		second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case secondCalled <- struct{}{}:
+			default:
+			}
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer second.Close()
+		start := time.Now()
+		err := runHealthcheckURLsWithTimeout(
+			[]string{first.URL + "/health", second.URL + "/health"},
+			200*time.Millisecond,
+		)
+		elapsed := time.Since(start)
 		if err != nil {
-			t.Fatalf("healthcheckURLFromEnv failed: %v", err)
+			t.Fatalf("runHealthcheckURLsWithTimeout did not switch to the second URL: %v", err)
 		}
-		if got != "http://127.0.0.1:8787/health" {
-			t.Fatalf("healthcheckURLFromEnv = %q, want %q", got, "http://127.0.0.1:8787/health")
+		if len(secondCalled) == 0 {
+			t.Fatal("the second healthcheck URL was not called")
+		}
+		if elapsed < 50*time.Millisecond {
+			t.Fatalf("healthcheck switched before the first time slice: %v", elapsed)
+		}
+		if elapsed >= 320*time.Millisecond {
+			t.Fatalf("healthcheck did not switch at the first time slice: %v", elapsed)
 		}
 	})
+
+	t.Run("bounds total time across multiple candidates", func(t *testing.T) {
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer first.Close()
+		second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+		defer second.Close()
+		start := time.Now()
+		err := runHealthcheckURLsWithTimeout(
+			[]string{first.URL + "/health", second.URL + "/health"},
+			200*time.Millisecond,
+		)
+		if err == nil {
+			t.Fatal("runHealthcheckURLsWithTimeout succeeded, want timeout error")
+		}
+		if elapsed := time.Since(start); elapsed >= 320*time.Millisecond {
+			t.Fatalf("multiple healthcheck candidates took %v, want < %v", elapsed, 320*time.Millisecond)
+		}
+	})
+}
+
+func TestHealthcheckURLsFromEnv(t *testing.T) {
+	tests := []struct {
+		name    string
+		addr    string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "uses JAPANESE_WORKER_ADDR port",
+			addr: "0.0.0.0:9123",
+			want: []string{"http://127.0.0.1:9123/health"},
+		},
+		{
+			name: "keeps a specific host",
+			addr: "192.168.1.5:9123",
+			want: []string{"http://192.168.1.5:9123/health"},
+		},
+		{
+			name: "falls back to default addr",
+			addr: "",
+			want: []string{"http://127.0.0.1:8787/health"},
+		},
+		{
+			name: "returns both loopback candidates for ipv6 wildcard",
+			addr: "[::]:9123",
+			want: []string{"http://[::1]:9123/health", "http://127.0.0.1:9123/health"},
+		},
+		{
+			name:    "rejects an invalid port",
+			addr:    "0.0.0.0:99999",
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("JAPANESE_WORKER_ADDR", test.addr)
+			got, err := healthcheckURLsFromEnv()
+			if test.wantErr && err == nil {
+				t.Fatalf("healthcheckURLsFromEnv(%q) = %v, want error", test.addr, got)
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("healthcheckURLsFromEnv failed: %v", err)
+			}
+			if len(got) != len(test.want) {
+				t.Fatalf("healthcheckURLsFromEnv(%q) = %v, want %v", test.addr, got, test.want)
+			}
+			for i := range test.want {
+				if got[i] != test.want[i] {
+					t.Fatalf("healthcheckURLsFromEnv(%q) = %v, want %v", test.addr, got, test.want)
+				}
+			}
+		})
+	}
 }
 
 func TestRunHealthcheck(t *testing.T) {
@@ -304,8 +430,8 @@ func TestRunHealthcheck(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		}))
 		defer server.Close()
-		if err := runHealthcheck(server.URL + "/health"); err != nil {
-			t.Fatalf("runHealthcheck failed: %v", err)
+		if err := runHealthcheckURLsWithTimeout([]string{server.URL + "/health"}, healthcheckTimeout); err != nil {
+			t.Fatalf("runHealthcheckURLsWithTimeout failed: %v", err)
 		}
 	})
 
@@ -315,8 +441,8 @@ func TestRunHealthcheck(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":false}`))
 		}))
 		defer server.Close()
-		if err := runHealthcheck(server.URL + "/health"); err == nil {
-			t.Fatal("runHealthcheck succeeded, want error")
+		if err := runHealthcheckURLsWithTimeout([]string{server.URL + "/health"}, healthcheckTimeout); err == nil {
+			t.Fatal("runHealthcheckURLsWithTimeout succeeded, want error")
 		}
 	})
 
@@ -326,8 +452,8 @@ func TestRunHealthcheck(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		}))
 		defer server.Close()
-		if err := runHealthcheck(server.URL + "/health"); err == nil {
-			t.Fatal("runHealthcheck succeeded, want error")
+		if err := runHealthcheckURLsWithTimeout([]string{server.URL + "/health"}, healthcheckTimeout); err == nil {
+			t.Fatal("runHealthcheckURLsWithTimeout succeeded, want error")
 		}
 	})
 
@@ -335,8 +461,8 @@ func TestRunHealthcheck(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 		targetURL := server.URL + "/health"
 		server.Close()
-		if err := runHealthcheck(targetURL); err == nil {
-			t.Fatal("runHealthcheck succeeded, want error")
+		if err := runHealthcheckURLsWithTimeout([]string{targetURL}, healthcheckTimeout); err == nil {
+			t.Fatal("runHealthcheckURLsWithTimeout succeeded, want error")
 		}
 	})
 

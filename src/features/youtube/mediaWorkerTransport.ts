@@ -65,17 +65,21 @@ export function resolveMediaClientTimeoutMs(operationTimeoutMs: number): number 
 }
 
 export function persistClientTimeoutMs(operationTimeoutMs: number): number {
-  // /youtube/persist はアダプティブ取得・フォールバック解決・ダウンロード・公開確認を最大4回分処理する。
-  return operationTimeoutMs * 4 + 30_000;
+  // /youtube/persist の単発処理の目安は約 4.7 × timeoutMs + 1,000ms（360p 再試行待機 500ms +
+  // ffmpeg 停止猶予 500ms）＋初回の ffmpeg 確認最大 5 秒。Bot 側はこれにワーカーの待ち行列待機と
+  // 通信オーバーヘッドの余裕を見込む（同一 videoId の先行処理待ちは含めない）。
+  return operationTimeoutMs * 5 + 30_000;
 }
 
 export function youtubeChannelClientTimeoutMs(operationTimeoutMs: number): number {
-  // youtubei.js の初回接続2回と getChannel・getVideos でそれぞれ timeoutMs まで待つ。
+  // channel-videos はクライアント取得待ちも含めて 1 つの timeoutMs で打ち切られる。
+  // Bot 側はワーカーの待ち行列待機と通信オーバーヘッドの余裕を載せる。
   return operationTimeoutMs * 4 + 15_000;
 }
 
 export function youtubePlayabilityClientTimeoutMs(operationTimeoutMs: number): number {
-  // youtubei.js の初回接続2回と getBasicInfo でそれぞれ timeoutMs まで待つ。
+  // playability はクライアント取得待ちも含めて 1 つの timeoutMs で打ち切られる。
+  // Bot 側はワーカーの待ち行列待機と通信オーバーヘッドの余裕を載せる。
   return operationTimeoutMs * 3 + 15_000;
 }
 

@@ -1,9 +1,17 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ClientType, Innertube, Platform } from "youtubei.js";
 import type { Types } from "youtubei.js";
+import { raceWithSignal as withTimeout } from "./abortRace.js";
 import { evaluateJavaScript } from "./jsEvaluator.js";
+import {
+  createYouTubeFetch,
+  DEFAULT_INIT_REQUEST_TIMEOUT_MS,
+  runWithYouTubeInitRequestSignal,
+  runWithYouTubeRequestSignal,
+} from "./youtubeRequestSignal.js";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+export const YOUTUBE_CLIENT_INIT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RETRY_DELAY_MS = 500;
@@ -36,8 +44,10 @@ export type YouTubeStreamingClient = {
 };
 
 // reset() は、使い回している接続を捨てて、次の呼び出しで作り直させる。
+// クライアントを渡したときは、それが現在共有中のものと一致するときだけ捨てる。
+// 別の呼び出しが作り直した新しいクライアントを、遅れて失敗した古い呼び出しが捨てないため。
 export type YouTubeClientFactory = (() => Promise<YouTubeStreamingClient>) & {
-  reset?: () => void;
+  reset?: (expected?: YouTubeStreamingClient) => void;
 };
 
 export type ResolveYouTubeVideoMediaOptions = {
@@ -59,6 +69,7 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
+const mediaFetch = createYouTubeFetch();
 let evaluatorInstalled = false;
 
 function stripTrailingUrlPunctuation(urlText: string): string {
@@ -131,103 +142,100 @@ export function installJavaScriptEvaluator(): void {
 
 // 動画の取得には、スマートフォン向けWeb（MWEB）の接続を使う。
 // ANDROID・IOS・WEB の接続では、映像と音声が一体の mp4 を YouTube が返さなくなったため。
-async function createDefaultClient(): Promise<YouTubeStreamingClient> {
+// 共有クライアントの生成は、最初に呼んだ利用者の信号から独立した専用の期限で行う。
+// 呼び出し元の中断で生成を止めると、同じ生成を待つ別の呼び出しまで失敗するため。
+// 初期化タイムアウトはテストから短い値で試せるように引数で受け取る。
+export async function createDefaultYouTubeClient(
+  initTimeoutMs: number = YOUTUBE_CLIENT_INIT_TIMEOUT_MS,
+  initRequestTimeoutMs: number = DEFAULT_INIT_REQUEST_TIMEOUT_MS,
+): Promise<YouTubeStreamingClient> {
   installJavaScriptEvaluator();
-  return await Innertube.create({
-    lang: "ja",
-    location: "JP",
-    client_type: ClientType.MWEB,
-  });
+  const initSignal = AbortSignal.timeout(initTimeoutMs);
+  return await withTimeout(
+    runWithYouTubeInitRequestSignal(
+      initSignal,
+      initRequestTimeoutMs,
+      () => Innertube.create({
+        lang: "ja",
+        location: "JP",
+        client_type: ClientType.MWEB,
+        fetch: mediaFetch,
+      }),
+    ),
+    initSignal,
+  );
 }
 
 // YouTube への接続を1つ作って使い回す。作成に失敗したときと reset() の後は、作り直す。
-function createReusableYouTubeClientFactory(
+export function createReusableYouTubeClientFactory(
   createClient: () => Promise<YouTubeStreamingClient>,
 ): YouTubeClientFactory {
   let clientPromise: Promise<YouTubeStreamingClient> | undefined;
+  let resolvedClient: YouTubeStreamingClient | undefined;
 
   const factory = async (): Promise<YouTubeStreamingClient> => {
     clientPromise ??= createClient();
     try {
-      return await clientPromise;
+      const client = await clientPromise;
+      resolvedClient = client;
+      return client;
     } catch (err) {
       clientPromise = undefined;
       throw err;
     }
   };
   return Object.assign(factory, {
-    reset: () => {
+    reset: (expected?: YouTubeStreamingClient) => {
+      if (expected !== undefined && resolvedClient !== expected) {
+        return;
+      }
       clientPromise = undefined;
+      resolvedClient = undefined;
     },
   });
 }
 
-const getDefaultClient = createReusableYouTubeClientFactory(createDefaultClient);
+const getDefaultClient = createReusableYouTubeClientFactory(createDefaultYouTubeClient);
 
 function makeCacheKey(videoId: string, maxBytes: number): string {
   return `${videoId}:${maxBytes}`;
 }
 
-class TimeoutError extends Error {
+export class TimeoutError extends Error {
   constructor() {
     super("YouTube InnerTube request timed out");
     this.name = "TimeoutError";
   }
 }
 
-export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
-  // タイムアウト後に元の Promise が遅れて reject しても未処理拒否にならないよう吸収する
-  promise.catch(() => undefined);
-  if (signal?.aborted) {
-    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
-  }
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const abortReason = (): Error => {
-      if (signal?.reason instanceof Error) {
-        return signal.reason;
-      }
-      const error = new Error("aborted");
-      error.name = "AbortError";
-      return error;
-    };
-    const onAbort = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+export type YouTubeTimeout = {
+  signal: AbortSignal;
+  clear: () => void;
+};
+
+// 呼び出しごとの期限を、1 つの AbortController と 1 つのタイマーだけで管理する。
+// タイマー発火時に先に controller.abort するため、待機が終わった時点で signal.aborted が true になる。
+export function createYouTubeTimeout(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): YouTubeTimeout {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new TimeoutError());
+  }, timeoutMs);
+  timer.unref();
+  const signal = parentSignal
+    ? AbortSignal.any([controller.signal, parentSignal])
+    : controller.signal;
+  return {
+    signal,
+    clear: () => {
       clearTimeout(timer);
-      reject(abortReason());
-    };
-    const timer = setTimeout(() => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      signal?.removeEventListener("abort", onAbort);
-      reject(new TimeoutError());
-    }, timeoutMs);
-    timer.unref();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    promise.then((value) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      resolve(value);
-    }, (error: unknown) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      reject(error);
-    });
-  });
+    },
+  };
 }
+
+export { withTimeout };
 
 function isTimeoutError(err: unknown): boolean {
   return err instanceof TimeoutError
@@ -318,71 +326,91 @@ export async function resolveYouTubeVideoMedia(
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
+  const timeout = createYouTubeTimeout(timeoutMs, options.signal);
+  const requestSignal = timeout.signal;
 
-  const fail = (reason: string, detail?: string): ResolveYouTubeVideoMediaResult => {
-    logMediaResolveFailure({ videoId, reason, ...(detail ? { detail } : {}) });
-    if (reason === "aborted") {
-      return { status: "fallback", reason };
-    }
-    return makeCacheResult(cacheKey, now, { status: "fallback", reason });
-  };
-  const fallbackResult = (reason: string, detail?: string): ResolveYouTubeVideoMediaResult => {
-    logMediaResolveFailure({ videoId, reason, ...(detail ? { detail } : {}) });
-    return makeCacheResult(cacheKey, now, { status: "fallback", reason });
-  };
-
-  const factory = options.clientFactory ?? getDefaultClient;
-  let client: YouTubeStreamingClient;
   try {
-    client = await withTimeout(factory(), Math.max(1, deadline - Date.now()), options.signal);
-  } catch (err) {
-    if (options.signal?.aborted) {
-      return fail("aborted", errorMessage(err));
-    }
-    return fail(isTimeoutError(err) ? "timeout" : "inner_tube_error", errorMessage(err));
-  }
+    const fail = (reason: string, detail?: string): ResolveYouTubeVideoMediaResult => {
+      logMediaResolveFailure({ videoId, reason, ...(detail ? { detail } : {}) });
+      if (reason === "aborted") {
+        return { status: "fallback", reason };
+      }
+      return makeCacheResult(cacheKey, now, { status: "fallback", reason });
+    };
+    const fallbackResult = (reason: string, detail?: string): ResolveYouTubeVideoMediaResult => {
+      logMediaResolveFailure({ videoId, reason, ...(detail ? { detail } : {}) });
+      return makeCacheResult(cacheKey, now, { status: "fallback", reason });
+    };
 
-  // まず「最良」を1回だけ問い合わせ、サイズや解像度が上限を超えたときだけ 360p へ落とす。
-  let lastError: string | undefined;
-  for (const quality of ["best", "360p"] as const) {
-    if (options.signal?.aborted) {
-      return fail("aborted");
-    }
-    if (deadline - Date.now() <= 0) {
-      return fail("timeout");
-    }
+    const factory = options.clientFactory ?? getDefaultClient;
+    let client: YouTubeStreamingClient;
+    let clientCreationFailed = false;
     try {
-      const format = await withTimeout(client.getStreamingData(videoId, {
-        type: "video+audio",
-        format: "mp4",
-        quality,
-      }), Math.max(1, deadline - Date.now()), options.signal);
-      if (isSuitableFormat(format, maxBytes)) {
-        return makeCacheResult(cacheKey, now, { status: "ok", mediaUrl: format.url });
-      }
-      if (quality === "best") {
-        continue;
-      }
-      return fallbackResult("no_suitable_format");
+      const creation = factory();
+      const watchedCreation = creation.catch((err: unknown) => {
+        clientCreationFailed = true;
+        throw err;
+      });
+      client = await withTimeout(watchedCreation, requestSignal);
     } catch (err) {
-      const message = errorMessage(err);
-      lastError = message;
+      // 呼び出し元の中断や期限切れで待つのをやめても、共有クライアントの生成は止めない。
+      // 生成自体が失敗したときだけ、壊れた Promise を捨てて次の呼び出しで作り直す。
+      if (clientCreationFailed) {
+        factory.reset?.();
+      }
       if (options.signal?.aborted) {
-        return fail("aborted", message);
+        return fail("aborted", errorMessage(err));
       }
-      if (isTimeoutError(err)) {
-        return fail("timeout", message);
-      }
-      if (/no matching formats/i.test(message)) {
-        return fallbackResult("no_suitable_format", message);
-      }
-      break;
+      return fail(isTimeoutError(err) ? "timeout" : "inner_tube_error", errorMessage(err));
     }
-  }
 
-  // 取得がエラーのときは接続が拒否されている可能性があるため、捨てて次の試行で作り直す。
-  factory.reset?.();
-  return fail("inner_tube_error", lastError);
+    // まず「最良」を1回だけ問い合わせ、サイズや解像度が上限を超えたときだけ 360p へ落とす。
+    let lastError: string | undefined;
+    for (const quality of ["best", "360p"] as const) {
+      if (options.signal?.aborted) {
+        return fail("aborted");
+      }
+      if (deadline - Date.now() <= 0) {
+        return fail("timeout");
+      }
+      try {
+        const format = await runWithYouTubeRequestSignal(requestSignal, () => withTimeout(
+          client.getStreamingData(videoId, {
+            type: "video+audio",
+            format: "mp4",
+            quality,
+          }),
+          requestSignal,
+        ));
+        if (isSuitableFormat(format, maxBytes)) {
+          return makeCacheResult(cacheKey, now, { status: "ok", mediaUrl: format.url });
+        }
+        if (quality === "best") {
+          continue;
+        }
+        return fallbackResult("no_suitable_format");
+      } catch (err) {
+        const message = errorMessage(err);
+        lastError = message;
+        if (options.signal?.aborted) {
+          return fail("aborted", message);
+        }
+        if (isTimeoutError(err)) {
+          return fail("timeout", message);
+        }
+        if (/no matching formats/i.test(message)) {
+          return fallbackResult("no_suitable_format", message);
+        }
+        break;
+      }
+    }
+
+    // 取得がエラーのときは接続が拒否されている可能性があるため、捨てて次の試行で作り直す。
+    factory.reset?.(client);
+    return fail("inner_tube_error", lastError);
+  } finally {
+    timeout.clear();
+  }
 }
 
 export function isGoogleVideoMediaUrl(value: string): boolean {
@@ -401,11 +429,14 @@ export async function resolveYouTubeVideoMediaWithRetry(
   options: ResolveYouTubeVideoMediaOptions = {},
   deps: {
     resolver?: typeof resolveYouTubeVideoMedia;
-    wait?: (delayMs: number) => Promise<void>;
+    wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
   } = {},
 ): Promise<ResolveYouTubeVideoMediaResult> {
+  if (options.signal?.aborted) {
+    return { status: "fallback", reason: "aborted" };
+  }
   const resolver = deps.resolver ?? resolveYouTubeVideoMedia;
-  const wait = deps.wait ?? ((delayMs) => delay(delayMs));
+  const wait = deps.wait ?? ((delayMs, signal) => delay(delayMs, undefined, { signal }));
   let lastResult: ResolveYouTubeVideoMediaResult = { status: "fallback", reason: "inner_tube_error" };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -425,8 +456,23 @@ export async function resolveYouTubeVideoMediaWithRetry(
         attempt: attempt + 1,
       });
     }
+    const wasAborted = options.signal?.aborted
+      || (lastResult.status === "fallback" && lastResult.reason === "aborted");
+    if (wasAborted) {
+      return { status: "fallback", reason: "aborted" };
+    }
     if (attempt === 0) {
-      await wait(RETRY_DELAY_MS);
+      try {
+        await wait(RETRY_DELAY_MS, options.signal);
+      } catch (error) {
+        if (!options.signal?.aborted) {
+          throw error;
+        }
+      }
+      // カスタムの待機関数が中断後も解決する場合に備え、待機後にも中断を確かめる。
+      if (options.signal?.aborted) {
+        return { status: "fallback", reason: "aborted" };
+      }
     }
   }
   if (lastResult.status === "fallback") {

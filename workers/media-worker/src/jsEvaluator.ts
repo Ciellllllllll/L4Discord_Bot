@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 const EVALUATION_TIMEOUT_MS = 3_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_ERROR_LENGTH = 4096;
+const CHILD_MAX_OLD_SPACE_MB = 64;
 
 const currentModulePath = fileURLToPath(import.meta.url);
 const isTypeScriptModule = currentModulePath.endsWith(".ts");
@@ -45,7 +46,11 @@ export function evaluateJavaScript(
     const stdoutChunks: Buffer[] = [];
 
     // 非 Windows では別プロセスグループで起動し、孫プロセスごと止められるようにする。
-    const child = spawn(process.execPath, [childScriptPath], {
+    // V8 の JS ヒープを 64MB に制限する（Uint8Array 等のヒープ外メモリはコンテナの mem_limit で抑える）。
+    const child = spawn(process.execPath, [
+      `--max-old-space-size=${CHILD_MAX_OLD_SPACE_MB}`,
+      childScriptPath,
+    ], {
       stdio: ["pipe", "pipe", "pipe"],
       env: {},
       windowsHide: true,

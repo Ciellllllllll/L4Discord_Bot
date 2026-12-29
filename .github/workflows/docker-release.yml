@@ -21,9 +21,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -40,28 +37,63 @@ jobs:
           echo "japanese_worker_name=${name}-japanese-worker" >> "$GITHUB_OUTPUT"
           echo "media_worker_name=${name}-media-worker" >> "$GITHUB_OUTPUT"
 
-      - name: Reject an existing immutable tag
+      - name: Check immutable image tag
+        id: tag
         shell: bash
         env:
           IMAGE: ${{ steps.image.outputs.name }}
-          JAPANESE_WORKER_IMAGE: ${{ steps.image.outputs.japanese_worker_name }}
-          MEDIA_WORKER_IMAGE: ${{ steps.image.outputs.media_worker_name }}
           TAG: ${{ github.sha }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
-            echo "Image tag already exists: $IMAGE:$TAG" >&2
-            exit 1
-          fi
-          if docker buildx imagetools inspect "$JAPANESE_WORKER_IMAGE:$TAG" >/dev/null 2>&1; then
-            echo "Image tag already exists: $JAPANESE_WORKER_IMAGE:$TAG" >&2
-            exit 1
-          fi
-          if docker buildx imagetools inspect "$MEDIA_WORKER_IMAGE:$TAG" >/dev/null 2>&1; then
-            echo "Image tag already exists: $MEDIA_WORKER_IMAGE:$TAG" >&2
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing existing immutable image tag: $IMAGE:$TAG"
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
             exit 1
           fi
 
+      - name: Check immutable japanese-worker image tag
+        id: worker_tag
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.japanese_worker_name }}
+          TAG: ${{ github.sha }}
+        run: |
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing existing immutable image tag: $IMAGE:$TAG"
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
+            exit 1
+          fi
+
+      - name: Check immutable media-worker image tag
+        id: media_worker_tag
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.media_worker_name }}
+          TAG: ${{ github.sha }}
+        run: |
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing existing immutable image tag: $IMAGE:$TAG"
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.tag.outputs.exists != 'true' || steps.worker_tag.outputs.exists != 'true' || steps.media_worker_tag.outputs.exists != 'true'
+        uses: docker/setup-buildx-action@v4
+
       - name: Build and publish
+        if: steps.tag.outputs.exists != 'true'
         uses: docker/build-push-action@v7
         env:
           # ビルド記録（.dockerbuild）をアーティファクトとして保存しない。
@@ -76,6 +108,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=bot
 
       - name: Build and publish Japanese worker
+        if: steps.worker_tag.outputs.exists != 'true'
         uses: docker/build-push-action@v7
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -88,6 +121,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=japanese-worker
 
       - name: Build and publish media worker
+        if: steps.media_worker_tag.outputs.exists != 'true'
         uses: docker/build-push-action@v7
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
