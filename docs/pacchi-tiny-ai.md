@@ -22,10 +22,16 @@ BotからDocker内部ネットワークの`tiny-ai:8790`へHTTP要求を送り�
 
    ```bash
    git clone https://github.com/Ciellllllllll/l4-tiny-ai.git ../l4-tiny-ai-src
-   cd ../l4-tiny-ai-src
-   git checkout 9138327
-   docker build -f Dockerfile.serve -t l4-tiny-ai:9138327 .
-   cd -
+   ```
+
+   取得は初回だけです。続けて次のコマンドでビルドします。失敗した場合は、このコマンドだけを再実行してください。
+
+   ```bash
+   (
+     cd ../l4-tiny-ai-src && \
+     git checkout 9138327 && \
+     docker build -f Dockerfile.serve -t l4-tiny-ai:9138327 .
+   )
    ```
 
    `docker-compose.yml`の`tiny-ai`サービスは、既定で`l4-tiny-ai:9138327`を使い、`pull_policy: never`を指定しているため、ローカルにビルドしたイメージだけを使います。ビルドしたタグを変えた場合は、次で`PACCHI_TINY_AI_IMAGE`にそのタグを指定してください。`PACCHI_TINY_AI_MODEL_PATH`には学習済みモデルファイル（`best.pt`）のホスト側パスを指定し、`tiny-ai`プロファイルを起動します。
@@ -59,11 +65,12 @@ BotからDocker内部ネットワークの`tiny-ai:8790`へHTTP要求を送り�
 このモードはBot全体の設定です。試験対象を限定したい場合は、既存のチャンネルごとの有効設定を使います。推論に失敗してもテンプレート返信は続くため、疎通不良はBotログの`pacchi tiny AI`警告とサービスのhealth状態で確認してください。推論側のコードを変更したときは、手順1のクローンへ移動して最新のコミットを取得し、新しい確定コミット（`<SHA>`）で版固定タグの推論イメージを再ビルドします。
 
 ```bash
-cd ../l4-tiny-ai-src
-git fetch origin
-git checkout <SHA>
-docker build -f Dockerfile.serve -t l4-tiny-ai:<SHA> .
-cd -
+(
+  cd ../l4-tiny-ai-src && \
+  git fetch origin && \
+  git checkout <SHA> && \
+  docker build -f Dockerfile.serve -t l4-tiny-ai:<SHA> .
+)
 ```
 
 そのうえで、手順1の`PACCHI_TINY_AI_IMAGE`を新しい版固定タグ（例: `l4-tiny-ai:<SHA>`）へ更新して起動し直してください。既定のタグも更新する場合は`docker-compose.yml`の`image`の値を新しい版固定タグへ合わせます。
