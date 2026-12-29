@@ -16,13 +16,27 @@ BotからDocker内部ネットワークの`tiny-ai:8790`へHTTP要求を送り�
 
 ## 有効にする手順
 
-モデルファイルと学習データはリポジトリやコンテナイメージに含めません。あらかじめ[experiments/tiny-ai](../experiments/tiny-ai/README.md)の手順でモデルファイル（`best.pt`）を用意し、以下の手順で有効にします。
+モデルファイルと学習データはこのリポジトリやコンテナイメージに含めません。モデルの学習、推論イメージのビルド、推論APIのテストは、非公開の別リポジトリ[`Ciellllllllll/l4-tiny-ai`](https://github.com/Ciellllllllll/l4-tiny-ai)（閲覧権限とGitHub認証が必要）で行います。本体リポジトリでは、別リポジトリでビルドした版を固定したイメージを使います。
 
-1. Composeへ渡す環境変数で`PACCHI_TINY_AI_MODEL_PATH`に学習済みモデルファイルのホスト側パスを指定し、`tiny-ai`プロファイルを起動します。
+1. 非公開リポジトリ`Ciellllllllll/l4-tiny-ai`を、本体リポジトリや既定のモデル置き場（`/opt/l4-tiny-ai`）と重ならない場所（例: `../l4-tiny-ai-src`）へ取得し、確定コミット（既定値は`9138327`）でチェックアウトして推論イメージを版固定タグでビルドします（GitHub認証が必要です）。モデルファイルは別リポジトリの手順で用意します。
 
    ```bash
+   git clone https://github.com/Ciellllllllll/l4-tiny-ai.git ../l4-tiny-ai-src
+   cd ../l4-tiny-ai-src
+   git checkout 9138327
+   docker build -f Dockerfile.serve -t l4-tiny-ai:9138327 .
+   cd -
+   ```
+
+   `docker-compose.yml`の`tiny-ai`サービスは、既定で`l4-tiny-ai:9138327`を使い、`pull_policy: never`を指定しているため、ローカルにビルドしたイメージだけを使います。ビルドしたタグを変えた場合は、次で`PACCHI_TINY_AI_IMAGE`にそのタグを指定してください。`PACCHI_TINY_AI_MODEL_PATH`には学習済みモデルファイル（`best.pt`）のホスト側パスを指定し、`tiny-ai`プロファイルを起動します。
+
+   ```bash
+   PACCHI_TINY_AI_IMAGE=l4-tiny-ai:9138327 \
+   PACCHI_TINY_AI_MODEL_PATH=/opt/l4-tiny-ai/runs/quality-v2/medium/best.pt \
    docker compose --profile tiny-ai config --quiet
-   docker compose --profile tiny-ai up -d --build --wait tiny-ai
+   PACCHI_TINY_AI_IMAGE=l4-tiny-ai:9138327 \
+   PACCHI_TINY_AI_MODEL_PATH=/opt/l4-tiny-ai/runs/quality-v2/medium/best.pt \
+   docker compose --profile tiny-ai up -d --wait tiny-ai
    ```
 
 2. Botの環境変数ファイル（`.env`など）に次を設定します。元に戻せるよう、変更前の値を控えておいてください。
@@ -42,7 +56,7 @@ BotからDocker内部ネットワークの`tiny-ai:8790`へHTTP要求を送り�
 
 4. 自動応答機能が有効なチャンネルでメッセージを送り、応答を確認します。連続送信時は既存のクールダウンを待ってください。
 
-このモードはBot全体の設定です。試験対象を限定したい場合は、既存のチャンネルごとの有効設定を使います。推論に失敗してもテンプレート返信は続くため、疎通不良はBotログの`pacchi tiny AI`警告とサービスのhealth状態で確認してください。推論側のコードを変更したときは、手順1で推論イメージを再ビルドします。
+このモードはBot全体の設定です。試験対象を限定したい場合は、既存のチャンネルごとの有効設定を使います。推論に失敗してもテンプレート返信は続くため、疎通不良はBotログの`pacchi tiny AI`警告とサービスのhealth状態で確認してください。推論側のコードを変更したときは、別リポジトリ`Ciellllllllll/l4-tiny-ai`を新しい確定コミット（`<SHA>`）でチェックアウトし、`docker build -f Dockerfile.serve -t l4-tiny-ai:<SHA> .`で版固定タグの推論イメージを再ビルドします。手順1の`PACCHI_TINY_AI_IMAGE`を新しい版固定タグ（例: `l4-tiny-ai:<SHA>`）へ更新して起動し直してください。既定のタグも更新する場合は`docker-compose.yml`の`image`の値を新しい版固定タグへ合わせます。
 
 ## 元に戻す
 
@@ -60,10 +74,6 @@ docker compose --profile tiny-ai stop tiny-ai
 
 ## 検証
 
-Bot側は通常の`npm test`に、API成功、失敗、タイムアウト、混雑、不適切な出力、チャンネル設定、クールダウンの検証を含めています。推論API側は`requirements-test-serve.txt`をインストールしたうえで、次を実行して検証できます。
+Bot側は通常の`npm test`に、API成功、失敗、タイムアウト、混雑、不適切な出力、チャンネル設定、クールダウンの検証を含めています。推論API側の検証は、別リポジトリ`l4-tiny-ai`で行います。
 
-```sh
-python -m unittest discover -s experiments/tiny-ai -p test_server.py
-```
-
-CIでは推論イメージをビルドし、外部ネットワークを遮断したコンテナ内でモデルのテストと`smoke_service.py`を実行します。`smoke_service.py`は架空の重みを用いて本番と同じHTTPサーバーの読み込みと生成を確かめるもので、実際のDiscord送受信や文章品質の評価とは別です。
+別リポジトリ`l4-tiny-ai`のCIでは推論イメージをビルドし、外部ネットワークを遮断したコンテナ内でモデルのテストと`smoke_service.py`を実行します。`smoke_service.py`は架空の重みを用いて本番と同じHTTPサーバーの読み込みと生成を確かめるもので、実際のDiscord送受信や文章品質の評価とは別です。
