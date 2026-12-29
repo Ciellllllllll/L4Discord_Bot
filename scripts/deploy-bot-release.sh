@@ -43,14 +43,23 @@ write_release_image_env() {
 
 # 配備前に動いている Bot コンテナのイメージを返す。
 # イメージのタグはコミットの SHA なので、戻す先のコミットもこの値から決まる。
-# 使用前に docker_cli, compose 関数を定義しておく。分からないときは 1 を返す。
+# 使用前に docker_cli 関数を定義しておく。分からないときは 1 を返す。
 capture_previous_bot_image() {
   local bot_container
   local image
 
-  bot_container=$(compose ps -q bot || true)
+  # compose を使うと、新しい docker-compose.yml が要求するワーカーのイメージ変数が
+  # .deploy-bot-image.env に無い初回移行時に、変数未定義で失敗する。ラベルで直接探す。
+  bot_container=$(docker_cli ps -q \
+    --filter 'label=com.docker.compose.project=l4discord' \
+    --filter 'label=com.docker.compose.service=bot' \
+    --filter 'label=com.docker.compose.oneoff=False' || true)
   if [ -z "$bot_container" ]; then
     echo 'Could not find a running bot container before deployment; rollback will not be possible.' >&2
+    return 1
+  fi
+  if [ "$(printf '%s\n' "$bot_container" | grep -c .)" -ne 1 ]; then
+    echo "Found multiple running bot containers; rollback will not be possible: $bot_container" >&2
     return 1
   fi
   if ! image=$(docker_cli inspect -f '{{.Config.Image}}' "$bot_container" 2>/dev/null); then
@@ -77,7 +86,8 @@ print_container_logs() {
 # （例: "japanese-worker media-worker"）、無ければ "none"、不明なら "unknown"。
 # none はワーカーを持たない旧単一 Bot 版への戻し方にし、ワーカーの残骸を片付ける。
 # 前の版に media-worker が無い場合も、残った media-worker コンテナを片付ける。
-# unknown は先に Bot だけを起動し、前の版の compose にあるワーカーだけを起動する手順にする。
+# unknown は残留する japanese-worker と media-worker を片付けてから Bot だけを先に起動し、
+# 前の版にワーカーがある場合だけ後から起動する手順にする。
 print_manual_rollback_instructions() {
   local previous_image=$1
   local previous_commit=$2
@@ -120,6 +130,8 @@ print_manual_rollback_instructions() {
       echo 'To restore the previous release manually on the VPS:'
       echo '  cd /opt/L4_DiscordBot'
       echo "  git -c safe.directory=/opt/L4_DiscordBot checkout --force --detach $commit_value"
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker stop'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker rm -f'
       echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker stop'
       echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker rm -f'
       echo "  printf 'BOT_IMAGE=%s\\nJAPANESE_WORKER_IMAGE=%s\\nMEDIA_WORKER_IMAGE=%s\\n' '$image_value' '$japanese_worker_image_value' '$media_worker_image_value' > /opt/L4_DiscordBot/.deploy-bot-image.env"
@@ -128,7 +140,7 @@ print_manual_rollback_instructions() {
       echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate bot'
       echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env ps'
       echo '  sudo /usr/bin/docker logs --tail 200 <bot-container>'
-      echo '  # The previous worker composition is unknown. Start a worker only if the previous compose defines it.'
+      echo '  # The previous worker composition is unknown. Leftover workers were stopped and removed; start a worker only if the previous compose defines it.'
       echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env config --services'
       echo '  if sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env config --services | grep -Fxq japanese-worker; then'
       echo "    sudo /usr/bin/docker pull '$japanese_worker_image_value'"

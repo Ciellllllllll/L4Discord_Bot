@@ -77,11 +77,11 @@ func main() {
 
 	addr := addrFromEnv()
 	if *healthcheck {
-		targetURL, err := healthcheckURLFromEnv()
+		targetURLs, err := healthcheckURLsFromEnv()
 		if err != nil {
 			log.Fatal(err)
 		}
-		if err := runHealthcheck(targetURL); err != nil {
+		if err := runHealthcheckURLs(targetURLs); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -162,9 +162,9 @@ func isNonLoopbackAllowed(value string) bool {
 	return normalized == "1" || normalized == "true"
 }
 
-// healthcheckURLFromEnv は環境変数の待ち受けアドレスから healthcheck 用 URL を作る。
-func healthcheckURLFromEnv() (string, error) {
-	return buildHealthcheckURL(addrFromEnv())
+// healthcheckURLsFromEnv は環境変数の待ち受けアドレスから healthcheck 用 URL の候補一覧を作る。
+func healthcheckURLsFromEnv() ([]string, error) {
+	return buildHealthcheckURLs(addrFromEnv())
 }
 
 // validatePort はポートが 1〜65535 の10進整数だけであることを検証する。
@@ -184,21 +184,62 @@ func validatePort(port string) error {
 	return nil
 }
 
-// buildHealthcheckURL は待ち受けアドレスのポートを検証し、loopback 側の healthcheck URL を作る。
-func buildHealthcheckURL(addr string) (string, error) {
-	_, port, err := net.SplitHostPort(addr)
+// buildHealthcheckURLs は待ち受けアドレスのポートを検証し、healthcheck URL の候補一覧を作る。
+// ワイルドカードの待ち受けアドレスだけを loopback に読み替え、特定のホストはそのまま使う。
+// IPv6 の未指定アドレスでは IPv6 が無効な環境で ::1 が使えないことがあるため、127.0.0.1 も候補に含める。
+func buildHealthcheckURLs(addr string) ([]string, error) {
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := validatePort(port); err != nil {
-		return "", err
+		return nil, err
 	}
-	return "http://" + net.JoinHostPort("127.0.0.1", port) + "/health", nil
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		if ip.To4() != nil {
+			return []string{"http://" + net.JoinHostPort("127.0.0.1", port) + "/health"}, nil
+		}
+		return []string{
+			"http://" + net.JoinHostPort("::1", port) + "/health",
+			"http://" + net.JoinHostPort("127.0.0.1", port) + "/health",
+		}, nil
+	}
+	targetHost := host
+	if host == "" {
+		targetHost = "127.0.0.1"
+	}
+	return []string{"http://" + net.JoinHostPort(targetHost, port) + "/health"}, nil
 }
 
-// runHealthcheck は既定のタイムアウトで healthcheck を実行する。
-func runHealthcheck(targetURL string) error {
-	return runHealthcheckWithTimeout(targetURL, healthcheckTimeout)
+// runHealthcheckURLs は候補を順に試し、最初に成功した候補で成功とする。
+// 候補が複数あっても合計の待ち時間が healthcheckTimeout を超えないよう、残り時間を候補数で分ける。
+func runHealthcheckURLs(targetURLs []string) error {
+	return runHealthcheckURLsWithTimeout(targetURLs, healthcheckTimeout)
+}
+
+// runHealthcheckURLsWithTimeout は候補を順に試し、合計の待ち時間を totalTimeout 以内に収める。
+func runHealthcheckURLsWithTimeout(targetURLs []string, totalTimeout time.Duration) error {
+	if len(targetURLs) == 0 {
+		return errors.New("no healthcheck URLs")
+	}
+	deadline := time.Now().Add(totalTimeout)
+	var lastErr error
+	for index, targetURL := range targetURLs {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if lastErr != nil {
+				return lastErr
+			}
+			return errors.New("healthcheck timed out")
+		}
+		timeout := remaining / time.Duration(len(targetURLs)-index)
+		if err := runHealthcheckWithTimeout(targetURL, timeout); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
 }
 
 // runHealthcheckWithTimeout は Healthcheck 用の読み取りだけで、URL とタイムアウトを変えてテストできるように分けている。

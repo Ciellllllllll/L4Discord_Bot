@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -226,6 +227,145 @@ test("download endpoint rejects maxBytes above the 100MB attachment limit", asyn
   });
 });
 
+test("download endpoint propagates request disconnects as aborted signals", async () => {
+  await withTempVideoDir(async (videoDir) => {
+    let receivedSignal: AbortSignal | undefined;
+    let handlerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    let signalAborted!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      signalAborted = resolve;
+    });
+    const downloadVideo: NonNullable<MediaServerOptions["downloadVideo"]> = async (
+      _url,
+      requestOptions,
+    ) => {
+      const signal = requestOptions.signal;
+      receivedSignal = signal;
+      handlerStarted();
+      if (!signal) {
+        return { status: "error", reason: "missing_signal" };
+      }
+      if (signal.aborted) {
+        signalAborted();
+        return { status: "error", reason: "aborted" };
+      }
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => {
+          signalAborted();
+          resolve();
+        }, { once: true });
+      });
+      return { status: "error", reason: "aborted" };
+    };
+    const server = await startServer({ videoDir, downloadVideo });
+    try {
+      const payload = JSON.stringify({
+        mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback",
+        maxBytes: 1024,
+      });
+      const clientRequest = httpRequest(`${server.baseUrl}/youtube/download`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        },
+      });
+      clientRequest.on("error", () => undefined);
+      clientRequest.end(payload);
+      await started;
+      assert.ok(receivedSignal);
+      assert.equal(receivedSignal.aborted, false);
+      clientRequest.destroy();
+      const timeout = setTimeout(() => {
+        throw new Error("download did not propagate the request abort");
+      }, 2_000);
+      try {
+        await aborted;
+      } finally {
+        clearTimeout(timeout);
+      }
+      assert.equal(receivedSignal.aborted, true);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+test("download endpoint aborts the download signal on timeout while the client stays connected", async () => {
+  await withTempVideoDir(async (videoDir) => {
+    let receivedSignal: AbortSignal | undefined;
+    let handlerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    let signalAborted!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      signalAborted = resolve;
+    });
+    const downloadVideo: NonNullable<MediaServerOptions["downloadVideo"]> = async (
+      _url,
+      requestOptions,
+    ) => {
+      const signal = requestOptions.signal;
+      receivedSignal = signal;
+      handlerStarted();
+      if (!signal) {
+        return { status: "error", reason: "missing_signal" };
+      }
+      if (signal.aborted) {
+        signalAborted();
+        return { status: "error", reason: "aborted" };
+      }
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => {
+          signalAborted();
+          resolve();
+        }, { once: true });
+      });
+      return { status: "error", reason: "aborted" };
+    };
+    const server = await startServer({ videoDir, downloadVideo });
+    const clientAbort = new AbortController();
+    try {
+      const responsePromise = fetch(`${server.baseUrl}/youtube/download`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback",
+          maxBytes: 1024,
+          timeoutMs: 40,
+        }),
+        signal: clientAbort.signal,
+      });
+      // 検証失敗時に finally で切断したときの拒否を未処理にしない。
+      responsePromise.catch(() => undefined);
+      await started;
+      assert.ok(receivedSignal);
+      assert.equal(receivedSignal.aborted, false);
+      let deadline: NodeJS.Timeout | undefined;
+      const timedOut = new Promise<boolean>((resolve) => {
+        deadline = setTimeout(() => resolve(false), 500);
+      });
+      try {
+        const wasAborted = await Promise.race([aborted.then(() => true), timedOut]);
+        assert.equal(wasAborted, true);
+      } finally {
+        clearTimeout(deadline);
+      }
+      assert.equal(receivedSignal.aborted, true);
+      const response = await responsePromise;
+      assert.equal(response.status, 502);
+      assert.deepEqual(await response.json(), { ok: false, reason: "aborted" });
+    } finally {
+      clientAbort.abort();
+      await server.close();
+    }
+  });
+});
+
 test("persist endpoint serializes concurrent requests for the same video id", async () => {
   await withTempVideoDir(async (videoDir) => {
     let activeCount = 0;
@@ -281,18 +421,191 @@ test("persist endpoint validates video ids and returns fallback for an invalid p
       });
       assert.equal(invalid.status, 400);
 
-      const fallback = await postJson(`${server.baseUrl}/youtube/persist`, {
+      const invalidPublicBaseUrls = [
+        "http://media.example.com/videos/",
+        "https://127.0.0.1/v/",
+        "https://localhost/v/",
+        "https://169.254.169.254/v/",
+        "https://10.0.0.1/v/",
+      ];
+      for (const publicBaseUrl of invalidPublicBaseUrls) {
+        const fallback = await postJson(`${server.baseUrl}/youtube/persist`, {
+          videoId: "dQw4w9WgXcQ",
+          videoUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          publicBaseUrl,
+          timeoutMs: 1_000,
+          minFreeBytes: 0,
+        });
+        assert.equal(fallback.status, 200, publicBaseUrl);
+        const body = await fallback.json() as { status: string; reason: string; evictedVideoIds: string[] };
+        assert.equal(body.status, "fallback", publicBaseUrl);
+        assert.equal(body.reason, "invalid_public_base_url", publicBaseUrl);
+        assert.deepEqual(body.evictedVideoIds, [], publicBaseUrl);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+test("persist endpoint respects the configured allowed public origins", async () => {
+  await withTempVideoDir(async (videoDir) => {
+    const server = await startServer({
+      videoDir,
+      allowedPublicOrigins: new Set(["https://media.example"]),
+    });
+    try {
+      const response = await postJson(`${server.baseUrl}/youtube/persist`, {
         videoId: "dQw4w9WgXcQ",
         videoUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        publicBaseUrl: "http://media.example.com/videos/",
+        publicBaseUrl: "https://other.example/videos/",
         timeoutMs: 1_000,
         minFreeBytes: 0,
       });
-      assert.equal(fallback.status, 200);
-      const body = await fallback.json() as { status: string; reason: string; evictedVideoIds: string[] };
+      assert.equal(response.status, 200);
+      const body = await response.json() as { status: string; reason: string };
       assert.equal(body.status, "fallback");
       assert.equal(body.reason, "invalid_public_base_url");
-      assert.deepEqual(body.evictedVideoIds, []);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+test("channel-videos and playability endpoints propagate request disconnects as aborted signals", async () => {
+  await withTempVideoDir(async (videoDir) => {
+    for (const endpoint of ["channel-videos", "playability"] as const) {
+      let receivedSignal: AbortSignal | undefined;
+      let handlerStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        handlerStarted = resolve;
+      });
+      let signalAborted!: () => void;
+      const aborted = new Promise<void>((resolve) => {
+        signalAborted = resolve;
+      });
+      const waitForAbort = async (signal: AbortSignal | undefined): Promise<void> => {
+        receivedSignal = signal;
+        handlerStarted();
+        if (!signal) {
+          throw new Error("missing AbortSignal");
+        }
+        if (signal.aborted) {
+          signalAborted();
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => {
+            signalAborted();
+            resolve();
+          }, { once: true });
+        });
+      };
+      const fetchChannelVideos: NonNullable<MediaServerOptions["fetchChannelVideos"]> = async (
+        _channelId,
+        requestOptions,
+      ) => {
+        await waitForAbort(requestOptions?.signal);
+        return { ok: false, error: "aborted" };
+      };
+      const checkPlayability: NonNullable<MediaServerOptions["checkPlayability"]> = async (
+        _videoId,
+        requestOptions,
+      ) => {
+        await waitForAbort(requestOptions?.signal);
+        return false;
+      };
+      const server = await startServer(endpoint === "channel-videos"
+        ? { videoDir, fetchChannelVideos }
+        : { videoDir, checkPlayability });
+      try {
+        const payload = JSON.stringify(
+          endpoint === "channel-videos" ? { channelId: "UCtest" } : { videoId: "test-video" },
+        );
+        const clientRequest = httpRequest(`${server.baseUrl}/youtube/${endpoint}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+          },
+        });
+        clientRequest.on("error", () => undefined);
+        clientRequest.end(payload);
+        await started;
+        assert.ok(receivedSignal, endpoint);
+        assert.equal(receivedSignal.aborted, false, endpoint);
+        clientRequest.destroy();
+        const timeout = setTimeout(() => {
+          throw new Error(`${endpoint} did not propagate the request abort`);
+        }, 2_000);
+        try {
+          await aborted;
+        } finally {
+          clearTimeout(timeout);
+        }
+        assert.equal(receivedSignal.aborted, true, endpoint);
+      } finally {
+        await server.close();
+      }
+    }
+  });
+});
+
+test("resolve-media endpoint propagates request disconnects as aborted signals", async () => {
+  await withTempVideoDir(async (videoDir) => {
+    let receivedSignal: AbortSignal | undefined;
+    let handlerStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      handlerStarted = resolve;
+    });
+    let signalAborted!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      signalAborted = resolve;
+    });
+    const resolveMedia: NonNullable<MediaServerOptions["resolveMedia"]> = async (_url, requestOptions) => {
+      const signal = requestOptions?.signal;
+      receivedSignal = signal;
+      handlerStarted();
+      if (!signal) {
+        return { status: "fallback", reason: "missing_signal" };
+      }
+      if (signal.aborted) {
+        signalAborted();
+        return { status: "fallback", reason: "aborted" };
+      }
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => {
+          signalAborted();
+          resolve();
+        }, { once: true });
+      });
+      return { status: "fallback", reason: "aborted" };
+    };
+    const server = await startServer({ videoDir, resolveMedia });
+    try {
+      const payload = JSON.stringify({ url: "https://www.youtube.com/watch?v=disconnect-video" });
+      const clientRequest = httpRequest(`${server.baseUrl}/youtube/resolve-media`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        },
+      });
+      clientRequest.on("error", () => undefined);
+      clientRequest.end(payload);
+      await started;
+      assert.ok(receivedSignal);
+      assert.equal(receivedSignal.aborted, false);
+      clientRequest.destroy();
+      const timeout = setTimeout(() => {
+        throw new Error("resolve-media did not propagate the request abort");
+      }, 2_000);
+      try {
+        await aborted;
+      } finally {
+        clearTimeout(timeout);
+      }
+      assert.equal(receivedSignal.aborted, true);
     } finally {
       await server.close();
     }

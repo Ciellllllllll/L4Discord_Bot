@@ -143,11 +143,14 @@ jobs:
           IMAGE: ${{ steps.image.outputs.name }}
           TAG: ${{ github.sha }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Reusing existing immutable image tag: $IMAGE:$TAG"
-          else
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
+            exit 1
           fi
 
       - name: Check immutable japanese-worker image tag
@@ -157,11 +160,14 @@ jobs:
           IMAGE: ${{ steps.image.outputs.japanese_worker_name }}
           TAG: ${{ github.sha }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Reusing existing immutable image tag: $IMAGE:$TAG"
-          else
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
+            exit 1
           fi
 
       - name: Check immutable media-worker image tag
@@ -171,11 +177,14 @@ jobs:
           IMAGE: ${{ steps.image.outputs.media_worker_name }}
           TAG: ${{ github.sha }}
         run: |
-          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+          if output=$(docker buildx imagetools inspect "$IMAGE:$TAG" 2>&1); then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Reusing existing immutable image tag: $IMAGE:$TAG"
-          else
+          elif printf '%s\n' "$output" | grep -qiE 'not found|manifest unknown|no such manifest|name unknown'; then
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Failed to inspect $IMAGE:$TAG: $output" >&2
+            exit 1
           fi
 
       - name: Set up Docker Buildx

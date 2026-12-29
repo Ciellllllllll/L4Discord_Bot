@@ -255,31 +255,41 @@ test("checkYouTubeVideoExistsViaWorker distinguishes existing, missing, and unav
 
 test("client request timeouts are not shorter than media-worker internal processing time", () => {
   const operationTimeoutMs = 12_345;
-  // media-worker 内部の最大処理時間。resolve は2回試行、persist は4段階、
-  // 一覧・再生可否は youtubei.js の初回接続2回と API 呼び出し（一覧は getChannel と getVideos、
-  // 再生可否は getBasicInfo）、ダウンロードは1回の timeoutMs を使う。
-  const workerMaxMs = {
+  // media-worker の単発処理の目安。channel-videos と playability は、クライアント取得待ちも
+  // 含めて 1 つの timeoutMs で打ち切る。resolve は内部で最大 2 回試行、persist は複数段階で
+  // 処理し、初回の ffmpeg 確認に最大 5 秒かかる。ダウンロードは 1 回の timeoutMs を使う。
+  // Bot 側はこれにワーカーの待ち行列待機と通信オーバーヘッドの余裕を見込む
+  // （同一 videoId の先行処理待ちは含めない）。
+  const workerSingleRunEstimateMs = {
     resolve: operationTimeoutMs * 2,
-    persist: operationTimeoutMs * 4,
-    channel: operationTimeoutMs * 4,
-    playability: operationTimeoutMs * 3,
+    persist: Math.ceil(operationTimeoutMs * 4.7) + 1_000,
+    channel: operationTimeoutMs,
+    playability: operationTimeoutMs,
     download: operationTimeoutMs,
   };
-  assert.ok(resolveMediaClientTimeoutMs(operationTimeoutMs) >= workerMaxMs.resolve);
-  assert.ok(persistClientTimeoutMs(operationTimeoutMs) >= workerMaxMs.persist);
-  assert.ok(youtubeChannelClientTimeoutMs(operationTimeoutMs) >= workerMaxMs.channel);
-  assert.ok(youtubePlayabilityClientTimeoutMs(operationTimeoutMs) >= workerMaxMs.playability);
-  assert.ok(youtubeDownloadClientTimeoutMs(operationTimeoutMs) >= workerMaxMs.download);
+  const minQueueMarginMs = 15_000;
+  assert.ok(resolveMediaClientTimeoutMs(operationTimeoutMs) >= workerSingleRunEstimateMs.resolve + 10_000);
+  assert.ok(persistClientTimeoutMs(operationTimeoutMs) >= workerSingleRunEstimateMs.persist + 30_000);
+  assert.ok(
+    youtubeChannelClientTimeoutMs(operationTimeoutMs) >=
+      workerSingleRunEstimateMs.channel + minQueueMarginMs,
+  );
+  assert.ok(
+    youtubePlayabilityClientTimeoutMs(operationTimeoutMs) >= workerSingleRunEstimateMs.playability + minQueueMarginMs,
+  );
+  assert.ok(
+    youtubeDownloadClientTimeoutMs(operationTimeoutMs) >= workerSingleRunEstimateMs.download + minQueueMarginMs,
+  );
   assert.equal(resolveMediaClientTimeoutMs(operationTimeoutMs), operationTimeoutMs * 2 + 10_000);
-  assert.equal(persistClientTimeoutMs(operationTimeoutMs), operationTimeoutMs * 4 + 30_000);
+  assert.equal(persistClientTimeoutMs(operationTimeoutMs), operationTimeoutMs * 5 + 30_000);
   assert.equal(youtubeChannelClientTimeoutMs(operationTimeoutMs), operationTimeoutMs * 4 + 15_000);
   assert.equal(youtubePlayabilityClientTimeoutMs(operationTimeoutMs), operationTimeoutMs * 3 + 15_000);
   assert.equal(youtubeDownloadClientTimeoutMs(operationTimeoutMs), operationTimeoutMs + 15_000);
 
-  // 30 秒設定でも、ワーカー内部の通信回数分の最大処理時間を下回らない。
+  // 30 秒設定でも、待ち行列待機と通信オーバーヘッドの余裕を載せた期限になる。
   const maxOperationTimeoutMs = 30_000;
-  assert.ok(youtubeChannelClientTimeoutMs(maxOperationTimeoutMs) >= maxOperationTimeoutMs * 4);
-  assert.ok(youtubePlayabilityClientTimeoutMs(maxOperationTimeoutMs) >= maxOperationTimeoutMs * 3);
+  assert.ok(youtubeChannelClientTimeoutMs(maxOperationTimeoutMs) >= maxOperationTimeoutMs + minQueueMarginMs);
+  assert.ok(youtubePlayabilityClientTimeoutMs(maxOperationTimeoutMs) >= maxOperationTimeoutMs + minQueueMarginMs);
 });
 
 test("fetchYouTubeChannelVideosViaWorker validates channel lists and hides worker failures", async () => {

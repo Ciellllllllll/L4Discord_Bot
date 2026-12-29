@@ -1,9 +1,21 @@
 import { Innertube } from "youtubei.js";
-import { installJavaScriptEvaluator } from "./youtubeMedia.js";
+import {
+  createYouTubeTimeout,
+  installJavaScriptEvaluator,
+  withTimeout,
+  YOUTUBE_CLIENT_INIT_TIMEOUT_MS,
+} from "./youtubeMedia.js";
+import {
+  createYouTubeFetch,
+  DEFAULT_INIT_REQUEST_TIMEOUT_MS,
+  runWithYouTubeInitRequestSignal,
+  runWithYouTubeRequestSignal,
+} from "./youtubeRequestSignal.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** 使い回すクライアントを作り直す間隔（訪問者情報の期限切れに備える） */
 const CLIENT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const channelFetch = createYouTubeFetch();
 
 export type YouTubeChannelVideo = {
   videoId: string;
@@ -102,26 +114,48 @@ export function normalizeYouTubeChannelVideos(nodes: readonly unknown[]): YouTub
 
 let clientCache: { promise: Promise<Innertube>; createdAt: number } | undefined;
 
-function getClient(timeoutMs: number): Promise<Innertube> {
+// 別の呼び出しが作った新しい共有クライアントを残し、失敗したものだけを破棄する。
+function resetClientIfSame(expectedPromise: Promise<Innertube> | undefined): void {
+  if (expectedPromise && clientCache?.promise === expectedPromise) {
+    clientCache = undefined;
+  }
+}
+
+// 共有クライアントの生成は呼び出し元の期限から切り離し、専用の初期化タイムアウトで行う。
+// 初期化タイムアウトはテストから短い値で試せるように引数で受け取る。
+export async function createYouTubeChannelClient(
+  initTimeoutMs: number = YOUTUBE_CLIENT_INIT_TIMEOUT_MS,
+  initRequestTimeoutMs: number = DEFAULT_INIT_REQUEST_TIMEOUT_MS,
+): Promise<Innertube> {
+  installJavaScriptEvaluator();
+  const initSignal = AbortSignal.timeout(initTimeoutMs);
+  return await withTimeout(
+    runWithYouTubeInitRequestSignal(
+      initSignal,
+      initRequestTimeoutMs,
+      () => Innertube.create({
+        // 投稿時期を "4 hours ago" の形で受け取って解釈するため英語にする
+        lang: "en",
+        location: "US",
+        retrieve_player: false,
+        fetch: channelFetch,
+      }),
+    ),
+    initSignal,
+  );
+}
+
+function getClient(initRequestTimeoutMs?: number): Promise<Innertube> {
   if (clientCache && Date.now() - clientCache.createdAt < CLIENT_MAX_AGE_MS) {
     return clientCache.promise;
   }
-  installJavaScriptEvaluator();
-  const promise = Innertube.create({
-    // 投稿時期を "4 hours ago" の形で受け取って解釈するため英語にする
-    lang: "en",
-    location: "US",
-    retrieve_player: false,
-    fetch: (input, init) => fetch(input, {
-      ...init,
-      signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(init?.signal ? [init.signal] : [])]),
-    }),
-  });
+  const promise = createYouTubeChannelClient(
+    YOUTUBE_CLIENT_INIT_TIMEOUT_MS,
+    initRequestTimeoutMs,
+  );
   clientCache = { promise, createdAt: Date.now() };
   promise.catch(() => {
-    if (clientCache?.promise === promise) {
-      clientCache = undefined;
-    }
+    resetClientIfSame(promise);
   });
   return promise;
 }
@@ -129,39 +163,85 @@ function getClient(timeoutMs: number): Promise<Innertube> {
 /** ログインしていない視聴者が、一般公開された本編を今再生できる場合だけ true を返す。 */
 export async function isYouTubeVideoPubliclyPlayable(
   videoId: string,
-  options: { timeoutMs?: number; getInfo?: Innertube["getBasicInfo"] } = {},
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    /** 初期化中の通信 1 本ごとの期限（テストから短い値で試せるように受け取る） */
+    initRequestTimeoutMs?: number;
+    getInfo?: Innertube["getBasicInfo"];
+    clientFactory?: () => Promise<Pick<Innertube, "getBasicInfo">>;
+  } = {},
 ): Promise<boolean> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const getInfo = options.getInfo ?? (async (id: string) => (await getClient(timeoutMs)).getBasicInfo(id));
-  const info = await getInfo(videoId);
-  return info.playability_status?.status === "OK"
-    && info.basic_info.is_private === false
-    && info.basic_info.is_unlisted === false
-    && !info.basic_info.is_upcoming;
+  const timeout = createYouTubeTimeout(timeoutMs, options.signal);
+  const getInfo = options.getInfo;
+  // 動画ごとの取得エラーでは、チャンネル用の共有クライアント（6時間の期限付き）を捨てずに再利用する。
+  try {
+    let info;
+    if (getInfo) {
+      info = await runWithYouTubeRequestSignal(timeout.signal, () => withTimeout(
+        (async () => await getInfo(videoId))(),
+        timeout.signal,
+      ));
+    } else {
+      const clientPromise = options.clientFactory
+        ? options.clientFactory()
+        : getClient(options.initRequestTimeoutMs);
+      const client = await withTimeout(clientPromise, timeout.signal);
+      info = await runWithYouTubeRequestSignal(timeout.signal, () => withTimeout(
+        (async () => await client.getBasicInfo(videoId))(),
+        timeout.signal,
+      ));
+    }
+    return info.playability_status?.status === "OK"
+      && info.basic_info.is_private === false
+      && info.basic_info.is_unlisted === false
+      && !info.basic_info.is_upcoming;
+  } finally {
+    timeout.clear();
+  }
 }
 
 /** 代替手段：youtubei.js でチャンネルの「動画」タブの一覧を新しい順に取得する。 */
 export async function fetchYouTubeChannelVideos(
   channelId: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<YouTubeChannelVideosResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeout = createYouTubeTimeout(timeoutMs, options.signal);
+  const clientPromise = getClient();
   try {
-    const client = await getClient(timeoutMs);
-    const channel = await client.getChannel(channelId);
-    const tab = await channel.getVideos();
-    const channelTitle = nodeText(channel.metadata?.title);
+    const client = await withTimeout(clientPromise, timeout.signal);
+    const { channelTitle, videos } = await runWithYouTubeRequestSignal(
+      timeout.signal,
+      () => withTimeout(
+        (async () => {
+          const channel = await client.getChannel(channelId);
+          const tab = await channel.getVideos();
+          return {
+            channelTitle: nodeText(channel.metadata?.title),
+            videos: normalizeYouTubeChannelVideos(tab.videos as unknown[]),
+          };
+        })(),
+        timeout.signal,
+      ),
+    );
     if (!channelTitle) {
       return { ok: false, error: "代替手段でチャンネル名を取得できませんでした。" };
     }
-    return { ok: true, channelTitle, videos: normalizeYouTubeChannelVideos(tab.videos as unknown[]) };
+    return { ok: true, channelTitle, videos };
   } catch (error) {
-    // 壊れたクライアントを使い続けないよう、次回は作り直す
-    clientCache = undefined;
     const timedOut = error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+    // 呼び出し元の期限切れはクライアント自体の故障ではないため、共有クライアントは残す。
+    // それ以外の取得エラーでは、自分が使ったクライアントがまだ共有中の場合だけ次回作り直す。
+    if (!timedOut) {
+      resetClientIfSame(clientPromise);
+    }
     return {
       ok: false,
       error: timedOut ? "代替手段での取得がタイムアウトしました。" : "代替手段での取得に失敗しました。",
     };
+  } finally {
+    timeout.clear();
   }
 }
