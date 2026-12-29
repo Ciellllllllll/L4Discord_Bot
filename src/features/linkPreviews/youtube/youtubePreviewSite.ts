@@ -2,7 +2,6 @@ import {
   cacheYouTubeVideoForPost,
   saveYouTubeVideoCacheReferenceForPost,
 } from "../../youtube/youtubeVideoCacheService.js";
-import { resolveYouTubeVideoMedia } from "../../youtube/youtubeVideoMedia.js";
 import { extractYouTubeLinks } from "../shared/linkExtraction.js";
 import type { LinkPreviewHandlerDeps, LinkPreviewReplyDeps, LinkPreviewSite } from "../shared/linkPreviewSite.js";
 import { attachmentSizeLimitForMessage } from "../shared/messageAttachmentLimit.js";
@@ -32,7 +31,6 @@ export function createYouTubePreviewSite(
   const buildReplyPayloads = deps.buildYouTubeReplyPayloads ?? buildYouTubeReplyPayloads;
   const cacheVideo = deps.cacheYouTubeVideoForPost ?? cacheYouTubeVideoForPost;
   const saveReference = deps.saveYouTubeVideoCacheReference ?? saveYouTubeVideoCacheReferenceForPost;
-  const mediaResolver = deps.mediaResolver ?? resolveYouTubeVideoMedia;
   const fetcher = deps.fetcher ?? fetch;
   return {
     hasLinks: (message) => ctx.config.YOUTUBE_PREVIEW_ENABLED && extractYouTubeLinks(message.content).length > 0,
@@ -78,7 +76,7 @@ export function createYouTubePreviewSite(
               buildReplyPayloads,
               attachmentSizeLimitBytes: attachmentSizeLimitForMessage(message),
               saveReference,
-              mediaResolver,
+              mediaResolver: deps.mediaResolver,
               fetcher,
             });
             run.nestedSteamLinks.push(...steamLinks);

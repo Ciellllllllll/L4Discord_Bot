@@ -70,7 +70,10 @@ type PrepareContext = Pick<CoreDeps, "client" | "config" | "log"> & {
   translateYouTubeWatcherPreview: TranslateYouTubeWatcherPreview;
 };
 type PrepareDeps = {
-  cacheForPost?: (entry: YouTubeFeedEntry, mediaResolver: typeof resolveYouTubeVideoMedia) => Promise<YouTubeWatcherPostMedia>;
+  cacheForPost?: (
+    entry: YouTubeFeedEntry,
+    mediaResolver?: typeof resolveYouTubeVideoMedia,
+  ) => Promise<YouTubeWatcherPostMedia>;
   probeNative?: (target: GuildTextBasedChannel, entry: YouTubeFeedEntry, client: Client) => Promise<APIEmbed | null>;
   fetchPreview?: (target: YouTubeReplyTarget) => Promise<YouTubePreviewResult>;
   translate?: (document: PreviewDocument) => Promise<PreviewDocumentTranslations>;
@@ -85,7 +88,7 @@ async function resolveAdhdMedia(
   ctx: PrepareContext,
   entry: YouTubeFeedEntry,
   cached: YouTubeWatcherPostMedia | undefined,
-  resolver: typeof resolveYouTubeVideoMedia,
+  resolver: typeof resolveYouTubeVideoMedia | undefined,
   attachmentSizeLimitBytes: number,
 ): Promise<YouTubeWatcherPostMedia | undefined> {
   if ((cached?.mediaMode === "vps" || cached?.mediaMode === "google") && cached.mediaUrl) return cached;
@@ -94,7 +97,7 @@ async function resolveAdhdMedia(
     const resolved = await resolveYouTubeVideoMediaWithRetry(entry.videoUrl, {
       timeoutMs: ctx.config.YOUTUBE_REQUEST_TIMEOUT_MS,
       maxBytes: attachmentSizeLimitBytes,
-    }, { resolver });
+    }, resolver ? { resolver } : {});
     if (resolved.status === "ok" && isGoogleVideoUrl(resolved.mediaUrl)) {
       return { mediaMode: "google", mediaUrl: resolved.mediaUrl, lastError: cached?.lastError ?? null };
     }
@@ -253,11 +256,10 @@ export async function prepareAdhdYouTubeNotification(
   entry: YouTubeFeedEntry,
   deps: PrepareDeps = {},
 ): Promise<PreparedAdhdYouTubeNotification> {
-  const baseMediaResolver = deps.mediaResolver ?? resolveYouTubeVideoMedia;
-  const cachedMedia = await deps.cacheForPost?.(entry, baseMediaResolver);
+  const cachedMedia = await deps.cacheForPost?.(entry, deps.mediaResolver);
   const attachmentSizeLimitBytes = deps.attachmentSizeLimitBytes
     ?? youtubeAttachmentSizeLimitForPremiumTier(target.guild?.premiumTier);
-  const media = await resolveAdhdMedia(ctx, entry, cachedMedia, baseMediaResolver, attachmentSizeLimitBytes);
+  const media = await resolveAdhdMedia(ctx, entry, cachedMedia, deps.mediaResolver, attachmentSizeLimitBytes);
   let nativeEmbed: APIEmbed | null = null;
   try {
     nativeEmbed = await (deps.probeNative ?? probeYouTubeNativeEmbed)(target, entry, ctx.client);

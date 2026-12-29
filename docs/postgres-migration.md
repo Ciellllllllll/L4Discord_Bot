@@ -55,18 +55,20 @@ mise exec -- npm start
 
 ## Docker Composeの構成
 
-[docker-compose.yml](../docker-compose.yml)の基本サービスは次の2つです。
+[docker-compose.yml](../docker-compose.yml)の基本サービスは次のとおりです。
 
 | サービス | 実行内容 | データの保存先 |
 | --- | --- | --- |
 | `postgres` | PostgreSQL 16 | 名前付きボリューム`postgres-data` |
-| `bot` | Node.js 22のBotとGo製日本語解析ワーカー | ホストから割り当てたディレクトリ |
+| `japanese-worker` | Go製の日本語解析ワーカー | なし |
+| `media-worker` | YouTube動画の取得・保存・変換とFFmpegによる動画処理 | ホストから割り当てた動画ディレクトリ |
+| `bot` | Node.js 22のBot | ホストから割り当てたディレクトリ |
 
 PostgreSQLのホスト側ポートは既定で`127.0.0.1:5432`のみに割り当てます。`POSTGRES_HOST_PORT`でポートを変更でき、BotからはCompose内部の`postgres:5432`へ接続します。コンテナ起動時の接続確認には`pg_isready`を使いますが、これはBotのテーブルや権限の検証ではありません。
 
 Botのファイルは、ホスト側のデータディレクトリをコンテナ側の`/app/data/production`へバインドマウントして保持します。コンテナを作り直しても、添付ファイルや個人プロンプトはホスト側に残ります。旧添付ファイルの保存先`data/message_log_attachments`も、同名のコンテナ内パスへ読み取り専用で割り当てています。データベースが旧保存先を参照している間は、この割り当てを維持してください。
 
-[Dockerfile](../Dockerfile)は日本語解析ワーカーのバイナリと、動画の映像と音声を結合するFFmpegを同梱します。実行ユーザーは`node`です。`.env`、実データ、データベースのボリュームはイメージに含めません。ワーカーの設定は[日本語解析ワーカーの起動と運用](japanese-worker-deployment.md)を参照してください。
+[Dockerfile](../Dockerfile)はBotのイメージを作り、実行ユーザーは`node`です。日本語解析ワーカーと、動画の取得・保存・FFmpegによる結合を担当するメディアワーカーは、それぞれ独立したコンテナ（`japanese-worker`・`media-worker`）として動かし、Botのイメージには同梱しません。`.env`、実データ、データベースのボリュームはイメージに含めません。日本語解析ワーカーの設定は[日本語解析ワーカーの起動と運用](japanese-worker-deployment.md)を参照してください。
 
 ## Compose用環境変数の設定例
 
@@ -74,6 +76,8 @@ Composeへ渡す環境変数と、Botの認証情報（`.env`）は別ファイ�
 
 ```dotenv
 BOT_IMAGE=ghcr.io/<owner>/<image>:<tag>
+JAPANESE_WORKER_IMAGE=ghcr.io/<owner>/<image>-japanese-worker:<tag>
+MEDIA_WORKER_IMAGE=ghcr.io/<owner>/<image>-media-worker:<tag>
 BOT_ENV_FILE=/path/to/bot/.env
 BOT_DATABASE_URL=postgres://<db_user>:<url_encoded_password>@postgres:5432/<db_name>
 POSTGRES_PASSWORD=<initial_postgres_password>
@@ -95,11 +99,11 @@ docker compose --env-file <compose-env-file> ps
 docker compose --env-file <compose-env-file> logs --no-color --tail=200 bot postgres
 ```
 
-データベース初期化のログに加え、`discord gateway ready (clientReady)`が出力されているか確認します。日本語解析ワーカーを有効にしている場合は、Botコンテナ内で`/health`への応答を確認できます。
+データベース初期化のログに加え、`discord gateway ready (clientReady)`が出力されているか確認します。日本語解析ワーカーとメディアワーカーを有効にしている場合は、Botコンテナ内でそれぞれの`/health`への応答を確認できます。
 
 ```bash
 docker compose --env-file <compose-env-file> exec -T bot node --input-type=module -e \
-  "const r = await fetch('http://127.0.0.1:8787/health'); if (!r.ok) process.exit(1); console.log(await r.text());"
+  "for (const url of ['http://japanese-worker:8787/health', 'http://media-worker:8788/health']) { const r = await fetch(url); if (!r.ok) process.exit(1); console.log(url, await r.text()); }"
 ```
 
 ログと稼働確認が成功しても、各機能の動作確認は別途必要です。Discord上で基本コマンド、対象チャンネルの返信、添付ファイルの読み書きを確認してください。
@@ -125,6 +129,8 @@ docker compose --env-file <compose-env-file> exec -T bot node --input-type=modul
 set -Eeuo pipefail
 export BOT_ENV_FILE=.env.example
 export BOT_IMAGE=ghcr.io/<owner>/<image>:<tag>
+export JAPANESE_WORKER_IMAGE=ghcr.io/<owner>/<image>-japanese-worker:<tag>
+export MEDIA_WORKER_IMAGE=ghcr.io/<owner>/<image>-media-worker:<tag>
 export BOT_DATABASE_URL=postgres://unused:unused@postgres:5432/unused
 export POSTGRES_PASSWORD=<rehearsal_password>
 export POSTGRES_HOST_PORT=15432

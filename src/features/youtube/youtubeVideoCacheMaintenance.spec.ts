@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { ComponentType } from "discord.js";
-import { createYouTubeVideoCacheMaintenanceService } from "./youtubeVideoCacheMaintenance.js";
+import { setMediaWorkerBaseUrl } from "./mediaWorkerClient.js";
+import {
+  createYouTubeVideoCacheMaintenanceForContext,
+  createYouTubeVideoCacheMaintenanceService,
+} from "./youtubeVideoCacheMaintenance.js";
 import type { YouTubeVideoCacheReference } from "./youtubeVideoCacheRepository.js";
 
 const ref = (messageId: string, mediaMode: "vps" | "google" | "none" = "vps"): YouTubeVideoCacheReference => ({
@@ -56,8 +61,8 @@ async function run(): Promise<void> {
       resolverCalls += 1;
       return { status: "ok", mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback?expire=1" };
     },
-    cleanup: async () => ({ evictedVideoIds: [] }),
-    videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }),
+    videoExists: async () => ({ status: "ok", exists: true }),
   });
   await service.fallbackVideos(["video-1"]);
   assert.equal(resolverCalls, 1);
@@ -80,8 +85,8 @@ async function run(): Promise<void> {
       channels: { fetch: async () => ({ messages: { fetch: async () => message(async (payload) => { thumbnailFallbackEdit = payload; }) } }) },
     },
     resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
-    cleanup: async () => ({ evictedVideoIds: [] }),
-    videoExists: async () => false,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }),
+    videoExists: async () => ({ status: "ok", exists: false }),
   });
   await thumbnailFallbackService.fallbackVideos(["video-1"]);
   const thumbnailFallbackJson = JSON.stringify(thumbnailFallbackEdit);
@@ -98,8 +103,8 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => { throw { code: 10008 }; } } }) } },
     resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
-    cleanup: async () => ({ evictedVideoIds: [] }),
-    videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }),
+    videoExists: async () => ({ status: "ok", exists: true }),
   });
   await deletedService.fallbackVideos(["video-1"]);
   assert.deepEqual(deleted, ["missing-message"]);
@@ -111,7 +116,7 @@ async function run(): Promise<void> {
       updateVideoCacheReferenceMedia: async (id, mode, error) => { retryUpdates.push([id, mode, error]); }, deleteVideoCacheReference: async () => undefined,
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { throw new Error("missing permission"); }) } }) } },
-    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback?expire=1" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback?expire=1" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await retryService.fallbackVideos(["video-1"]);
   assert.equal(retryUpdates[0]?.[1], "vps");
@@ -135,8 +140,8 @@ async function run(): Promise<void> {
       retryResolverCalls += 1;
       return { status: "ok", mediaUrl: "https://rr1---sn.googlevideo.com/videoplayback?expire=1" };
     },
-    cleanup: async () => ({ evictedVideoIds: retryResolverCalls === 0 ? ["video-1"] : [] }),
-    videoExists: async () => false,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: retryResolverCalls === 0 ? ["video-1"] : [] }),
+    videoExists: async () => ({ status: "ok", exists: false }),
   });
   await maintenanceRetryService.runMaintenance();
   assert.equal(retryMode, "vps");
@@ -152,7 +157,7 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
     resolveMedia: async () => { dedupeResolverCalls += 1; return { status: "fallback", reason: "unavailable" }; },
-    cleanup: async () => ({ evictedVideoIds: ["video-1"] }), videoExists: async () => false,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: ["video-1"] }), videoExists: async () => ({ status: "ok", exists: false }),
   });
   await dedupeService.runMaintenance();
   assert.equal(dedupeResolverCalls, 1);
@@ -164,9 +169,9 @@ async function run(): Promise<void> {
       updateVideoCacheReferenceMedia: async () => undefined, deleteVideoCacheReference: async () => undefined,
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
-    cleanup: async () => { lockScope.push("cleanup"); return { evictedVideoIds: ["video-1"] }; },
+    cleanup: async () => { lockScope.push("cleanup"); return { status: "ok", evictedVideoIds: ["video-1"] }; },
     resolveMedia: async () => { lockScope.push("fallback"); return { status: "fallback", reason: "unavailable" }; },
-    videoExists: async () => true,
+    videoExists: async () => ({ status: "ok", exists: true }),
     withLock: async (run) => {
       lockScope.push("lock:start");
       const result = await run({
@@ -198,9 +203,9 @@ async function run(): Promise<void> {
       deleteVideoCacheReference: async () => { outerMaintenanceCalls.push("delete"); },
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
-    cleanup: async () => ({ evictedVideoIds: ["video-1"] }),
+    cleanup: async () => ({ status: "ok", evictedVideoIds: ["video-1"] }),
     resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
-    videoExists: async () => true,
+    videoExists: async () => ({ status: "ok", exists: true }),
     withLock: async (run) => run(lockedMaintenanceRepo),
   });
   await boundMaintenanceService.runMaintenance();
@@ -217,7 +222,7 @@ async function run(): Promise<void> {
       }, deleteVideoCacheReference: async () => undefined,
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
-    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await fallbackDbFailureService.fallbackVideos(["video-1"]);
   assert.deepEqual(fallbackDbFailureUpdates, ["google"]);
@@ -231,7 +236,7 @@ async function run(): Promise<void> {
       deleteVideoCacheReference: async (id) => { fallbackUnknownDeletes.push(id); },
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { throw { code: 10003 }; }) } }) } },
-    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await fallbackUnknownService.fallbackVideos(["video-1"]);
   assert.deepEqual(fallbackUnknownDeletes, ["fallback-unknown"]);
@@ -244,7 +249,7 @@ async function run(): Promise<void> {
       updateVideoCacheReferenceMedia: async (_id, mode) => { restoreOrder.push(`db:${mode}`); }, deleteVideoCacheReference: async () => undefined,
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { restoreOrder.push("edit:vps"); throw new Error("discord unavailable"); }) } }) } },
-    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await restoreEditFailureService.restoreCachedVideo("video-1", "https://media.example/video-1.mp4");
   assert.deepEqual(restoreOrder, ["db:vps", "edit:vps", "db:google"]);
@@ -258,7 +263,7 @@ async function run(): Promise<void> {
       deleteVideoCacheReference: async (id) => { restoreUnknownDeletes.push(id); },
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { throw { code: 10008 }; }) } }) } },
-    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await restoreUnknownService.restoreCachedVideo("video-1", "https://media.example/video-1.mp4");
   assert.deepEqual(restoreUnknownDeletes, ["restore-unknown"]);
@@ -271,7 +276,7 @@ async function run(): Promise<void> {
       updateVideoCacheReferenceMedia: async (id, mode) => { restored.push([id, mode]); }, deleteVideoCacheReference: async () => undefined,
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
-    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    resolveMedia: async () => ({ status: "fallback", reason: "unused" }), cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
   });
   await restoreService.restoreCachedVideo("video-1", "https://media.example/video-1.mp4");
   assert.deepEqual(restored, [["google", "vps"], ["none", "vps"]]);
@@ -299,8 +304,8 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async (payload) => { dailyEdits.push(payload); }) } }) } },
     resolveMedia: async () => { dailyResolverCalls += 1; return { status: "ok", mediaUrl: "https://rr.example.googlevideo.com/daily.mp4" }; },
-    cleanup: async () => { dailyCleanupCalls += 1; return { evictedVideoIds: [] }; },
-    videoExists: async () => true,
+    cleanup: async () => { dailyCleanupCalls += 1; return { status: "ok", evictedVideoIds: [] }; },
+    videoExists: async () => ({ status: "ok", exists: true }),
     enableVpsMaintenance: false,
     now: () => new Date("2026-08-18T12:00:00Z"),
   });
@@ -322,7 +327,7 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { dailyFailureEdits += 1; }) } }) } },
     resolveMedia: async () => ({ status: "fallback", reason: "timeout" }),
-    cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
     enableVpsMaintenance: false,
   });
   await dailyFailureService.runMaintenance();
@@ -339,7 +344,7 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { throw new Error("Discord temporary failure"); }) } }) } },
     resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/daily.mp4" }),
-    cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
     enableVpsMaintenance: false,
   });
   await dailyEditFailureService.runMaintenance();
@@ -357,7 +362,7 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => { throw { code: 10003 }; } } },
     resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/daily.mp4" }),
-    cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
     enableVpsMaintenance: false,
   });
   await dailyDeletedService.runMaintenance();
@@ -398,8 +403,8 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => null } },
     resolveMedia: async () => { maintenanceLocks.push("retry:resolve"); return { status: "fallback", reason: "timeout" }; },
-    cleanup: async () => { maintenanceLocks.push("vps:cleanup"); return { evictedVideoIds: [] }; },
-    videoExists: async () => true,
+    cleanup: async () => { maintenanceLocks.push("vps:cleanup"); return { status: "ok", evictedVideoIds: [] }; },
+    videoExists: async () => ({ status: "ok", exists: true }),
   });
   await separateLockService.runMaintenance();
   assert.deepEqual(maintenanceLocks, [
@@ -408,6 +413,7 @@ async function run(): Promise<void> {
   ]);
 
   let nonBlockingTimer: (() => void) | undefined;
+  const nonBlockingFakeTimer = {} as NodeJS.Timeout;
   const nonBlockingStartup = createYouTubeVideoCacheMaintenanceService({
     repo: {
       listDueGoogleVideoRetries: async () => await new Promise<never>(() => undefined),
@@ -416,9 +422,9 @@ async function run(): Promise<void> {
     },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => null } },
     resolveMedia: async () => ({ status: "fallback", reason: "unused" }),
-    cleanup: async () => ({ evictedVideoIds: [] }), videoExists: async () => true,
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }), videoExists: async () => ({ status: "ok", exists: true }),
     enableVpsMaintenance: false,
-    setInterval: (callback) => { nonBlockingTimer = callback; return "nonblocking-timer" as never; },
+    setInterval: (callback) => { nonBlockingTimer = callback; return nonBlockingFakeTimer; },
     clearInterval: () => undefined,
   });
   const startupResult = await Promise.race([
@@ -431,32 +437,34 @@ async function run(): Promise<void> {
   const scheduled: Array<() => void> = [];
   const cleared: unknown[] = [];
   let cleanupCalls = 0;
+  const startupFakeTimer = {} as NodeJS.Timeout;
   const startupService = createYouTubeVideoCacheMaintenanceService({
     repo: { listVpsVideoCacheReferences: async () => [ref("startup")], listVideoCacheReferences: async () => [], updateVideoCacheReferenceMedia: async () => undefined, deleteVideoCacheReference: async () => undefined },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => undefined) } }) } },
     resolveMedia: async () => ({ status: "fallback", reason: "missing" }),
-    cleanup: async () => { cleanupCalls += 1; return { evictedVideoIds: [] }; },
-    videoExists: async () => false,
-    setInterval: (callback, delay) => { assert.equal(delay, 60 * 60 * 1000); scheduled.push(callback); return "timer" as never; },
+    cleanup: async () => { cleanupCalls += 1; return { status: "ok", evictedVideoIds: [] }; },
+    videoExists: async () => ({ status: "ok", exists: false }),
+    setInterval: (callback, delay) => { assert.equal(delay, 60 * 60 * 1000); scheduled.push(callback); return startupFakeTimer; },
     clearInterval: (timer) => { cleared.push(timer); },
   });
   const controller = await startupService.start();
   assert.equal(cleanupCalls, 1);
   assert.equal(scheduled.length, 1);
   controller.stop();
-  assert.deepEqual(cleared, ["timer"]);
+  assert.deepEqual(cleared, [startupFakeTimer]);
 
   const startupErrors: string[] = [];
   const retryTimers: Array<() => void> = [];
   let startupAttempts = 0;
+  const retryFakeTimer = {} as NodeJS.Timeout;
   const retryStartService = createYouTubeVideoCacheMaintenanceService({
     repo: { listVpsVideoCacheReferences: async () => [], listVideoCacheReferences: async () => [], updateVideoCacheReferenceMedia: async () => undefined, deleteVideoCacheReference: async () => undefined },
     client: { user: { id: "bot-1" }, channels: { fetch: async () => null } },
     resolveMedia: async () => ({ status: "fallback", reason: "unused" }),
-    cleanup: async () => { startupAttempts += 1; if (startupAttempts === 1) throw new Error("initial cleanup failed"); return { evictedVideoIds: [] }; },
-    videoExists: async () => true,
+    cleanup: async () => { startupAttempts += 1; if (startupAttempts === 1) throw new Error("initial cleanup failed"); return { status: "ok", evictedVideoIds: [] }; },
+    videoExists: async () => ({ status: "ok", exists: true }),
     onError: (error) => { startupErrors.push(String((error as Error).message)); },
-    setInterval: (callback) => { retryTimers.push(callback); return "retry-timer" as never; },
+    setInterval: (callback) => { retryTimers.push(callback); return retryFakeTimer; },
     clearInterval: () => undefined,
   });
   const retryController = await retryStartService.start();
@@ -468,6 +476,182 @@ async function run(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(startupAttempts, 2);
   retryController.stop();
+
+  // ワーカーへ接続できないときは、削除0件や動画消失と誤認して Discord や DB を書き換えない。
+  let unavailableEdits = 0;
+  let unavailableUpdates = 0;
+  let unavailableDeletes = 0;
+  let unavailableResolverCalls = 0;
+  const unavailableWarnings: string[] = [];
+  const unavailableService = createYouTubeVideoCacheMaintenanceService({
+    repo: {
+      listVpsVideoCacheReferences: async () => [ref("unavailable-cleanup")],
+      listVideoCacheReferences: async () => [],
+      updateVideoCacheReferenceMedia: async () => { unavailableUpdates += 1; },
+      deleteVideoCacheReference: async () => { unavailableDeletes += 1; },
+    },
+    client: {
+      user: { id: "bot-1" },
+      channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { unavailableEdits += 1; }) } }) },
+    },
+    resolveMedia: async () => {
+      unavailableResolverCalls += 1;
+      return { status: "fallback", reason: "unavailable" };
+    },
+    cleanup: async () => ({ status: "unavailable" }),
+    videoExists: async () => ({ status: "unavailable" }),
+    warn: (_fields, warningMessage) => { unavailableWarnings.push(warningMessage); },
+  });
+  await unavailableService.runMaintenance();
+  assert.equal(unavailableEdits, 0);
+  assert.equal(unavailableUpdates, 0);
+  assert.equal(unavailableDeletes, 0);
+  assert.equal(unavailableResolverCalls, 0);
+  assert.deepEqual(unavailableWarnings, ["youtube video cache cleanup unavailable"]);
+
+  let existsUnavailableEdits = 0;
+  let existsUnavailableUpdates = 0;
+  let existsUnavailableResolverCalls = 0;
+  const existsUnavailableWarnings: string[] = [];
+  const existsUnavailableService = createYouTubeVideoCacheMaintenanceService({
+    repo: {
+      listVpsVideoCacheReferences: async () => [ref("exists-unavailable")],
+      listVideoCacheReferences: async () => [],
+      updateVideoCacheReferenceMedia: async () => { existsUnavailableUpdates += 1; },
+      deleteVideoCacheReference: async () => undefined,
+    },
+    client: {
+      user: { id: "bot-1" },
+      channels: { fetch: async () => ({ messages: { fetch: async () => message(async () => { existsUnavailableEdits += 1; }) } }) },
+    },
+    resolveMedia: async () => {
+      existsUnavailableResolverCalls += 1;
+      return { status: "fallback", reason: "unavailable" };
+    },
+    cleanup: async () => ({ status: "ok", evictedVideoIds: [] }),
+    videoExists: async () => ({ status: "unavailable" }),
+    warn: (_fields, warningMessage) => { existsUnavailableWarnings.push(warningMessage); },
+  });
+  await existsUnavailableService.runMaintenance();
+  assert.equal(existsUnavailableEdits, 0);
+  assert.equal(existsUnavailableUpdates, 0);
+  assert.equal(existsUnavailableResolverCalls, 0);
+  assert.deepEqual(existsUnavailableWarnings, ["youtube video cache exists check unavailable"]);
+
+  // 本番用の生成関数が media-worker の /youtube/cache/exists の結果を使うことを確かめる。
+  let existsMode: "missing" | "present" | "unavailable" = "missing";
+  const workerRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const workerServer = createServer((request, response) => {
+    let rawBody = "";
+    request.on("data", (chunk) => { rawBody += String(chunk); });
+    request.on("end", () => {
+      const path = new URL(request.url ?? "/", "http://localhost").pathname;
+      workerRequests.push({
+        path,
+        body: rawBody.length > 0 ? JSON.parse(rawBody) as Record<string, unknown> : {},
+      });
+      if (path === "/youtube/cache/exists") {
+        if (existsMode === "unavailable") {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "worker_busy" }));
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ exists: existsMode === "present" }));
+        return;
+      }
+      if (path === "/youtube/resolve-media") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ status: "fallback", reason: "unavailable" }));
+        return;
+      }
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "not_found" }));
+    });
+  });
+  await new Promise<void>((resolve) => workerServer.listen(0, "127.0.0.1", resolve));
+  const workerAddress = workerServer.address();
+  const workerPort = typeof workerAddress === "object" && workerAddress ? workerAddress.port : 0;
+  setMediaWorkerBaseUrl(`http://127.0.0.1:${workerPort}`);
+  try {
+    const contextEdits: unknown[] = [];
+    const contextReferences = [ref("context-message")];
+    const contextUpdates: unknown[][] = [];
+    const contextPool = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes("WHERE media_mode = 'vps'")) {
+          return {
+            rows: contextReferences.map((item) => ({
+              message_id: item.messageId,
+              video_id: item.videoId,
+              guild_id: item.guildId,
+              channel_id: item.channelId,
+              youtube_url: item.youtubeUrl,
+              media_mode: item.mediaMode,
+              last_error: item.lastError,
+              created_at: new Date(item.createdAt),
+              updated_at: new Date(item.updatedAt),
+            })),
+            rowCount: contextReferences.length,
+          };
+        }
+        if (sql.startsWith("UPDATE youtube_video_cache_references")) {
+          contextUpdates.push(params);
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    };
+    const contextService = createYouTubeVideoCacheMaintenanceForContext({
+      config: {
+        BOT_PROFILE: "production",
+        ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
+        YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
+        ADHD_VIDEO_CACHE_MAX_BYTES: 1_000,
+        ADHD_VIDEO_RETENTION_DAYS: 7,
+      },
+      log: { warn: () => undefined },
+      client: {
+        user: { id: "bot-1" },
+        channels: {
+          fetch: async () => ({
+            messages: {
+              fetch: async () => ({
+                author: { id: "bot-1" },
+                components: [],
+                edit: async (payload: unknown) => { contextEdits.push(payload); },
+              }),
+            },
+          }),
+        },
+      },
+      mainPgPool: contextPool,
+    } as never);
+
+    existsMode = "missing";
+    await contextService.repairMissingVpsVideos();
+    assert.ok(workerRequests.some((item) => (
+      item.path === "/youtube/cache/exists" && item.body.videoId === "video-1"
+    )));
+    assert.equal(contextEdits.length, 1);
+    assert.deepEqual(contextUpdates, [["none", "googlevideo_pending:unavailable", "context-message"]]);
+
+    existsMode = "present";
+    contextEdits.length = 0;
+    contextUpdates.length = 0;
+    await contextService.repairMissingVpsVideos();
+    assert.equal(contextEdits.length, 0);
+    assert.equal(contextUpdates.length, 0);
+
+    existsMode = "unavailable";
+    contextEdits.length = 0;
+    contextUpdates.length = 0;
+    await contextService.repairMissingVpsVideos();
+    assert.equal(contextEdits.length, 0);
+    assert.equal(contextUpdates.length, 0);
+  } finally {
+    setMediaWorkerBaseUrl("http://127.0.0.1:8788");
+    await new Promise<void>((resolve) => workerServer.close(() => resolve()));
+  }
 }
 
 run().then(() => console.log("youtubeVideoCacheMaintenance.spec.ts: all assertions passed")).catch((error) => {

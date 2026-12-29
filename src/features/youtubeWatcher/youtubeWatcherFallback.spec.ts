@@ -4,7 +4,6 @@ import type { YouTubeFeedEntry } from "./youtubeRss.js";
 import {
   fallbackEntriesSinceLastNotified,
   isYouTubeVideoPubliclyPlayable,
-  normalizeYouTubeChannelVideos,
   parseRelativePublishedText,
   resolveYouTubeWatcherEntries,
   type FallbackCache,
@@ -14,30 +13,32 @@ import {
 const NOW = Date.parse("2026-09-24T07:00:00.000Z");
 const HOUR = 60 * 60 * 1000;
 
-await test("only publicly playable videos pass the notification gate", async () => {
-  const publicInfo = {
-    playability_status: { status: "OK" },
-    basic_info: { is_private: false, is_unlisted: false, is_upcoming: false },
-  };
-  for (const [label, info, expected] of [
-    ["public upload", publicInfo, true],
-    ["members only / paid", { ...publicInfo, playability_status: { status: "UNPLAYABLE" } }, false],
-    ["login required", { ...publicInfo, playability_status: { status: "LOGIN_REQUIRED" } }, false],
-    ["scheduled premiere", { ...publicInfo, playability_status: { status: "LIVE_STREAM_OFFLINE" } }, false],
-    ["upcoming with a playable trailer", { ...publicInfo, basic_info: { ...publicInfo.basic_info, is_upcoming: true } }, false],
-    ["private", { ...publicInfo, basic_info: { ...publicInfo.basic_info, is_private: true } }, false],
-    ["unlisted", { ...publicInfo, basic_info: { ...publicInfo.basic_info, is_unlisted: true } }, false],
-    ["unknown metadata", { playability_status: { status: "OK" }, basic_info: {} }, false],
-    ["unknown playability", { basic_info: publicInfo.basic_info }, false],
-    ["public livestream", { ...publicInfo, basic_info: { ...publicInfo.basic_info, is_live: true } }, true],
-  ] as const) {
+await test("playability check delegates to media-worker and propagates its failures", async () => {
+  for (const [playable, expected] of [[true, true], [false, false]] as const) {
     assert.equal(await isYouTubeVideoPubliclyPlayable("video-1", {
-      getInfo: async () => info as never,
-    }), expected, label);
+      baseUrl: "http://media-worker.test:8788",
+      fetcher: async (input) => {
+        assert.equal(String(input), "http://media-worker.test:8788/youtube/playability");
+        return new Response(JSON.stringify({ ok: true, playable }), { status: 200 });
+      },
+    }), expected);
   }
-  await assert.rejects(isYouTubeVideoPubliclyPlayable("video-1", {
-    getInfo: async () => { throw new Error("timeout"); },
-  }), /timeout/);
+  await assert.rejects(
+    () => isYouTubeVideoPubliclyPlayable("video-1", {
+      baseUrl: "http://media-worker.test:8788",
+      fetcher: async () => new Response(JSON.stringify({ ok: false, error: "timeout" }), { status: 200 }),
+    }),
+    /timeout/,
+  );
+  await assert.rejects(
+    () => isYouTubeVideoPubliclyPlayable("video-1", {
+      baseUrl: "http://media-worker.test:8788",
+      fetcher: async () => {
+        throw new Error("connection refused");
+      },
+    }),
+    /メディアワーカーに接続できませんでした。/,
+  );
 });
 
 function video(videoId: string, publishedText?: string): YouTubeChannelVideo {
@@ -105,29 +106,6 @@ test("fallback caps how many videos one scan can post", () => {
   const entries = fallbackEntriesSinceLastNotified(videos, "channel", new Set(["sent"]), NOW);
   // 起点（通知済み）に近い古い方から通知する。次回のスキャンでは通知済みが増えて起点が進み、残りを順に拾う
   assert.deepEqual(entries.map((entry) => entry.videoId), Array.from({ length: 10 }, (_, i) => `new${19 - i}`));
-});
-
-test("normalizeYouTubeChannelVideos reads lockup and legacy video nodes", () => {
-  const text = (value: string) => ({ toString: () => value });
-  const videos = normalizeYouTubeChannelVideos([
-    {
-      type: "LockupView",
-      content_type: "VIDEO",
-      content_id: "lockup1",
-      metadata: {
-        title: text("Lockup title"),
-        metadata: { metadata_rows: [{ metadata_parts: [{ text: text("452 views") }, { text: text("22 hours ago") }] }] },
-      },
-      content_image: { image: [{ url: "https://i.ytimg.com/vi/lockup1/hq720.jpg" }] },
-    },
-    { type: "LockupView", content_type: "PLAYLIST", content_id: "PL123", metadata: { title: text("playlist") } },
-    { type: "Video", id: "legacy1", title: text("Legacy title"), published: text("3 days ago"), thumbnails: [{ url: "http://insecure/thumb.jpg" }] },
-    { type: "Video", title: text("no id") },
-  ]);
-  assert.deepEqual(videos, [
-    { videoId: "lockup1", title: "Lockup title", publishedText: "22 hours ago", thumbnailUrl: "https://i.ytimg.com/vi/lockup1/hq720.jpg" },
-    { videoId: "legacy1", title: "Legacy title", publishedText: "3 days ago" },
-  ]);
 });
 
 test("resolveYouTubeWatcherEntries prefers RSS and does not call the fallback when RSS works", async () => {

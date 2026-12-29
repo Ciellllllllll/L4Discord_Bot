@@ -36,6 +36,7 @@ case "$format" in
   '{{.RestartCount}}') key=restart_count ;;
   '{{.Config.Image}}') key=image ;;
   '{{.State.Health.Status}}') key=health ;;
+  '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}') key=health_probe ;;
   *) exit 64 ;;
 esac
 
@@ -94,6 +95,9 @@ case "$key" in
         printf 'starting\n'
         ;;
     esac
+    ;;
+  health_probe)
+    printf 'starting\n'
     ;;
 esac
 MOCK
@@ -155,6 +159,25 @@ run_wait_for_service() {
   )
 }
 
+run_wait_for_restored() {
+  local case_root=$1
+  local mode=$2
+  (
+    export PATH="$case_root/bin:$PATH"
+    export MOCK_STATE_DIR="$case_root/state"
+    export MOCK_DOCKER_LOG="$case_root/state/docker.log"
+    export MOCK_SLEEP_LOG="$case_root/state/sleep.log"
+    export MOCK_CONTAINER="$container"
+    export MOCK_EXPECTED_IMAGE="$expected_image"
+    export MOCK_WRONG_IMAGE="$wrong_image"
+    export MOCK_MODE="$mode"
+    docker_cli() {
+      docker "$@"
+    }
+    wait_for_restored_bot "$container" "$expected_image"
+  )
+}
+
 sleep_log_values() {
   local sleep_log=$1
   awk 'NR > 1 { printf "," } { printf "%s", $0 }' "$sleep_log"
@@ -176,11 +199,11 @@ run_timeout_case() {
   if run_wait "$case_root" timeout 2>"$case_root/stderr"; then
     fail 'container that never becomes healthy was accepted'
   fi
-  [[ $(wc -l <"$case_root/state/sleep.log") -eq 42 ]] ||
-    fail "expected 42 poll waits, found $(wc -l <"$case_root/state/sleep.log")"
+  [[ $(wc -l <"$case_root/state/sleep.log") -eq 24 ]] ||
+    fail "expected 24 poll waits, found $(wc -l <"$case_root/state/sleep.log")"
   awk '$1 != 10 { exit 1 }' "$case_root/state/sleep.log" ||
     fail 'timeout case waited with an unexpected interval'
-  grep -Fq 'within 420s' "$case_root/stderr" || fail 'timeout message did not report the limit'
+  grep -Fq 'within 240s' "$case_root/stderr" || fail 'timeout message did not report the limit'
 }
 
 run_stop_case() {
@@ -257,8 +280,23 @@ run_named_service_healthy_case() {
     fail "unexpected waits for named service: $(sleep_log_values "$case_root/state/sleep.log")"
 }
 
+run_restored_timeout_case() {
+  local case_root
+  case_root=$(setup_case restored-timeout)
+  if run_wait_for_restored "$case_root" timeout 2>"$case_root/stderr"; then
+    fail 'restored container that never becomes healthy was accepted'
+  fi
+  [[ $(wc -l <"$case_root/state/sleep.log") -eq 42 ]] ||
+    fail "expected 42 poll waits for restored bot, found $(wc -l <"$case_root/state/sleep.log")"
+  awk '$1 != 10 { exit 1 }' "$case_root/state/sleep.log" ||
+    fail 'restored timeout case waited with an unexpected interval'
+  grep -Fq 'within 420s' "$case_root/stderr" ||
+    fail 'restored timeout message did not report the limit'
+}
+
 run_healthy_case
 run_timeout_case
+run_restored_timeout_case
 run_stop_case
 run_restart_case
 run_wrong_image_case

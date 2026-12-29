@@ -50,6 +50,16 @@ for (const response of [
   }), undefined);
 }
 
+{
+  const result = await downloadYouTubeMediaAttachment(mediaUrl, {
+    attachmentSizeLimitBytes: 1_024,
+    fetcher: async () => {
+      throw new Error("connection refused");
+    },
+  });
+  assert.equal(result, undefined);
+}
+
 assert.equal(youtubeAttachmentSizeLimitForPremiumTier(0), 10 * 1024 * 1024);
 assert.equal(youtubeAttachmentSizeLimitForPremiumTier(1), 10 * 1024 * 1024);
 assert.equal(youtubeAttachmentSizeLimitForPremiumTier(2), 50 * 1000 * 1000);

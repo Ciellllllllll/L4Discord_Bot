@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { loadConfig } from "./config.js";
 
@@ -124,7 +123,9 @@ assert.equal(fallbackConfig.ADHD_VIDEO_PUBLIC_BASE_URL, undefined);
 assert.equal(fallbackConfig.ADHD_VIDEO_MIN_FREE_BYTES, 1024 * 1024 * 1024);
 assert.equal(fallbackConfig.ADHD_VIDEO_CACHE_MAX_BYTES, 20 * 1024 * 1024 * 1024);
 assert.equal(fallbackConfig.ADHD_VIDEO_RETENTION_DAYS, 30);
-assert.equal(fallbackConfig.ADHD_VIDEO_FILES_DIR.endsWith(join("data", "debug", "adhd-videos")), true);
+assert.equal(fallbackConfig.MEDIA_WORKER_URL, "http://127.0.0.1:8788");
+assert.equal(loadConfig(baseEnv({ MEDIA_WORKER_URL: "" })).MEDIA_WORKER_URL, "http://127.0.0.1:8788");
+assert.throws(() => loadConfig(baseEnv({ MEDIA_WORKER_URL: "not a url" })), /MEDIA_WORKER_URL/);
 assert.equal(fallbackConfig.BOKETE_API_BASE_URL, "https://bokete-api-worker.cielgameee.workers.dev");
 assert.equal(fallbackConfig.BOKETE_REQUEST_TIMEOUT_MS, 10000);
 
@@ -135,18 +136,18 @@ assert.throws(
 );
 
 const productionVideoConfig = loadConfig(baseEnv({
-  ADHD_VIDEO_FILES_DIR: "data/common-videos",
+  MEDIA_WORKER_URL: "http://media-worker.test:8788",
   ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/common/",
   ADHD_VIDEO_MIN_FREE_BYTES: "1234",
   ADHD_VIDEO_CACHE_MAX_BYTES: "5678",
   ADHD_VIDEO_RETENTION_DAYS: "12",
-  PRODUCTION_ADHD_VIDEO_FILES_DIR: "data/production-videos",
+  PRODUCTION_MEDIA_WORKER_URL: "http://media-worker.production:8788",
   PRODUCTION_ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/production/",
   PRODUCTION_ADHD_VIDEO_MIN_FREE_BYTES: "91011",
   PRODUCTION_ADHD_VIDEO_CACHE_MAX_BYTES: "21474836480",
   PRODUCTION_ADHD_VIDEO_RETENTION_DAYS: "30",
 }));
-assert.equal(productionVideoConfig.ADHD_VIDEO_FILES_DIR.endsWith(join("data", "production-videos")), true);
+assert.equal(productionVideoConfig.MEDIA_WORKER_URL, "http://media-worker.production:8788");
 assert.equal(productionVideoConfig.ADHD_VIDEO_PUBLIC_BASE_URL, "https://media.example/production/");
 assert.equal(productionVideoConfig.ADHD_VIDEO_MIN_FREE_BYTES, 91011);
 assert.equal(productionVideoConfig.ADHD_VIDEO_CACHE_MAX_BYTES, 20 * 1024 * 1024 * 1024);

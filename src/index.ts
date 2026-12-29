@@ -28,8 +28,8 @@ import { importUserPromptFiles } from "./features/ai/userPromptStore.js";
 import { bindPostgresSenryuRepository } from "./features/senryu/senryuMessageHandler.js";
 import { VcTemporaryChannelManager } from "./features/vc/vcTemporaryChannelManager.js";
 import { createPostgresVcTempPersistence } from "./features/vc/vcTempPersistence.js";
-import { setYouTubeAdaptiveLogger, warmUpYouTubeAdaptiveClient } from "./features/youtube/youtubeAdaptiveMedia.js";
-import { setYouTubeMediaLogger, warmUpYouTubeVideoMedia } from "./features/youtube/youtubeVideoMedia.js";
+import { setMediaWorkerBaseUrl } from "./features/youtube/mediaWorkerClient.js";
+import { setYouTubeMediaLogger } from "./features/youtube/youtubeVideoMedia.js";
 
 let mainStarted = false;
 
@@ -54,13 +54,9 @@ async function main(): Promise<void> {
       error: (error, message) => log.error({ err: error }, message),
     },
   });
-  // YouTube の動画取得に失敗した原因を、Bot のログに残し、本番のみ接続を事前初期化する。
+  // YouTube の動画取得の失敗原因を Bot のログに残し、media-worker の接続先を設定する。
+  setMediaWorkerBaseUrl(config.MEDIA_WORKER_URL);
   setYouTubeMediaLogger(log);
-  setYouTubeAdaptiveLogger(log);
-  if (config.BOT_PROFILE === "production" && config.YOUTUBE_PREVIEW_ENABLED) {
-    warmUpYouTubeVideoMedia();
-    warmUpYouTubeAdaptiveClient();
-  }
   process.on("unhandledRejection", (reason) => {
     log.error({ err: reason }, "unhandled promise rejection");
   });

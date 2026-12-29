@@ -75,7 +75,6 @@ function profileDataDefaults(profile: BotProfile): Record<string, string> {
     MESSAGE_ATTACHMENT_FILES_DIR: `${base}/message_log_attachments`,
     USER_PROMPT_DIR: `${base}/AI/prompt/user`,
     COLD_LAUGH_STORE_PATH: `${base}/server/json/cold_laugh_counts.json`,
-    ADHD_VIDEO_FILES_DIR: `${base}/adhd-videos`,
   };
 }
 

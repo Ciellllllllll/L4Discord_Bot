@@ -535,7 +535,6 @@ let recoverySends = 0;
 let recoveryEditPayload: unknown;
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: undefined,
     YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
   },
@@ -565,7 +564,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   upsertVideoCacheReference: async () => { recoveryUpserts += 1; },
   updateVideoCacheReferenceMedia: async () => undefined,
 } as never, recoveryCandidate, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/recovery.mp4" }),
 });
 assert.equal(recoveryUpserts, 1);
@@ -584,7 +583,6 @@ const thumbnailRecoveryWrites: Array<{ status: string; messageId?: string; durab
 let thumbnailRecoveryUpserts = 0;
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: undefined,
     YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
   },
@@ -607,7 +605,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   upsertVideoCacheReference: async () => { thumbnailRecoveryUpserts += 1; },
   updateVideoCacheReferenceMedia: async () => undefined,
 } as never, recoveryCandidate, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 const thumbnailRecoveryJson = JSON.stringify(thumbnailRecoveryEdit);
@@ -651,7 +649,7 @@ assert.deepEqual(unknownRecoveryWrites, [{
 
 const compensationRecoveryWrites: Array<{ status: string; messageId?: string; error?: string }> = [];
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
   client: {
     user: { id: "bot-1" },
     channels: { fetch: async () => ({ messages: { fetch: async () => ({
@@ -668,7 +666,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   upsertVideoCacheReference: async () => { throw new Error("database unavailable"); },
   updateVideoCacheReferenceMedia: async () => undefined,
 } as never, recoveryCandidate, {
-  videoExists: async () => true,
+  videoExists: async () => ({ status: "ok", exists: true }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 assert.deepEqual(compensationRecoveryWrites, [{
@@ -680,7 +678,7 @@ assert.deepEqual(compensationRecoveryWrites, [{
 const temporaryEditWrites: Array<{ status: string; messageId?: string; error?: string }> = [];
 let temporaryEditUpserts = 0;
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
   client: {
     user: { id: "bot-1" },
     channels: { fetch: async () => ({ messages: { fetch: async () => ({
@@ -697,7 +695,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   upsertVideoCacheReference: async () => { temporaryEditUpserts += 1; },
   updateVideoCacheReferenceMedia: async () => undefined,
 } as never, recoveryCandidate, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 assert.equal(temporaryEditUpserts, 0);
@@ -709,7 +707,7 @@ assert.deepEqual(temporaryEditWrites, [{
 
 const unknownEditWrites: Array<{ status: string; messageId?: string; error?: string }> = [];
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
   client: {
     user: { id: "bot-1" },
     channels: { fetch: async () => ({ messages: { fetch: async () => ({
@@ -722,7 +720,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
 } as never, {
   savePost: async (_subscriptionId: string, _entry: unknown, input: { status: string; messageId?: string; error?: string }) => { unknownEditWrites.push(input); },
 } as never, {} as never, recoveryCandidate, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 assert.deepEqual(unknownEditWrites, [{
@@ -732,10 +730,10 @@ assert.deepEqual(unknownEditWrites, [{
 }]);
 
 let vpsRecoveryEdit: unknown;
-const vpsRecoveryWrites: Array<{ status: string; messageId?: string; durableMediaUrl?: string | null }> = [];
-await recoverYouTubeWatcherVideoCacheReferenceCandidate({
+let vpsRecoveryUpserts = 0;
+const vpsRecoveryWrites: Array<{ status: string; messageId?: string; error?: string; durableMediaUrl?: string | null }> = [];
+const vpsRecoveryContext = {
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 1_000,
   },
@@ -751,13 +749,22 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
     }) } }) },
   },
   log: { warn: () => undefined },
-} as never, {
-  savePost: async (_subscriptionId: string, _entry: unknown, input: { status: string; messageId?: string; durableMediaUrl?: string | null }) => { vpsRecoveryWrites.push(input); },
-} as never, {
+} as never;
+const vpsRecoveryRepo = {
+  savePost: async (_subscriptionId: string, _entry: unknown, input: { status: string; messageId?: string; error?: string; durableMediaUrl?: string | null }) => { vpsRecoveryWrites.push(input); },
+} as never;
+const vpsRecoveryCacheRepo = {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
-  upsertVideoCacheReference: async () => undefined,
+  upsertVideoCacheReference: async () => { vpsRecoveryUpserts += 1; },
   updateVideoCacheReferenceMedia: async () => undefined,
-} as never, recoveryCandidate, { videoExists: async () => true });
+} as never;
+await recoverYouTubeWatcherVideoCacheReferenceCandidate(
+  vpsRecoveryContext,
+  vpsRecoveryRepo,
+  vpsRecoveryCacheRepo,
+  recoveryCandidate,
+  { videoExists: async () => ({ status: "ok", exists: true }) },
+);
 const vpsRecoveryJson = JSON.stringify(vpsRecoveryEdit);
 assert.equal(vpsRecoveryJson.includes("rr.example.googlevideo.com/old.mp4"), false);
 assert.equal(vpsRecoveryJson.includes("https://media.example/adhd/video-recovery.mp4"), true);
@@ -767,10 +774,32 @@ assert.deepEqual(vpsRecoveryWrites, [{
   durableMediaUrl: "https://media.example/adhd/video-recovery.mp4",
 }]);
 
+// ワーカーに接続できないときは、保存済み動画を none へ上書きせず保留のまま維持する。
+vpsRecoveryEdit = undefined;
+vpsRecoveryUpserts = 0;
+vpsRecoveryWrites.length = 0;
+await recoverYouTubeWatcherVideoCacheReferenceCandidate(
+  vpsRecoveryContext,
+  vpsRecoveryRepo,
+  vpsRecoveryCacheRepo,
+  recoveryCandidate,
+  {
+    videoExists: async () => ({ status: "unavailable" }),
+    resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
+  },
+);
+assert.equal(vpsRecoveryEdit, undefined);
+assert.equal(vpsRecoveryUpserts, 0);
+assert.deepEqual(vpsRecoveryWrites, [{
+  status: "pending",
+  messageId: "message-recovery",
+  error: "youtube_video_cache_reference_recovery_pending",
+}]);
+
 let noneRecoveryEdit: unknown;
 const noneRecoveryWrites: Array<{ status: string; messageId?: string; durableMediaUrl?: string | null }> = [];
 await recoverYouTubeWatcherVideoCacheReferenceCandidate({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
   client: {
     user: { id: "bot-1" },
     channels: { fetch: async () => ({ messages: { fetch: async () => ({
@@ -790,7 +819,7 @@ await recoverYouTubeWatcherVideoCacheReferenceCandidate({
   upsertVideoCacheReference: async () => undefined,
   updateVideoCacheReferenceMedia: async () => undefined,
 } as never, recoveryCandidate, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 const noneRecoveryJson = JSON.stringify(noneRecoveryEdit);
@@ -807,7 +836,6 @@ let persistedOptions: Record<string, unknown> | undefined;
 const cachedMedia = await cacheYouTubeWatcherVideo({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
     ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
@@ -846,51 +874,13 @@ assert.deepEqual(cacheCallOrder, [
   "restore:video-1:https://media.example/adhd/video-1.mp4",
   "lock:end",
 ]);
-const {
-  mediaResolver: _persistedMediaResolver,
-  adaptiveMediaResolver: persistedAdaptiveMediaResolver,
-  onAdaptiveFallback: persistedOnAdaptiveFallback,
-  ...persistedBaseOptions
-} = persistedOptions ?? {};
-assert.equal(typeof persistedAdaptiveMediaResolver, "function");
-assert.equal(typeof persistedOnAdaptiveFallback, "function");
-assert.deepEqual(persistedBaseOptions, {
-  directory: "C:\\adhd-videos",
+assert.deepEqual(persistedOptions, {
   publicBaseUrl: "https://media.example/adhd/",
   timeoutMs: 3_000,
   minFreeBytes: 1_000,
   cacheMaxBytes: 2_000,
   retentionDays: 7,
 });
-
-// 本番の Watcher 経路（resolveYouTubeVideoMedia をそのまま渡す場合）でも 720p 解決が有効であること
-let watcherProdAdaptiveResolver: unknown;
-const { resolveYouTubeVideoMedia } = await import("../youtube/youtubeVideoMedia.js");
-await cacheYouTubeWatcherVideo({
-  config: {
-    BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
-    ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
-    YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
-    ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
-    ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
-    ADHD_VIDEO_RETENTION_DAYS: 7,
-  },
-  log: { warn: () => undefined },
-} as never, entry, {
-  withVideoCacheLock: async (run) => await run({} as never),
-}, {
-  mediaResolver: resolveYouTubeVideoMedia,
-  persistVideo: async (_input, options) => {
-    watcherProdAdaptiveResolver = options.adaptiveMediaResolver;
-    return { status: "cached", mediaUrl: "https://media.example/adhd/video-1.mp4", evictedVideoIds: [] };
-  },
-  maintenance: {
-    fallbackVideos: async () => undefined,
-    restoreCachedVideo: async () => undefined,
-  },
-});
-assert.equal(typeof watcherProdAdaptiveResolver, "function");
 
 const referenceFallbackComponents = [{
   type: ComponentType.Container,

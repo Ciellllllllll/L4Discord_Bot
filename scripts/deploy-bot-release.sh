@@ -1,21 +1,37 @@
 #!/usr/bin/env bash
-# 新しい Bot イメージと japanese-worker イメージを起動して健康状態を判定し、失敗したら配備前の版へ戻す。
+# 新しい Bot イメージと japanese-worker・media-worker イメージを起動して健康状態を判定し、
+# 失敗したら配備前の版へ戻す。
 # 使用前に docker_cli, compose, run_git 関数、image_env 変数、deploy-bot-health.sh を読み込んでおく。
 
 bot_image_repository='ghcr.io/ciellllllllll/l4discord_bot'
 japanese_worker_image_repository='ghcr.io/ciellllllllll/l4discord_bot-japanese-worker'
+media_worker_image_repository='ghcr.io/ciellllllllll/l4discord_bot-media-worker'
 bot_image_pattern='^ghcr\.io/ciellllllllll/l4discord_bot:[0-9a-f]{40}$'
 japanese_worker_image_pattern='^ghcr\.io/ciellllllllll/l4discord_bot-japanese-worker:[0-9a-f]{40}$'
+media_worker_image_pattern='^ghcr\.io/ciellllllllll/l4discord_bot-media-worker:[0-9a-f]{40}$'
+worker_services=(japanese-worker media-worker)
 
-# .deploy-bot-image.env に、指定したコミットの Bot と japanese-worker のイメージを書く。
-# compose はこのファイルから BOT_IMAGE と JAPANESE_WORKER_IMAGE を読む。
+worker_image_repository() {
+  case "$1" in
+    japanese-worker) printf '%s\n' "$japanese_worker_image_repository" ;;
+    media-worker) printf '%s\n' "$media_worker_image_repository" ;;
+    *)
+      echo "Unknown worker service: $1" >&2
+      return 1
+      ;;
+  esac
+}
+
+# .deploy-bot-image.env に、指定したコミットの Bot と2つのワーカーのイメージを書く。
+# compose はこのファイルから BOT_IMAGE・JAPANESE_WORKER_IMAGE・MEDIA_WORKER_IMAGE を読む。
 # 使用前に image_env 変数を定義しておく。成功なら 0、失敗なら 1 を返す。
 write_release_image_env() {
   local commit=$1
 
-  if ! printf 'BOT_IMAGE=%s\nJAPANESE_WORKER_IMAGE=%s\n' \
+  if ! printf 'BOT_IMAGE=%s\nJAPANESE_WORKER_IMAGE=%s\nMEDIA_WORKER_IMAGE=%s\n' \
     "$bot_image_repository:$commit" \
-    "$japanese_worker_image_repository:$commit" > "$image_env"; then
+    "$japanese_worker_image_repository:$commit" \
+    "$media_worker_image_repository:$commit" > "$image_env"; then
     echo "Failed to write $image_env." >&2
     return 1
   fi
@@ -57,30 +73,38 @@ print_container_logs() {
 }
 
 # 手動で前の版へ戻すときの手順をログに出す。
-# has_japanese_worker は前の版に japanese-worker があるかを表す（true / false / unknown）。
-# false のときは japanese-worker を持たない旧単一 Bot 版への戻し方にし、ワーカーの残骸を片付ける。
+# previous_worker_state は前の版に含まれるワーカーを空白区切りで並べたもの
+# （例: "japanese-worker media-worker"）、無ければ "none"、不明なら "unknown"。
+# none はワーカーを持たない旧単一 Bot 版への戻し方にし、ワーカーの残骸を片付ける。
+# 前の版に media-worker が無い場合も、残った media-worker コンテナを片付ける。
+# unknown は先に Bot だけを起動し、前の版の compose にあるワーカーだけを起動する手順にする。
 print_manual_rollback_instructions() {
   local previous_image=$1
   local previous_commit=$2
   local backup_path=$3
-  local has_japanese_worker=${4:-unknown}
+  local previous_worker_state=${4:-unknown}
   local image_value=${previous_image:-<previous-bot-image>}
-  local worker_image_value
   local commit_value=${previous_commit:-<previous-commit>}
   local backup_value=${backup_path:-/opt/L4_DiscordBot/.deploy-db-backups}
+  local japanese_worker_image_value
+  local media_worker_image_value
 
   if [ -n "$previous_commit" ]; then
-    worker_image_value="$japanese_worker_image_repository:$previous_commit"
+    japanese_worker_image_value="$japanese_worker_image_repository:$previous_commit"
+    media_worker_image_value="$media_worker_image_repository:$previous_commit"
   else
-    worker_image_value='<previous-japanese-worker-image>'
+    japanese_worker_image_value='<previous-japanese-worker-image>'
+    media_worker_image_value='<previous-media-worker-image>'
   fi
-  if [ "$has_japanese_worker" = false ]; then
+  if [ "$previous_worker_state" = none ]; then
     {
       echo 'To restore the previous release manually on the VPS:'
       echo '  cd /opt/L4_DiscordBot'
       echo "  git -c safe.directory=/opt/L4_DiscordBot checkout --force --detach $commit_value"
-      echo "  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker stop"
-      echo "  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker rm -f"
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker stop'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=japanese-worker | xargs -r sudo /usr/bin/docker rm -f'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker stop'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker rm -f'
       echo "  printf 'BOT_IMAGE=%s\\n' '$image_value' > /opt/L4_DiscordBot/.deploy-bot-image.env"
       echo '  chmod 0644 /opt/L4_DiscordBot/.deploy-bot-image.env'
       echo "  sudo /usr/bin/docker pull '$image_value'"
@@ -91,18 +115,61 @@ print_manual_rollback_instructions() {
     } >&2
     return
   fi
+  if [ "$previous_worker_state" = unknown ]; then
+    {
+      echo 'To restore the previous release manually on the VPS:'
+      echo '  cd /opt/L4_DiscordBot'
+      echo "  git -c safe.directory=/opt/L4_DiscordBot checkout --force --detach $commit_value"
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker stop'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker rm -f'
+      echo "  printf 'BOT_IMAGE=%s\\nJAPANESE_WORKER_IMAGE=%s\\nMEDIA_WORKER_IMAGE=%s\\n' '$image_value' '$japanese_worker_image_value' '$media_worker_image_value' > /opt/L4_DiscordBot/.deploy-bot-image.env"
+      echo '  chmod 0644 /opt/L4_DiscordBot/.deploy-bot-image.env'
+      echo "  sudo /usr/bin/docker pull '$image_value'"
+      echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate bot'
+      echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env ps'
+      echo '  sudo /usr/bin/docker logs --tail 200 <bot-container>'
+      echo '  # The previous worker composition is unknown. Start a worker only if the previous compose defines it.'
+      echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env config --services'
+      echo '  if sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env config --services | grep -Fxq japanese-worker; then'
+      echo "    sudo /usr/bin/docker pull '$japanese_worker_image_value'"
+      echo '    sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate japanese-worker'
+      echo '  fi'
+      echo '  if sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env config --services | grep -Fxq media-worker; then'
+      echo "    sudo /usr/bin/docker pull '$media_worker_image_value'"
+      echo '    sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate media-worker'
+      echo '  fi'
+      echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env ps'
+      echo "The database was not rolled back. Pre-deploy database backup: $backup_value"
+    } >&2
+    return
+  fi
+
   {
     echo 'To restore the previous release manually on the VPS:'
     echo '  cd /opt/L4_DiscordBot'
     echo "  git -c safe.directory=/opt/L4_DiscordBot checkout --force --detach $commit_value"
-    echo "  printf 'BOT_IMAGE=%s\\nJAPANESE_WORKER_IMAGE=%s\\n' '$image_value' '$worker_image_value' > /opt/L4_DiscordBot/.deploy-bot-image.env"
+    if ! printf '%s\n' "$previous_worker_state" | grep -Fqw media-worker; then
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker stop'
+      echo '  sudo /usr/bin/docker ps -aq --filter label=com.docker.compose.project=l4discord --filter label=com.docker.compose.service=media-worker | xargs -r sudo /usr/bin/docker rm -f'
+    fi
+    echo "  printf 'BOT_IMAGE=%s\\nJAPANESE_WORKER_IMAGE=%s\\nMEDIA_WORKER_IMAGE=%s\\n' '$image_value' '$japanese_worker_image_value' '$media_worker_image_value' > /opt/L4_DiscordBot/.deploy-bot-image.env"
     echo '  chmod 0644 /opt/L4_DiscordBot/.deploy-bot-image.env'
     echo "  sudo /usr/bin/docker pull '$image_value'"
-    echo "  sudo /usr/bin/docker pull '$worker_image_value'"
-    echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate japanese-worker bot'
+    if printf '%s\n' "$previous_worker_state" | grep -Fqw japanese-worker; then
+      echo "  sudo /usr/bin/docker pull '$japanese_worker_image_value'"
+    fi
+    if printf '%s\n' "$previous_worker_state" | grep -Fqw media-worker; then
+      echo "  sudo /usr/bin/docker pull '$media_worker_image_value'"
+    fi
+    echo "  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env up -d --no-deps --force-recreate $previous_worker_state bot"
     echo '  sudo /usr/bin/docker compose -p l4discord --env-file /etc/l4discord/l4discord-compose.env --env-file /opt/L4_DiscordBot/.deploy-bot-image.env ps'
     echo '  sudo /usr/bin/docker logs --tail 200 <bot-container>'
-    echo '  sudo /usr/bin/docker logs --tail 200 <japanese-worker-container>'
+    if printf '%s\n' "$previous_worker_state" | grep -Fqw japanese-worker; then
+      echo '  sudo /usr/bin/docker logs --tail 200 <japanese-worker-container>'
+    fi
+    if printf '%s\n' "$previous_worker_state" | grep -Fqw media-worker; then
+      echo '  sudo /usr/bin/docker logs --tail 200 <media-worker-container>'
+    fi
     echo "The database was not rolled back. Pre-deploy database backup: $backup_value"
   } >&2
 }
@@ -155,10 +222,13 @@ rollback_bot_deployment() {
   local previous_commit=
   local previous_worker_image=
   local previous_services=
-  local has_japanese_worker=unknown
+  local previous_worker_state=unknown
   local services_known=true
+  local restored_worker_containers=
   local restored_worker_container=
   local restored_bot_container=
+  local container=
+  local service=
 
   if ! printf '%s\n' "$previous_image" | grep -Eq "$bot_image_pattern"; then
     echo "Cannot roll back because the previous bot image is unknown or invalid: '${previous_image}'." >&2
@@ -180,7 +250,7 @@ rollback_bot_deployment() {
     return 1
   fi
 
-  # compose は .deploy-bot-image.env から BOT_IMAGE と JAPANESE_WORKER_IMAGE を読む。
+  # compose は .deploy-bot-image.env から BOT_IMAGE と2つのワーカーイメージを読む。
   # 前のファイルの中身には頼らず、動いている Bot コンテナのイメージを常に書き戻す。
   if ! write_release_image_env "$previous_commit"; then
     print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" unknown
@@ -188,33 +258,37 @@ rollback_bot_deployment() {
   fi
 
   if previous_services=$(compose config --services); then
-    if printf '%s\n' "$previous_services" | grep -Fxq japanese-worker; then
-      has_japanese_worker=true
-    else
-      has_japanese_worker=false
+    previous_worker_state=
+    for service in "${worker_services[@]}"; do
+      if printf '%s\n' "$previous_services" | grep -Fxq "$service"; then
+        previous_worker_state="${previous_worker_state:+$previous_worker_state }$service"
+      fi
+    done
+    if [ -z "$previous_worker_state" ]; then
+      previous_worker_state=none
     fi
   else
     services_known=false
-    has_japanese_worker=unknown
+    previous_worker_state=unknown
     echo 'Failed to read services from the previous compose configuration.' >&2
   fi
 
   # ワーカーの有無や復旧結果に関係なく Bot を先に戻す。
   # Bot の復旧をワーカーの失敗で止めないため、Bot の確認が終わってからワーカーを扱う。
   if ! pull_image_if_missing "$previous_image" 'previous bot'; then
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$has_japanese_worker"
+    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
     return 1
   fi
   if ! compose up -d --no-deps --force-recreate bot; then
     echo 'Failed to start the previous bot container.' >&2
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$has_japanese_worker"
+    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
     return 1
   fi
 
   restored_bot_container=$(compose ps -q bot || true)
   if [ -z "$restored_bot_container" ]; then
     echo 'The previous bot container was not found after rollback.' >&2
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$has_japanese_worker"
+    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
     return 1
   fi
   if ! wait_for_restored_bot "$restored_bot_container" "$previous_image"; then
@@ -223,48 +297,51 @@ rollback_bot_deployment() {
       echo 'Failed to show compose status after rollback.' >&2
     fi
     print_container_logs "$restored_bot_container"
-    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$has_japanese_worker"
+    print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
     return 1
   fi
 
   if [ "$services_known" != true ]; then
-    echo 'Could not determine whether the previous release includes japanese-worker; handle japanese-worker manually.' >&2
+    echo 'Could not determine which workers the previous release includes; handle workers manually.' >&2
     print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" unknown
     return 1
   fi
 
-  if [ "$has_japanese_worker" = true ]; then
-    previous_worker_image="$japanese_worker_image_repository:$previous_commit"
-    if ! pull_image_if_missing "$previous_worker_image" 'previous japanese-worker'; then
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" true
-      return 1
-    fi
-    if ! compose up -d --no-deps --force-recreate japanese-worker; then
-      echo 'Failed to start the previous japanese-worker container.' >&2
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" true
-      return 1
-    fi
+  for service in "${worker_services[@]}"; do
+    if printf '%s\n' "$previous_services" | grep -Fxq "$service"; then
+      previous_worker_image="$(worker_image_repository "$service"):$previous_commit"
+      if ! pull_image_if_missing "$previous_worker_image" "previous $service"; then
+        print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
+        return 1
+      fi
+      if ! compose up -d --no-deps --force-recreate "$service"; then
+        echo "Failed to start the previous $service container." >&2
+        print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
+        return 1
+      fi
 
-    restored_worker_container=$(compose ps -q japanese-worker || true)
-    if [ -z "$restored_worker_container" ]; then
-      echo 'The previous japanese-worker container was not found after rollback.' >&2
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" true
-      return 1
+      restored_worker_container=$(compose ps -q "$service" || true)
+      if [ -z "$restored_worker_container" ]; then
+        echo "The previous $service container was not found after rollback." >&2
+        print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
+        return 1
+      fi
+      if ! wait_for_restored_service "$service" "$restored_worker_container" "$previous_worker_image"; then
+        echo "The previous $service container did not pass the running check after rollback." >&2
+        print_container_logs "$restored_worker_container"
+        print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
+        return 1
+      fi
+      restored_worker_containers="${restored_worker_containers:+$restored_worker_containers }$restored_worker_container"
+    else
+      # 前の版がこのワーカーを持たない場合は、残っているコンテナを片付ける。
+      if ! stop_service_containers "$service"; then
+        echo "Failed to stop and remove existing $service containers." >&2
+        print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" "$previous_worker_state"
+        return 1
+      fi
     fi
-    if ! wait_for_restored_service japanese-worker "$restored_worker_container" "$previous_worker_image"; then
-      echo 'The previous japanese-worker container did not pass the running check after rollback.' >&2
-      print_container_logs "$restored_worker_container"
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" true
-      return 1
-    fi
-  else
-    # 前の版が japanese-worker を持たない場合は、残っているワーカーを片付ける。
-    if ! stop_service_containers japanese-worker; then
-      echo 'Failed to stop and remove existing japanese-worker containers.' >&2
-      print_manual_rollback_instructions "$previous_image" "$previous_commit" "$backup_path" false
-      return 1
-    fi
-  fi
+  done
 
   if ! compose ps; then
     echo 'Failed to show compose status after rollback.' >&2
@@ -272,42 +349,56 @@ rollback_bot_deployment() {
   if [ -n "$restored_bot_container" ]; then
     print_container_logs "$restored_bot_container"
   fi
-  if [ -n "$restored_worker_container" ]; then
-    print_container_logs "$restored_worker_container"
-  fi
+  for container in $restored_worker_containers; do
+    print_container_logs "$container"
+  done
   echo "Rolled back the bot to image $previous_image (commit $previous_commit)." >&2
   return 0
 }
 
-# 新しい japanese-worker と Bot を起動して判定する。失敗したら両方とも前の版へ戻し、成否に関係なく失敗を返す。
-# 引数: 新しい Bot イメージ, 新しい japanese-worker イメージ, 前の Bot イメージ, 配備前 DB バックアップの場所
+# 新しい japanese-worker・media-worker と Bot を起動して判定する。
+# 失敗したら3つとも前の版へ戻し、成否に関係なく失敗を返す。
+# 引数: 新しい Bot イメージ, 新しい japanese-worker イメージ, 新しい media-worker イメージ,
+#       前の Bot イメージ, 配備前 DB バックアップの場所
 # 成功なら 0、失敗（戻せた場合も含む）なら 1 を返す。
 deploy_bot_release() {
   local new_bot_image=$1
-  local new_worker_image=$2
-  local previous_bot_image=$3
-  local backup_path=$4
+  local new_japanese_worker_image=$2
+  local new_media_worker_image=$3
+  local previous_bot_image=$4
+  local backup_path=$5
   local bot_container=
-  local worker_container=
+  local japanese_worker_container=
+  local media_worker_container=
+  local container=
   local deployment_ok=false
 
-  if ! printf '%s\n' "$new_worker_image" | grep -Eq "$japanese_worker_image_pattern"; then
-    echo "Cannot deploy because the japanese-worker image is invalid: '${new_worker_image}'." >&2
+  if ! printf '%s\n' "$new_japanese_worker_image" | grep -Eq "$japanese_worker_image_pattern"; then
+    echo "Cannot deploy because the japanese-worker image is invalid: '${new_japanese_worker_image}'." >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$new_media_worker_image" | grep -Eq "$media_worker_image_pattern"; then
+    echo "Cannot deploy because the media-worker image is invalid: '${new_media_worker_image}'." >&2
     return 1
   fi
 
-  if ! compose up -d --no-deps --force-recreate japanese-worker bot; then
+  if ! compose up -d --no-deps --force-recreate japanese-worker media-worker bot; then
     echo 'compose up failed for the new release images.' >&2
   else
-    worker_container=$(compose ps -q japanese-worker || true)
+    japanese_worker_container=$(compose ps -q japanese-worker || true)
+    media_worker_container=$(compose ps -q media-worker || true)
     bot_container=$(compose ps -q bot || true)
-    if [ -z "$worker_container" ]; then
+    if [ -z "$japanese_worker_container" ]; then
       echo 'japanese-worker container was not found after compose up.' >&2
+    elif [ -z "$media_worker_container" ]; then
+      echo 'media-worker container was not found after compose up.' >&2
     elif [ -z "$bot_container" ]; then
       echo 'Bot container was not found after compose up.' >&2
-    elif wait_for_service_healthy japanese-worker "$worker_container" "$new_worker_image"; then
-      if wait_for_service_healthy Bot "$bot_container" "$new_bot_image"; then
-        deployment_ok=true
+    elif wait_for_service_healthy japanese-worker "$japanese_worker_container" "$new_japanese_worker_image"; then
+      if wait_for_service_healthy media-worker "$media_worker_container" "$new_media_worker_image"; then
+        if wait_for_service_healthy Bot "$bot_container" "$new_bot_image"; then
+          deployment_ok=true
+        fi
       fi
     fi
   fi
@@ -315,12 +406,11 @@ deploy_bot_release() {
   if ! compose ps; then
     echo 'Failed to show compose status after deployment.' >&2
   fi
-  if [ -n "$worker_container" ]; then
-    print_container_logs "$worker_container"
-  fi
-  if [ -n "$bot_container" ]; then
-    print_container_logs "$bot_container"
-  fi
+  for container in "$japanese_worker_container" "$media_worker_container" "$bot_container"; do
+    if [ -n "$container" ]; then
+      print_container_logs "$container"
+    fi
+  done
 
   if [ "$deployment_ok" = true ]; then
     return 0

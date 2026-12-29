@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { ComponentType } from "discord.js";
 import { cacheYouTubeVideoForPost, saveYouTubeVideoCacheReferenceForPost } from "./youtubeVideoCacheService.js";
 import { YouTubeVideoCacheReferenceRecoveryError } from "./youtubeVideoCacheMaintenance.js";
-import { persistYouTubeVideo } from "./youtubeWatcherVideoStore.js";
 
 const input = {
   videoId: "video-1",
@@ -13,7 +12,6 @@ const callOrder: string[] = [];
 const cached = await cacheYouTubeVideoForPost({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
     ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
@@ -57,16 +55,10 @@ assert.deepEqual(callOrder, [
   "lock:end",
 ]);
 
-let cacheResolverCalls = 0;
-let cachePersistReceivedResolver = false;
-const cacheResolver = async () => {
-  cacheResolverCalls += 1;
-  return { status: "ok" as const, mediaUrl: "https://rr.example.googlevideo.com/shared.mp4" };
-};
-const sharedCacheMedia = await cacheYouTubeVideoForPost({
+let extraResolverCalls = 0;
+const persistedGoogleUrlMedia = await cacheYouTubeVideoForPost({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
     ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
@@ -76,26 +68,20 @@ const sharedCacheMedia = await cacheYouTubeVideoForPost({
   log: { warn: () => undefined },
 } as never, input, {
   repo: { withVideoCacheLock: async <T>(run: (repo: unknown) => Promise<T>): Promise<T> => run({} as never) },
-  persistVideo: async (
-    candidate: Parameters<typeof persistYouTubeVideo>[0],
-    options: Parameters<typeof persistYouTubeVideo>[1],
-  ) => {
-    cachePersistReceivedResolver = typeof options.mediaResolver === "function";
-    const resolved = await options.mediaResolver!(candidate.videoUrl, {
-      timeoutMs: options.timeoutMs,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
-    return resolved.status === "ok"
-      ? { status: "fallback", reason: "download_error", googleVideoUrl: resolved.mediaUrl, evictedVideoIds: [] }
-      : { status: "fallback", reason: resolved.reason, evictedVideoIds: [] };
+  persistVideo: async () => ({
+    status: "fallback",
+    reason: "download_error",
+    googleVideoUrl: "https://rr.example.googlevideo.com/shared.mp4",
+    evictedVideoIds: [],
+  }),
+  resolveMedia: async () => {
+    extraResolverCalls += 1;
+    return { status: "fallback", reason: "unused" };
   },
-  mediaResolver: cacheResolver,
-  resolveMedia: cacheResolver,
   maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
 } as never);
-assert.equal(cachePersistReceivedResolver, true);
-assert.equal(cacheResolverCalls, 1);
-assert.deepEqual(sharedCacheMedia, {
+assert.equal(extraResolverCalls, 0);
+assert.deepEqual(persistedGoogleUrlMedia, {
   mediaMode: "google",
   mediaUrl: "https://rr.example.googlevideo.com/shared.mp4",
   lastError: "download_error",
@@ -105,7 +91,6 @@ const limitedResolverMaxBytes: number[] = [];
 const limitedCacheMedia = await cacheYouTubeVideoForPost({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
     ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
@@ -115,22 +100,12 @@ const limitedCacheMedia = await cacheYouTubeVideoForPost({
   log: { warn: () => undefined },
 } as never, input, {
   repo: { withVideoCacheLock: async <T>(run: (repo: unknown) => Promise<T>): Promise<T> => run({} as never) },
-  persistVideo: async (
-    candidate: Parameters<typeof persistYouTubeVideo>[0],
-    options: Parameters<typeof persistYouTubeVideo>[1],
-  ) => {
-    const resolved = await options.mediaResolver!(candidate.videoUrl, {
-      timeoutMs: options.timeoutMs,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
-    assert.equal(resolved.status, "ok");
-    return {
-      status: "fallback",
-      reason: "download_error",
-      googleVideoUrl: resolved.mediaUrl,
-      evictedVideoIds: [],
-    };
-  },
+  persistVideo: async () => ({
+    status: "fallback",
+    reason: "download_error",
+    googleVideoUrl: "https://rr.example.googlevideo.com/oversized.mp4",
+    evictedVideoIds: [],
+  }),
   mediaResolver: async (_url: string, options: { maxBytes?: number } = {}) => {
     limitedResolverMaxBytes.push(options?.maxBytes ?? -1);
     return {
@@ -143,88 +118,59 @@ const limitedCacheMedia = await cacheYouTubeVideoForPost({
   attachmentSizeLimitBytes: 1_024,
   maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
 } as never);
-assert.deepEqual(limitedResolverMaxBytes, [Number.MAX_SAFE_INTEGER, 1_024]);
+assert.deepEqual(limitedResolverMaxBytes, [1_024]);
 assert.deepEqual(limitedCacheMedia, {
   mediaMode: "google",
   mediaUrl: "https://rr.example.googlevideo.com/limited.mp4",
   lastError: "download_error",
 });
 
-let notificationResolverCalls = 0;
-const notificationCachedMedia = await cacheYouTubeVideoForPost({
+let unavailableExistsEdits = 0;
+let unavailableExistsResolveCalls = 0;
+let unavailableExistsMediaMode = "";
+const unavailableExistsMedia = await saveYouTubeVideoCacheReferenceForPost({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
-    ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
-    ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
-    ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
-    ADHD_VIDEO_RETENTION_DAYS: 7,
-    YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
-  },
-  log: { warn: () => undefined },
-} as never, input, {
-  repo: { withVideoCacheLock: async <T>(run: (repo: unknown) => Promise<T>): Promise<T> => run({} as never) },
-  persistVideo: async (
-    candidate: Parameters<typeof persistYouTubeVideo>[0],
-    options: Parameters<typeof persistYouTubeVideo>[1],
-  ) => {
-    const resolved = await options.mediaResolver!(candidate.videoUrl, {
-      timeoutMs: options.timeoutMs,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
-    assert.equal(resolved.status, "ok");
-    return {
-      status: "cached",
-      mediaUrl: "https://media.example/adhd/video-1.mp4",
-      evictedVideoIds: [],
-    };
-  },
-  mediaResolver: async () => {
-    notificationResolverCalls += 1;
-    return notificationResolverCalls === 1
-      ? { status: "fallback", reason: "temporary" }
-      : { status: "ok", mediaUrl: "https://rr.example.googlevideo.com/notification.mp4" };
-  },
-  maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
-} as never);
-let notificationUpserts = 0;
-const notificationFinalMedia = await saveYouTubeVideoCacheReferenceForPost({
-  config: {
-    BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
   log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
-  upsertVideoCacheReference: async () => {
-    notificationUpserts += 1;
-    if (notificationUpserts === 1) throw new Error("database unavailable");
+  upsertVideoCacheReference: async (reference: { mediaMode: string }) => {
+    unavailableExistsMediaMode = reference.mediaMode;
   },
 } as never, { guildId: "guild-1", channelId: "channel-1" }, input, {
   message: {
-    id: "message-notification-resolution-share",
+    id: "message-vps-exists-unavailable",
     components: [{ toJSON: () => ({ type: ComponentType.Container, components: [] }) }],
-    edit: async () => undefined,
+    edit: async () => { unavailableExistsEdits += 1; },
   },
-  media: notificationCachedMedia,
+  media: {
+    mediaMode: "vps",
+    mediaUrl: "https://media.example/adhd/video-1.mp4",
+    lastError: null,
+  },
 }, {
-  videoExists: async () => false,
-  resolveMedia: async () => { throw new Error("cache resolution must be shared"); },
+  videoExists: async () => ({ status: "unavailable" }),
+  resolveMedia: async () => {
+    unavailableExistsResolveCalls += 1;
+    return { status: "fallback", reason: "unused" };
+  },
 });
-assert.equal(notificationResolverCalls, 2);
-assert.deepEqual(notificationFinalMedia, {
-  mediaMode: "google",
-  mediaUrl: "https://rr.example.googlevideo.com/notification.mp4",
-  lastError: "reference_save_error",
+assert.deepEqual(unavailableExistsMedia, {
+  mediaMode: "vps",
+  mediaUrl: "https://media.example/adhd/video-1.mp4",
+  lastError: null,
 });
+assert.equal(unavailableExistsEdits, 0);
+assert.equal(unavailableExistsResolveCalls, 0);
+assert.equal(unavailableExistsMediaMode, "vps");
 
 let rejectedCacheResolverCalls = 0;
 const rejectedCacheMedia = await cacheYouTubeVideoForPost({
   config: {
     BOT_PROFILE: "production",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     ADHD_VIDEO_MIN_FREE_BYTES: 1_000,
     ADHD_VIDEO_CACHE_MAX_BYTES: 2_000,
@@ -234,16 +180,11 @@ const rejectedCacheMedia = await cacheYouTubeVideoForPost({
   log: { warn: () => undefined },
 } as never, input, {
   repo: { withVideoCacheLock: async <T>(run: (repo: unknown) => Promise<T>): Promise<T> => run({} as never) },
-  persistVideo: async (
-    candidate: Parameters<typeof persistYouTubeVideo>[0],
-    options: Parameters<typeof persistYouTubeVideo>[1],
-  ) => {
-    await options.mediaResolver!(candidate.videoUrl, {
-      timeoutMs: options.timeoutMs,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
-    throw new Error("unreachable");
-  },
+  persistVideo: async () => ({
+    status: "fallback",
+    reason: "download_error",
+    evictedVideoIds: [],
+  }),
   mediaResolver: async () => {
     rejectedCacheResolverCalls += 1;
     throw new Error("resolver unavailable");
@@ -251,12 +192,11 @@ const rejectedCacheMedia = await cacheYouTubeVideoForPost({
   maintenance: { fallbackVideos: async () => undefined, restoreCachedVideo: async () => undefined },
 } as never);
 assert.equal(rejectedCacheResolverCalls, 2);
-assert.deepEqual(rejectedCacheMedia, { mediaMode: "none", lastError: "googlevideo_pending:inner_tube_error" });
+assert.deepEqual(rejectedCacheMedia, { mediaMode: "none", lastError: "googlevideo_pending:media_worker_unavailable" });
 
 const referenceOrder: string[] = [];
 const missingVpsMedia = await saveYouTubeVideoCacheReferenceForPost({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
@@ -278,7 +218,7 @@ const missingVpsMedia = await saveYouTubeVideoCacheReferenceForPost({
   },
   media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
 }, {
-  videoExists: async () => { referenceOrder.push("exists:false"); return false; },
+  videoExists: async () => { referenceOrder.push("exists:false"); return { status: "ok", exists: false }; },
   resolveMedia: async () => { referenceOrder.push("resolve"); return { status: "ok", mediaUrl: "https://rr.example.googlevideo.com/video.mp4" }; },
 });
 assert.deepEqual(missingVpsMedia, {
@@ -292,7 +232,6 @@ assert.deepEqual(referenceOrder, [
 
 const missingVpsPendingMedia = await saveYouTubeVideoCacheReferenceForPost({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
@@ -308,7 +247,7 @@ const missingVpsPendingMedia = await saveYouTubeVideoCacheReferenceForPost({
   },
   media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
 }, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 assert.deepEqual(missingVpsPendingMedia, {
@@ -320,7 +259,6 @@ let missingVpsResolveCalls = 0;
 let missingVpsUpsertCalls = 0;
 await saveYouTubeVideoCacheReferenceForPost({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
@@ -339,7 +277,7 @@ await saveYouTubeVideoCacheReferenceForPost({
   },
   media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
 }, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => {
     missingVpsResolveCalls += 1;
     return { status: "fallback", reason: "unavailable" };
@@ -352,7 +290,6 @@ let referenceSaveAttempts = 0;
 let referenceSaveFallbackEdit: unknown;
 const referenceSaveFallback = await saveYouTubeVideoCacheReferenceForPost({
   config: {
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
   log: { warn: () => undefined },
@@ -377,7 +314,7 @@ const referenceSaveFallback = await saveYouTubeVideoCacheReferenceForPost({
   },
   media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
 }, {
-  videoExists: async () => true,
+  videoExists: async () => ({ status: "ok", exists: true }),
   resolveMedia: async () => ({ status: "fallback", reason: "unavailable" }),
 });
 assert.deepEqual(referenceSaveFallback, { mediaMode: "none", lastError: "googlevideo_pending:unavailable" });
@@ -389,7 +326,7 @@ assert.equal(referenceSaveFallbackJson.includes("https://media.example/video-1.m
 let pendingReferenceResolverCalls = 0;
 let pendingReferenceUpserts = 0;
 const pendingReferenceMedia = await saveYouTubeVideoCacheReferenceForPost({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 },
   log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
@@ -406,7 +343,7 @@ const pendingReferenceMedia = await saveYouTubeVideoCacheReferenceForPost({
   },
   media: { mediaMode: "none", lastError: "googlevideo_pending:timeout" },
 }, {
-  videoExists: async () => false,
+  videoExists: async () => ({ status: "ok", exists: false }),
   resolveMedia: async () => { pendingReferenceResolverCalls += 1; return { status: "fallback", reason: "unused" }; },
 });
 assert.equal(pendingReferenceResolverCalls, 0);
@@ -416,7 +353,6 @@ let debugSavedMedia: unknown;
 const debugReferenceMedia = await saveYouTubeVideoCacheReferenceForPost({
   config: {
     BOT_PROFILE: "debug",
-    ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
     ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
     YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
   },
@@ -441,7 +377,7 @@ assert.deepEqual(debugReferenceMedia, { mediaMode: "none", lastError: "googlevid
 let outerReferenceUpserts = 0;
 let lockedReferenceUpserts = 0;
 await saveYouTubeVideoCacheReferenceForPost({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: (lockedRepo: unknown) => Promise<T>): Promise<T> => run({
     upsertVideoCacheReference: async () => { lockedReferenceUpserts += 1; },
@@ -455,7 +391,7 @@ await saveYouTubeVideoCacheReferenceForPost({
     edit: async () => undefined,
   },
   media: { mediaMode: "none", lastError: "cache_persist_error" },
-}, { videoExists: async () => false });
+}, { videoExists: async () => ({ status: "ok", exists: false }) });
 assert.equal(outerReferenceUpserts, 0);
 assert.equal(lockedReferenceUpserts, 1);
 
@@ -466,7 +402,6 @@ for (const media of [
   const promotionOrder: string[] = [];
   const promoted = await saveYouTubeVideoCacheReferenceForPost({
     config: {
-      ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
       ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
       YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
     },
@@ -490,7 +425,7 @@ for (const media of [
     },
     media,
   }, {
-    videoExists: async () => { promotionOrder.push("exists:true"); return true; },
+    videoExists: async () => { promotionOrder.push("exists:true"); return { status: "ok", exists: true }; },
   });
   assert.deepEqual(promoted, {
     mediaMode: "vps",
@@ -510,7 +445,6 @@ let deletedPromotionUpserts = 0;
 await assert.rejects(
   () => saveYouTubeVideoCacheReferenceForPost({
     config: {
-      ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos",
       ADHD_VIDEO_PUBLIC_BASE_URL: "https://media.example/adhd/",
       YOUTUBE_REQUEST_TIMEOUT_MS: 3_000,
     },
@@ -526,7 +460,7 @@ await assert.rejects(
       edit: async () => { throw { code: 10008 }; },
     },
     media: { mediaMode: "google", mediaUrl: "https://rr.example.googlevideo.com/original.mp4", lastError: null },
-  }, { videoExists: async () => true }),
+  }, { videoExists: async () => ({ status: "ok", exists: true }) }),
   (error: unknown) => error instanceof YouTubeVideoCacheReferenceRecoveryError && error.messageDeleted,
 );
 assert.equal(deletedPromotionUpserts, 0);
@@ -534,7 +468,7 @@ assert.equal(deletedPromotionUpserts, 0);
 let deletedFallbackUpserts = 0;
 await assert.rejects(
   () => saveYouTubeVideoCacheReferenceForPost({
-    config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+    config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
   } as never, {
     withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
     upsertVideoCacheReference: async () => { deletedFallbackUpserts += 1; },
@@ -547,7 +481,7 @@ await assert.rejects(
     },
     media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
   }, {
-    videoExists: async () => false,
+    videoExists: async () => ({ status: "ok", exists: false }),
     resolveMedia: async () => ({ status: "ok", mediaUrl: "https://rr.example.googlevideo.com/fallback.mp4" }),
   }),
   (error: unknown) => error instanceof YouTubeVideoCacheReferenceRecoveryError && error.messageDeleted,
@@ -555,7 +489,7 @@ await assert.rejects(
 assert.equal(deletedFallbackUpserts, 0);
 
 const missingEditFailure = await saveYouTubeVideoCacheReferenceForPost({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
   upsertVideoCacheReference: async () => undefined,
@@ -566,13 +500,13 @@ const missingEditFailure = await saveYouTubeVideoCacheReferenceForPost({
     edit: async () => { throw new Error("discord unavailable"); },
   },
   media: { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null },
-}, { videoExists: async () => false, resolveMedia: async () => ({ status: "fallback", reason: "unused" }) });
+}, { videoExists: async () => ({ status: "ok", exists: false }), resolveMedia: async () => ({ status: "fallback", reason: "unused" }) });
 assert.deepEqual(missingEditFailure, { mediaMode: "vps", mediaUrl: "https://media.example/video-1.mp4", lastError: null });
 
 let existingGoogleResolverCalls = 0;
 let existingGoogleUpserts = 0;
 const existingGoogle = await saveYouTubeVideoCacheReferenceForPost({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 },
   log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
@@ -592,7 +526,7 @@ assert.equal(existingGoogle.mediaUrl, "https://rr.example.googlevideo.com/existi
 
 let googleUpserts = 0;
 await saveYouTubeVideoCacheReferenceForPost({
-  config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+  config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
 } as never, {
   withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
   upsertVideoCacheReference: async () => { googleUpserts += 1; if (googleUpserts === 1) throw new Error("first failure"); },
@@ -605,7 +539,7 @@ assert.equal(googleUpserts, 2);
 
 await assert.rejects(
   () => saveYouTubeVideoCacheReferenceForPost({
-    config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+    config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
   } as never, {
     withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
     upsertVideoCacheReference: async () => { throw new Error("database unavailable"); },
@@ -622,7 +556,7 @@ await assert.rejects(
 
 await assert.rejects(
   () => saveYouTubeVideoCacheReferenceForPost({
-    config: { ADHD_VIDEO_FILES_DIR: "C:\\adhd-videos", YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
+    config: { YOUTUBE_REQUEST_TIMEOUT_MS: 3_000 }, log: { warn: () => undefined },
   } as never, {
     withVideoCacheLock: async <T>(run: () => Promise<T>): Promise<T> => run(),
     upsertVideoCacheReference: async () => { throw new Error("database unavailable"); }, updateVideoCacheReferenceMedia: async () => undefined,

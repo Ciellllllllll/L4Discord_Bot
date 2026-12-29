@@ -38,6 +38,31 @@ services:
       retries: 3
       start_period: 15s
 
+  media-worker:
+    image: "${MEDIA_WORKER_IMAGE:?MEDIA_WORKER_IMAGE is required}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    cpus: 1.0
+    mem_limit: 1280m
+    memswap_limit: 1280m
+    pids_limit: 64
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=512m
+    volumes:
+      - "${BOT_DATA_DIR:-./data/production}/adhd-videos:/data/adhd-videos"
+    networks:
+      - media-net
+    healthcheck:
+      test: ["CMD", "node", "dist/index.js", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
   bot:
     image: "${BOT_IMAGE:?BOT_IMAGE is required}"
     init: true
@@ -52,11 +77,12 @@ services:
       PRODUCTION_MESSAGE_ATTACHMENT_FILES_DIR: data/production/message_log_attachments
       PRODUCTION_USER_PROMPT_DIR: data/production/AI/prompt/user
       PRODUCTION_COLD_LAUGH_STORE_PATH: data/production/server/json/cold_laugh_counts.json
-      PRODUCTION_ADHD_VIDEO_FILES_DIR: data/production/adhd-videos
       JAPANESE_WORKER_URL: http://japanese-worker:8787
       PRODUCTION_JAPANESE_WORKER_URL: http://japanese-worker:8787
       JAPANESE_WORKER_ENABLED: "${JAPANESE_WORKER_ENABLED:-1}"
       PRODUCTION_JAPANESE_WORKER_ENABLED: "${PRODUCTION_JAPANESE_WORKER_ENABLED:-1}"
+      MEDIA_WORKER_URL: http://media-worker:8788
+      PRODUCTION_MEDIA_WORKER_URL: http://media-worker:8788
       POSTGRES_PASSWORD: ""
     depends_on:
       postgres:
@@ -64,10 +90,13 @@ services:
     networks:
       - default
       - japanese-net
+      - media-net
     # 生存ファイル（os.tmpdir()/l4-bot-health）が 60 秒以内に更新されたかを確認する。
     # 値は src/bot/healthMonitor.ts の HEALTH_CHECK_INTERVAL_MS（15秒ごとに更新）と
     # HEALTH_MAX_AGE_MS（60秒）に対応する。片方を変えるときは両方合わせる。
-    # start_period は日本語ワーカーの起動待ちとパネルの再同期に 1 分以上かかる場合を考慮して余裕を持たせる。
+    # start_period は、ローカル Docker で3回測った起動時間（コンテナ開始から DB 初期化〜ログイン到達まで
+    # 最大 0.84 秒、プロセス終了まで最大 1.12 秒）に、本番の Discord 接続・パネル再同期・
+    # 別ホストでの migration 時間の余裕を足して 120 秒にする（旧 300 秒は日本語ワーカーの起動待ちを含んでいた）。
     healthcheck:
       test:
         - CMD
@@ -86,7 +115,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 300s
+      start_period: 120s
     volumes:
       - "${BOT_DATA_DIR:-./data/production}:/app/data/production"
       - "${BOT_LEGACY_ATTACHMENT_DATA_DIR:-./data/message_log_attachments}:/app/data/message_log_attachments:ro"
@@ -129,3 +158,4 @@ volumes:
 networks:
   japanese-net:
     internal: true
+  media-net: {}
