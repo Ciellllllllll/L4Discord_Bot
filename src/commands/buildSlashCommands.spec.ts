@@ -83,6 +83,23 @@ async function run(): Promise<void> {
   assert.ok(show);
   assert.equal(show.default_member_permissions, PermissionFlagsBits.Administrator.toString());
   assert.deepEqual(show.options?.map((option) => option.name), ["year"]);
+
+  const moduleCommand = {
+    name: "module_command",
+    description: "module command",
+    type: ApplicationCommandType.ChatInput,
+  };
+  const combined = buildSlashCommands("production", [moduleCommand]);
+  assert.equal(combined.at(-1)?.name, "module_command");
+  assert.equal(combined.length, buildSlashCommands("production").length + 1);
+  assert.throws(
+    () => buildSlashCommands("production", [{ ...moduleCommand, name: "q" }]),
+    /q/,
+  );
+  assert.throws(
+    () => buildSlashCommands("production", [moduleCommand, moduleCommand]),
+    /module_command/,
+  );
 }
 
 void run()

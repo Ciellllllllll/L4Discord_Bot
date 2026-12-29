@@ -36,11 +36,28 @@ async function emitMessage(
     failGuildSettings?: boolean;
     failMessageLogPool?: boolean;
     failStampTracking?: boolean;
+    ticketDb?: unknown;
+    adminRoleId?: string;
+    authorId?: string;
+    member?: unknown;
+    channelIsThread?: boolean;
+    channelIsTextBased?: boolean;
+    features?: {
+      dispatchMessageStage(stage: string, message: unknown, context?: { isEdit: boolean }): Promise<boolean>;
+    };
   },
-): Promise<{ deleted: number; pacchiSql: string[]; errors: unknown[] }> {
+): Promise<{
+  deleted: number;
+  pacchiSql: string[];
+  errors: unknown[];
+  replies: string[];
+  channelSends: string[];
+}> {
   const client = new EventEmitter();
   const pacchiSql: string[] = [];
   const errors: unknown[] = [];
+  const replies: string[] = [];
+  const channelSends: string[] = [];
   let deleted = 0;
   const pool = {
     query: async (sql: string) => {
@@ -90,7 +107,7 @@ async function emitMessage(
   };
   const ctx = {
     client,
-    config: { GUILD_ID },
+    config: { GUILD_ID, ADMIN_ROLE_ID: settings.adminRoleId ?? "" },
     log: {
       debug: () => undefined,
       info: () => undefined,
@@ -99,11 +116,16 @@ async function emitMessage(
     },
     db,
     automodDb: fakeDb(settings.automod ? { data: settings.automod } : undefined),
-    ticketDb: fakeDb(),
+    ticketDb: settings.ticketDb ?? fakeDb(),
     mainPgPool: pool,
     messageLogPgPool: messageLogPool,
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
+    features: settings.features ?? {
+      async dispatchMessageStage() {
+        return false;
+      },
+    },
   };
   const lifecycle = { isClosed: () => false, shutdown: async () => undefined };
 
@@ -114,9 +136,23 @@ async function emitMessage(
     guildId: GUILD_ID,
     channelId: "200000000000000001",
     guild: { id: GUILD_ID, members: { me: { permissionsIn: () => botPermissions } } },
-    author: { id: "400000000000000001", bot: false, tag: "user", toString: () => "@user" },
-    member: { permissions: { has: () => false }, moderatable: false },
-    channel: { id: "200000000000000001", isThread: () => false, isTextBased: () => false },
+    author: {
+      id: settings.authorId ?? "400000000000000001",
+      bot: false,
+      tag: "user",
+      toString: () => "@user",
+    },
+    member: settings.member ?? { permissions: { has: () => false }, moderatable: false },
+    channel: {
+      id: "200000000000000001",
+      isThread: () => settings.channelIsThread ?? false,
+      isTextBased: () => settings.channelIsTextBased ?? false,
+      isDMBased: () => false,
+      send: async (payload: { content?: string }) => {
+        channelSends.push(payload.content ?? "");
+        return null;
+      },
+    },
     attachments: new Map(),
     stickers: new Map(),
     embeds: [],
@@ -124,6 +160,9 @@ async function emitMessage(
     createdAt: new Date("2026-01-01T00:00:00.000Z"),
     delete: async () => {
       deleted += 1;
+    },
+    reply: async (payload: string | { content?: string }) => {
+      replies.push(typeof payload === "string" ? payload : payload.content ?? "");
     },
   };
 
@@ -133,7 +172,7 @@ async function emitMessage(
   } finally {
     await handle.shutdown();
   }
-  return { deleted, pacchiSql, errors };
+  return { deleted, pacchiSql, errors, replies, channelSends };
 }
 
 test("messageCreate deletes blocked invites before any auto reply can handle the message", async () => {
@@ -164,6 +203,247 @@ test("messageCreate still passes allowed messages to auto replies", async () => 
 
   assert.equal(result.deleted, 0);
   assert.equal(result.pacchiSql.length > 0, true);
+});
+
+test("messageCreate applies spam detection because moderation runs with isEdit false", async () => {
+  const spamSettings = {
+    authorId: "400000000000000099",
+    automod: {
+      enabled: true,
+      inviteBlock: false,
+      spamBlock: true,
+      spamThreshold: 2,
+      spamWindowSec: 60,
+      modlogChannelId: "",
+    },
+  };
+
+  const first = await emitMessage("連投テスト", spamSettings);
+  const second = await emitMessage("連投テスト", spamSettings);
+
+  assert.equal(first.deleted, 0);
+  assert.deepEqual(second.errors, []);
+  assert.equal(second.deleted, 1);
+  assert.deepEqual(second.pacchiSql, []);
+});
+
+test("messageCreate dispatches feature message stages in record, moderation, and reply order", async () => {
+  const stages: Array<{ stage: string; isEdit: boolean | undefined }> = [];
+  await emitMessage("ぱっちぃ こんにちは", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    features: {
+      async dispatchMessageStage(stage, _message, context) {
+        stages.push({ stage, isEdit: context?.isEdit });
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(stages, [
+    { stage: "record", isEdit: undefined },
+    { stage: "moderation", isEdit: false },
+    { stage: "reply", isEdit: undefined },
+  ]);
+});
+
+test("messageCreate does not run the feature reply stage for a prefix command", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("!setup", {
+    automod: { enabled: false },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation"]);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test("messageCreate stops before the reply stage when AutoModeration deletes a blocked invite", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ https://discord.gg/example", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(result.pacchiSql, []);
+  assert.deepEqual(stages, ["record", "moderation"]);
+});
+
+test("messageCreate stops before later replies when a feature handles the reply stage", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ こんにちは", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return stage === "reply";
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation", "reply"]);
+  assert.deepEqual(result.pacchiSql, []);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test("messageCreate does not call the Zig auto reply when a feature handles the reply stage", async () => {
+  const handled = await emitMessage("zig", {
+    automod: { enabled: false },
+    channelIsTextBased: true,
+    features: {
+      async dispatchMessageStage(stage) {
+        return stage === "reply";
+      },
+    },
+  });
+  assert.deepEqual(handled.channelSends, []);
+
+  const unhandled = await emitMessage("zig", {
+    automod: { enabled: false },
+    channelIsTextBased: true,
+    features: {
+      async dispatchMessageStage() {
+        return false;
+      },
+    },
+  });
+  assert.equal(unhandled.channelSends.length, 1);
+  assert.match(unhandled.channelSends[0] ?? "", /zig/);
+});
+
+test("messageCreate stops before the reply stage when feature moderation throws", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ こんにちは", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        if (stage === "moderation") {
+          throw new Error("moderation failed");
+        }
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation"]);
+  assert.equal(result.errors.length, 1);
+  assert.deepEqual(result.pacchiSql, []);
+});
+
+test("messageCreate still deletes a blocked invite with AutoModeration when feature moderation throws", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ https://discord.gg/example", {
+    automod: { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        if (stage === "moderation") {
+          throw new Error("moderation failed");
+        }
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation"]);
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(result.pacchiSql, []);
+  assert.deepEqual(result.errors, []);
+});
+
+test("messageCreate still deletes an emoji-filtered message with the emoji guard when feature moderation throws", async () => {
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ 😀", {
+    automod: { enabled: false },
+    guild: { emoji_restricted_user_ids: ["400000000000000001"] },
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        if (stage === "moderation") {
+          throw new Error("moderation failed");
+        }
+        return false;
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation"]);
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(result.pacchiSql, []);
+  assert.deepEqual(result.errors, []);
+});
+
+test("messageCreate stops after feature moderation handles a message before deletion, prefix commands, and replies", async () => {
+  const automod = { enabled: true, inviteBlock: true, spamBlock: false, modlogChannelId: "" };
+  const stages: string[] = [];
+  const inviteResult = await emitMessage("!setup https://discord.gg/example", {
+    automod,
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return stage === "moderation";
+      },
+    },
+  });
+
+  assert.deepEqual(stages, ["record", "moderation"]);
+  assert.equal(inviteResult.deleted, 0);
+  assert.deepEqual(inviteResult.replies, []);
+  assert.deepEqual(inviteResult.pacchiSql, []);
+  assert.deepEqual(inviteResult.errors, []);
+
+  const prefixStages: string[] = [];
+  const prefixResult = await emitMessage("!setup", {
+    automod,
+    features: {
+      async dispatchMessageStage(stage) {
+        prefixStages.push(stage);
+        return stage === "moderation";
+      },
+    },
+  });
+
+  assert.deepEqual(prefixStages, ["record", "moderation"]);
+  assert.deepEqual(prefixResult.replies, []);
+  assert.deepEqual(prefixResult.pacchiSql, []);
+  assert.deepEqual(prefixResult.errors, []);
+});
+
+test("messageCreate calls the record stage before a modmail thread message finishes routing", async () => {
+  const modmail = createModmailTicketDb();
+  const stages: string[] = [];
+  const result = await emitMessage("ぱっちぃ こんにちは", {
+    automod: { enabled: false },
+    ticketDb: modmail.ticketDb,
+    adminRoleId: STAFF_ROLE_ID,
+    member: STAFF_MEMBER,
+    channelIsThread: true,
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return false;
+      },
+    },
+  });
+
+  assert.equal(modmail.selectCalls.includes("modmail_threads"), true);
+  assert.deepEqual(stages, ["record"]);
+  assert.deepEqual(result.pacchiSql, []);
+  assert.deepEqual(result.errors, []);
 });
 
 // 一括削除イベントを流し、message_logs へ記録できたメッセージ ID と、挿入を試みた回数を返す。
@@ -208,6 +488,11 @@ async function emitBulkDelete(
     messageLogPgPool: pool,
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
+    features: {
+      async dispatchMessageStage() {
+        return false;
+      },
+    },
   };
   const lifecycle = { isClosed: () => false, shutdown: async () => undefined };
   const utilitiesBundle = {
@@ -428,6 +713,9 @@ type EmitMessageUpdateSettings = {
   failMessageLogPool?: boolean;
   failAutomodSettings?: boolean;
   origin?: "bot" | "dm";
+  features?: {
+    dispatchMessageStage(stage: string, message: unknown, context: { isEdit: boolean }): Promise<boolean>;
+  };
 };
 
 // messageUpdate を1回流し、削除回数・ログ・警告・記録した編集内容を返す。
@@ -543,6 +831,11 @@ async function emitMessageUpdate(settings: EmitMessageUpdateSettings): Promise<{
     messageLogPgPool: pool,
     messageAttachmentPgPool: pool,
     vcTimePgPool: pool,
+    features: settings.features ?? {
+      async dispatchMessageStage() {
+        return false;
+      },
+    },
   };
   const lifecycle = { isClosed: () => false, shutdown: async () => undefined };
   const utilitiesBundle = {
@@ -765,6 +1058,7 @@ function createModmailTicketDb() {
 
 test("messageUpdate does not delete a staff edit in an active modmail thread", async () => {
   const modmail = createModmailTicketDb();
+  const stages: string[] = [];
   const result = await emitMessageUpdate({
     oldContent: "対応お願いします",
     newContent: "対応お願いします https://discord.gg/example",
@@ -774,10 +1068,17 @@ test("messageUpdate does not delete a staff edit in an active modmail thread", a
     member: STAFF_MEMBER,
     ticketDb: modmail.ticketDb,
     automod: BLOCKING_INVITE_AUTOMOD,
+    features: {
+      async dispatchMessageStage(stage) {
+        stages.push(stage);
+        return false;
+      },
+    },
   });
 
   assert.deepEqual(result.errors, []);
   assert.equal(result.deleted, 0);
+  assert.deepEqual(stages, []);
   assert.deepEqual(modmail.insertedEvents, []);
   assert.deepEqual(result.replies, []);
   assert.deepEqual(result.sends, []);
@@ -891,4 +1192,44 @@ test("messageUpdate warns and skips moderation when the edited message member ca
   assert.equal(memberWarns.length, 1);
   assert.equal(memberWarns[0]!.fields.err, fetchError);
   assert.equal(memberWarns[0]!.fields.messageId, "300000000000000001");
+});
+
+test("messageUpdate runs feature moderation with isEdit true and stops existing auto moderation when handled", async () => {
+  const calls: Array<{ stage: string; isEdit: boolean }> = [];
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    automod: BLOCKING_INVITE_AUTOMOD,
+    features: {
+      async dispatchMessageStage(stage, _message, context) {
+        calls.push({ stage, isEdit: context.isEdit });
+        return true;
+      },
+    },
+  });
+
+  assert.deepEqual(calls, [{ stage: "moderation", isEdit: true }]);
+  assert.equal(result.deleted, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test("messageUpdate still deletes an edited invite with AutoModeration when feature moderation throws", async () => {
+  const result = await emitMessageUpdate({
+    oldContent: "こんにちは",
+    newContent: "こんにちは https://discord.gg/example",
+    newEditedTimestamp: 1767225660000,
+    automod: BLOCKING_INVITE_AUTOMOD,
+    features: {
+      async dispatchMessageStage(stage) {
+        if (stage === "moderation") {
+          throw new Error("moderation failed");
+        }
+        return false;
+      },
+    },
+  });
+
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(result.errors, []);
 });

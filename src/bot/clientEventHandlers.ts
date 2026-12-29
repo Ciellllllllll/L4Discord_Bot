@@ -82,6 +82,39 @@ async function ensureEditedMessageMemberForModeration(
   }
 }
 
+// 投稿・編集の違反検査。新しい機能の検査が例外を出しても既存の AutoMod と絵文字制限は実行し、
+// どちらも処理しなければ例外を再送出して返信段階へ進ませない。
+async function runModerationChecks(
+  ctx: BotContext,
+  message: Message,
+  isEdit: boolean,
+): Promise<boolean> {
+  let moderationError: unknown;
+  let hasModerationError = false;
+  try {
+    if (await ctx.features.dispatchMessageStage("moderation", message, { isEdit })) {
+      return true;
+    }
+  } catch (err) {
+    moderationError = err;
+    hasModerationError = true;
+  }
+
+  if (await handleAutoModerationMessage(message, ctx, { isEdit })) {
+    return true;
+  }
+
+  if (await handleEmojiGuardMessage(message, ctx)) {
+    return true;
+  }
+
+  if (hasModerationError) {
+    throw moderationError;
+  }
+
+  return false;
+}
+
 // Discord のイベントハンドラ登録。
 
 export async function registerClientEventHandlers(
@@ -179,7 +212,8 @@ export async function registerClientEventHandlers(
       if (!message.guild && !message.author.bot) {
         if (await handleModmailDmMessage(ctx, message)) return;
       }
-      if (message.guildId === config.GUILD_ID && !message.author.bot) {
+      const isTargetGuildHumanMessage = message.guildId === config.GUILD_ID && !message.author.bot;
+      if (isTargetGuildHumanMessage && message.guildId !== null) {
         // メッセージログ・添付保存予約・スタンプ集計の失敗で、後続の転送や自動モデレーションを止めない。
         try {
           const messageLogOptions = await getMessageLogOptions(message.guildId);
@@ -197,14 +231,21 @@ export async function registerClientEventHandlers(
         } catch (err) {
           log.error({ err, messageId: message.id }, "messageCreate stamp tracking failed");
         }
+      }
+      await ctx.features.dispatchMessageStage("record", message);
+      if (isTargetGuildHumanMessage) {
         if (await routeModmailGuildThreadMessage(message, ctx)) return;
       }
 
       // 違反投稿の検査: 返信系の機能が反応した投稿も検査を通すため、必ず先に実行する。
-      if (await handleAutoModerationMessage(message, ctx)) return;
-      if (await handleEmojiGuardMessage(message, ctx)) return;
+      if (await runModerationChecks(ctx, message, false)) {
+        return;
+      }
 
       if (await handlePrefixMessage(message, ctx)) return;
+      if (await ctx.features.dispatchMessageStage("reply", message)) {
+        return;
+      }
       if (await handleZigAutoReply(message, ctx)) return;
       if (await handlePacchiMessage(ctx, message)) return;
       await runUtilitiesMessageChain(utilitiesBundle, message);
@@ -249,8 +290,7 @@ export async function registerClientEventHandlers(
         // 対応中の modmail / 異議申し立てスレッドの担当者の投稿は、投稿時と同じ条件で検査しない。
         // 対象サーバー以外では、この判定のための DB 問い合わせをしない。
         if (target.guildId === config.GUILD_ID && (await isStaffInActiveModmailThread(target, ctx))) return;
-        if (await handleAutoModerationMessage(target, ctx, { isEdit: true })) return;
-        await handleEmojiGuardMessage(target, ctx);
+        await runModerationChecks(ctx, target, true);
       } catch (err) {
         log.error({ err, messageId: message.id }, "messageUpdate moderation check failed");
       }

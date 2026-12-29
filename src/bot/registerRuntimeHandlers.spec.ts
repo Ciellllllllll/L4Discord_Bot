@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { createRuntimeResourceLifecycle, createRuntimeShutdown, initializeJapaneseRuntime, respondToInteractionError, shouldStartYouTubeVideoCacheMaintenance, startClientReadyBackgroundServices, startPreviewStateCleanup } from "./registerRuntimeHandlers.js";
+import type { BotContext } from "./context.js";
+import { loadConfig } from "../core/config.js";
+import { createRuntimeResourceLifecycle, createRuntimeShutdown, initializeJapaneseRuntime, registerRuntimeHandlers, respondToInteractionError, shouldStartYouTubeVideoCacheMaintenance, startClientReadyBackgroundServices, startPreviewStateCleanup } from "./registerRuntimeHandlers.js";
 
 test("preview state cleanup runs common and legacy cleanup immediately and every hour", async () => {
   const calls: string[] = [];
@@ -584,4 +589,75 @@ test("a service started during shutdown is stopped and released instead of retai
   assert.equal(calls.includes("reminder"), true);
   assert.equal(calls.includes("lol:stop"), true);
   assert.equal(calls.includes("youtube"), false);
+});
+
+test("runtime shutdown awaits feature module stop before stopping vcTemp and the Discord client", async () => {
+  const calls: string[] = [];
+  type TestClient = EventEmitter & {
+    user: { id: string } | null;
+    isReady(): boolean;
+    destroy(): void;
+  };
+  const client: TestClient = Object.assign(new EventEmitter(), {
+    user: { id: "bot-1" },
+    isReady: () => false,
+    destroy: () => {
+      calls.push("client:destroy");
+    },
+  });
+  const config: BotContext["config"] = {
+    ...loadConfig({
+      BOT_PROFILE: "production",
+      DISCORD_TOKEN: "token",
+      DISCORD_CLIENT_ID: "client",
+      GUILD_ID: "guild-1",
+      OWNER_ID: "owner",
+      ADMIN_ROLE_ID: "admin",
+      DATABASE_URL: "postgres://user:pass@127.0.0.1:5432/l4discord_test",
+    }),
+    SENRYU_ENABLED: false,
+    COLD_LAUGH_STORE_PATH: join(tmpdir(), `register-runtime-${process.pid}-${Date.now()}.json`),
+  };
+  const mainPgPool: { query(sql: string): Promise<{ rows: unknown[] }> } = {
+    query: async () => ({ rows: [] }),
+  };
+  const log = {
+    debug(_fields: Record<string, unknown>, _message?: string) {},
+    info(_fields: Record<string, unknown>, _message?: string) {},
+    warn(_fields: Record<string, unknown>, _message?: string) {},
+    error(_fields: Record<string, unknown>, _message?: string) {},
+  };
+  const context = {
+    client,
+    config,
+    mainPgPool,
+    log,
+    vcTemp: {
+      stopSweep: () => {
+        calls.push("vc:stop");
+      },
+    },
+    features: {
+      async stop() {
+        calls.push("features:stop:start");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        calls.push("features:stop:done");
+      },
+    },
+  };
+  const ctx = context as BotContext;
+  const handle = await registerRuntimeHandlers(ctx, {
+    destroyClient: () => {
+      calls.push("client:destroy");
+    },
+  });
+
+  await handle.shutdown();
+
+  assert.deepEqual(calls, [
+    "features:stop:start",
+    "features:stop:done",
+    "vc:stop",
+    "client:destroy",
+  ]);
 });

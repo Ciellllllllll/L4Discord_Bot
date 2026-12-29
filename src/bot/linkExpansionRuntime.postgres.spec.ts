@@ -61,6 +61,7 @@ void test("runtime synchronizes edits and bulk deletions outside GUILD_ID, inclu
     const warn = (entry: unknown) => { throw new Error(`Unexpected runtime warning: ${JSON.stringify(entry)}`); };
     const ctx = {
       client, mainPgPool: pool, log: { debug() {}, info() {}, error: warn, warn }, vcTemp: { stopSweep() {} },
+      features: { async stop() {} },
       config: {
         GUILD_ID: "main-guild", SENRYU_ENABLED: false, JAPANESE_WORKER_ENABLED: false,
         COLD_LAUGH_STORE_PATH: join(tmpdir(), `${schema}-unused.json`),
@@ -118,6 +119,7 @@ void test("runtime rechecks completed expansions after a new shard session and r
     const warn = (entry: unknown) => { throw new Error(`Unexpected runtime warning: ${JSON.stringify(entry)}`); };
     const ctx = {
       client, mainPgPool: pool, log: { debug() {}, info() {}, error: warn, warn }, vcTemp: { stopSweep() {} },
+      features: { async stop() {} },
       config: {
         GUILD_ID: "main-guild", SENRYU_ENABLED: false, JAPANESE_WORKER_ENABLED: false,
         COLD_LAUGH_STORE_PATH: join(tmpdir(), `${schema}-unused.json`),

@@ -13,8 +13,10 @@ import { createYouTubeWatcherPreviewTranslator } from "./bot/youtubeWatcherTrans
 import { botTicketUsageQueries } from "./bot/ticketUsageWiring.js";
 import { botWrappedLegacyQueries } from "./bot/wrappedLegacyWiring.js";
 import { CLIENT_INTENT_NAMES, createDiscordClient } from "./bot/createClient.js";
-import type { BotContext } from "./bot/context.js";
+import type { BotContext, BotContextDeps } from "./bot/context.js";
 import { createDatabaseRuntime, type DatabaseRuntime } from "./bot/databaseRuntime.js";
+import { FEATURE_MODULES } from "./bot/features.js";
+import { buildSlashCommands } from "./commands/buildSlashCommands.js";
 import { registerRuntimeHandlers, type RuntimeHandlerHandle } from "./bot/registerRuntimeHandlers.js";
 import { initializeRuntimeHandlersWithCleanup } from "./bot/registerWithCleanup.js";
 import { loginWithCleanup } from "./bot/loginWithCleanup.js";
@@ -22,6 +24,7 @@ import { createShutdownController, installShutdownSignalHandlers } from "./bot/s
 import { deleteExpiredSessionsOnStartup } from "./bot/startupSessionCleanup.js";
 import { loadConfig } from "./core/config.js";
 import { createLogger } from "./core/logger.js";
+import { createFeatureRegistry } from "./core/featureRegistry.js";
 import { getReleaseBundleForLog } from "./core/releaseVersions.js";
 import { copyAutomodFromGuildSettingsIfMissing } from "./features/moderation/copyAutomodFromGuildSettings.js";
 import { importUserPromptFiles } from "./features/ai/userPromptStore.js";
@@ -114,7 +117,7 @@ async function main(): Promise<void> {
   );
   bindPostgresSenryuRepository(mainPgPool);
 
-  const ctx: BotContext = {
+  const ctxDeps: BotContextDeps = {
     config,
     db,
     ticketDb,
@@ -135,6 +138,12 @@ async function main(): Promise<void> {
     ticketUsageQueries: botTicketUsageQueries,
     wrappedLegacyQueries: botWrappedLegacyQueries,
   };
+  const features = createFeatureRegistry(FEATURE_MODULES, ctxDeps);
+  const ctx: BotContext = { ...ctxDeps, features };
+  // モジュールのコマンドが旧定義と重複していないか、Discord へログインする前に両プロファイルで確認する。
+  for (const profile of ["production", "debug"] as const) {
+    buildSlashCommands(profile, features.getSlashCommandDefinitions(profile));
+  }
   log.debug("repositories: PostgreSQL schemas selected for tickets, message log, attachments, VC, AI history, automoderation, reminders");
 
   try {

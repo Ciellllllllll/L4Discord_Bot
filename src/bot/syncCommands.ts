@@ -1,15 +1,37 @@
-import { REST, Routes } from "discord.js";
-import type { Logger } from "pino";
+import { REST, Routes, type RESTPostAPIApplicationCommandsJSONBody } from "discord.js";
 import { buildSlashCommands } from "../commands/buildSlashCommands.js";
 import type { AppConfig } from "../core/config.js";
 import { getReleaseBundleForLog } from "../core/releaseVersions.js";
 
-type CommandSyncDependencies = {
-  createRest?(token: string): Pick<REST, "put">;
+type CommandSyncConfig = Pick<
+  AppConfig,
+  "BOT_PROFILE" | "SKIP_COMMAND_SYNC" | "DISCORD_TOKEN" | "DISCORD_CLIENT_ID" | "GUILD_ID"
+>;
+
+type CommandSyncLog = {
+  info(fields: Record<string, unknown>, message: string): void;
+  debug(fields: Record<string, unknown>, message: string): void;
+  error(fields: Record<string, unknown>, message: string): void;
 };
 
-export async function syncGuildApplicationCommands(config: AppConfig, log: Logger, dependencies: CommandSyncDependencies = {}): Promise<void> {
-  const body = buildSlashCommands(config.BOT_PROFILE);
+type CommandSyncRest = {
+  put(
+    route: string,
+    options: { body: RESTPostAPIApplicationCommandsJSONBody[] },
+  ): Promise<unknown>;
+};
+
+type CommandSyncDependencies = {
+  createRest?(token: string): CommandSyncRest;
+  moduleCommands?: readonly RESTPostAPIApplicationCommandsJSONBody[];
+};
+
+export async function syncGuildApplicationCommands(
+  config: CommandSyncConfig,
+  log: CommandSyncLog,
+  dependencies: CommandSyncDependencies = {},
+): Promise<void> {
+  const body = buildSlashCommands(config.BOT_PROFILE, dependencies.moduleCommands ?? []);
   const names = body.map((c) => c.name);
 
   if (config.SKIP_COMMAND_SYNC) {

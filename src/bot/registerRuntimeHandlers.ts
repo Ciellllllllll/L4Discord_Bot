@@ -45,6 +45,7 @@ export async function registerRuntimeHandlers(
     shutdownModerationFlows: async () => {
       stopAiHistoryAdminPanelUpdates(ctx);
       stopFeatureTimers();
+      await ctx.features.stop();
       await utilitiesBundle.coldLaugh.flushColdLaughCounts();
       await utilitiesBundle.expansions.stop();
       await shutdownModerationFlowRuntimes();

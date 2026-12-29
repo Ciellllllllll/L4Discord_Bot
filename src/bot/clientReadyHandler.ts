@@ -50,10 +50,14 @@ export function warmGuildMembersCacheInBackground(
 
 // clientReady での初期同期とバックグラウンドサービス起動。
 
+type ClientReadyUtilitiesBundle = {
+  expansions: Pick<UtilitiesMessageBundle["expansions"], "reconcile" | "reconcileIncomplete">;
+};
+
 export function registerClientReadyHandler(
   ctx: BotContext,
   lifecycle: ReturnType<typeof createRuntimeResourceLifecycle>,
-  utilitiesBundle: UtilitiesMessageBundle,
+  utilitiesBundle: ClientReadyUtilitiesBundle,
 ): void {
   const { config, log, client, vcTimePgPool } = ctx;
   const debounceMs = config.COMMAND_SYNC_DEBOUNCE_MS;
@@ -70,6 +74,7 @@ export function registerClientReadyHandler(
       "discord gateway ready (clientReady)",
     );
     const g = client.guilds.cache.get(config.GUILD_ID);
+    let report: StartupReport | undefined;
     if (!g) {
       log.error({ expectedGuildId: config.GUILD_ID }, "bot is not a member of GUILD_ID");
       if (config.GUILD_MISMATCH_POLICY !== "warn") {
@@ -79,6 +84,7 @@ export function registerClientReadyHandler(
     } else {
       log.info({ guildId: g.id, guildName: g.name }, "target guild resolved");
       const startupReport = new StartupReport(log, g.id);
+      report = startupReport;
       await startupReport.run("raid mode reconciliation", () => reconcileRaidModeOnReady(ctx, g));
       // Raid 中の再開処理も全員を取得する。同時に頼むと回数制限で失敗するため、その後に始める。
       // メンバー一覧の取得は時間がかかる場合があるため、完了を待たずバックグラウンドで実行する。
@@ -101,11 +107,15 @@ export function registerClientReadyHandler(
       await startupReport.run("temporary VC tracking restore", () => ctx.vcTemp.restoreFromDatabase(g.id));
       if (lifecycle.isClosed()) return;
       ctx.vcTemp.startSweep();
-      startupReport.logSummary();
+      await ctx.features.runOnReady(async (moduleName, task) => {
+        await startupReport.run(`feature ready: ${moduleName}`, task);
+      });
     }
     if (lifecycle.isClosed()) return;
+    report?.logSummary();
+    const moduleCommands = ctx.features.getSlashCommandDefinitions(config.BOT_PROFILE);
     const runSync = () => {
-      void syncGuildApplicationCommands(config, log);
+      void syncGuildApplicationCommands(config, log, { moduleCommands });
     };
     if (debounceMs > 0) {
       log.debug({ debounceMs }, "guild slash command sync scheduled");
@@ -113,6 +123,7 @@ export function registerClientReadyHandler(
     } else {
       void runSync();
     }
+    ctx.features.startJobs();
     const started = await startClientReadyBackgroundServices({
       lifecycle,
       startUptime: () => startRuntimeUptime({
