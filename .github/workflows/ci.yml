@@ -29,29 +29,150 @@ jobs:
       pull-requests: read
     outputs:
       run: ${{ steps.check.outputs.run }}
+      bot: ${{ steps.check.outputs.bot }}
+      japanese_worker: ${{ steps.check.outputs.japanese_worker }}
+      media_worker: ${{ steps.check.outputs.media_worker }}
+      scripts: ${{ steps.check.outputs.scripts }}
+      docker: ${{ steps.check.outputs.docker }}
     steps:
+      - name: Checkout path filter
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+
       - id: check
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -Eeuo pipefail
-          if [[ "$GITHUB_EVENT_NAME" != "push" || "$GITHUB_REF" == "refs/heads/master" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
+          # すべての CI ジョブを実行する出力を書き込む。
+          write_all_true() {
+            printf '%s\n' \
+              "run=true" \
+              "bot=true" \
+              "japanese_worker=true" \
+              "media_worker=true" \
+              "scripts=true" \
+              "docker=true" >> "$GITHUB_OUTPUT"
+          }
+
+          # 開いている PR と重複する push で、全ジョブを飛ばす出力を書き込む。
+          write_all_false() {
+            printf '%s\n' \
+              "run=false" \
+              "bot=false" \
+              "japanese_worker=false" \
+              "media_worker=false" \
+              "scripts=false" \
+              "docker=false" >> "$GITHUB_OUTPUT"
+          }
+
+          # 開いている PR がある branch への push は、PR 側の実行と重複するため飛ばす。
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" != "refs/heads/master" ]]; then
+            if ! open_prs=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq length); then
+              echo "Could not check open PRs for this push; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if [[ "$open_prs" != "0" ]]; then
+              echo "An open PR covers this push; skipping the duplicate run."
+              write_all_false
+              exit 0
+            fi
+          fi
+
+          # master への push は、従来どおりすべてのジョブを動かす。
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/master" ]]; then
+            write_all_true
             exit 0
           fi
-          open_prs=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq length)
-          if [[ "$open_prs" == "0" ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
+
+          # 取得できない・欠損の恐れがある場合は、全ジョブを動かす側へ倒す。
+          changed_paths_file=$(mktemp)
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            # master 以外に向けた PR は、向き先を master へ変えても再実行されないため全ジョブを動かす。
+            if [[ "$GITHUB_BASE_REF" != "master" ]]; then
+              echo "PR base branch is not master ($GITHUB_BASE_REF); running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if ! changed_files=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" --jq '.changed_files'); then
+              echo "Could not fetch the PR changed-file count; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            files_json=$(mktemp)
+            if ! gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/files" > "$files_json"; then
+              echo "Could not fetch the PR changed files; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if ! files_entry_count=$(jq -er -s 'add | length' "$files_json"); then
+              echo "Could not count the PR changed files; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if ! jq -r -s 'add | .[] | (.filename, (.previous_filename // empty))' "$files_json" > "$changed_paths_file"; then
+              echo "Could not read the PR changed files; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if [[ ! "$changed_files" =~ ^[0-9]+$ || "$changed_files" -eq 0 || "$files_entry_count" -ne "$changed_files" ]]; then
+              echo "The PR changed-file list may be incomplete; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
           else
-            echo "An open PR covers this push; skipping the duplicate run."
-            echo "run=false" >> "$GITHUB_OUTPUT"
+            # 上の分岐で pull_request と master を除いているため、残るのは PR のない push。
+            compare_json=$(mktemp)
+            if ! gh api "repos/$GH_REPO/compare/master...$GITHUB_SHA" > "$compare_json"; then
+              echo "Could not compare the pushed commits; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if ! files_count=$(jq -er '.files | length' "$compare_json"); then
+              echo "Could not read the compare result; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            # GitHub Compare API の files 配列は最大 300 件で切り捨てられるため、0 件または 300 件以上は全実行にする。
+            if [[ "$files_count" -eq 0 || "$files_count" -ge 300 ]]; then
+              echo "The compare result is empty or too large; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
+            if ! jq -r '.files[] | (.filename, (.previous_filename // empty))' "$compare_json" > "$changed_paths_file"; then
+              echo "Could not read the changed files; running all CI jobs."
+              write_all_true
+              exit 0
+            fi
           fi
+
+          # 判定スクリプト自体や CI 定義の変更は、PR 側の壊れた判定で検査を飛ばせないようシェル側で全実行にする。
+          if grep -Fxq -e "scripts/ciPathFilter.mjs" -e "scripts/ciPathFilter.spec.mjs" -e ".github/workflows/ci.yml" "$changed_paths_file"; then
+            echo "CI filter or workflow changed; running all CI jobs."
+            write_all_true
+            exit 0
+          fi
+
+          filter_output=$(node scripts/ciPathFilter.mjs < "$changed_paths_file")
+          for key in bot japanese_worker media_worker scripts docker; do
+            count=$(printf '%s\n' "$filter_output" | grep -Ec "^${key}=(true|false)$" || true)
+            if [[ "$count" -ne 1 ]]; then
+              echo "ciPathFilter output is missing or invalid for key: $key" >&2
+              exit 1
+            fi
+          done
+
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$filter_output" >> "$GITHUB_OUTPUT"
 
   japanese-worker:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.japanese_worker == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -108,7 +229,7 @@ jobs:
 
   media-worker:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.media_worker == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -196,19 +317,34 @@ jobs:
 
   quality:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ always() && (needs.gate.result != 'success' || (!cancelled() && needs.gate.outputs.run != 'false')) }}
     runs-on: ubuntu-latest
     steps:
+      - name: Fail when the gate job did not succeed or outputs are invalid
+        if: >-
+          ${{ always() && (
+            needs.gate.result != 'success'
+            || needs.gate.outputs.run != 'true'
+            || (needs.gate.outputs.bot != 'true' && needs.gate.outputs.bot != 'false')
+            || (needs.gate.outputs.scripts != 'true' && needs.gate.outputs.scripts != 'false')
+          ) }}
+        shell: bash
+        run: |
+          echo "The gate job did not succeed or returned invalid outputs; failing this required check." >&2
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Setup Node.js
+        if: needs.gate.outputs.bot == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: "22.24.0"
           cache: npm
 
       - name: Restore node_modules cache
+        if: needs.gate.outputs.bot == 'true'
         id: node-modules-cache
         uses: actions/cache@v6
         with:
@@ -216,82 +352,108 @@ jobs:
           key: node-modules-${{ runner.os }}-22.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        if: needs.gate.outputs.bot == 'true' && steps.node-modules-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Typecheck, lint, build, and script tests
+        if: needs.gate.outputs.bot == 'true' || needs.gate.outputs.scripts == 'true'
         shell: bash
+        env:
+          RUN_BOT: ${{ needs.gate.outputs.bot }}
+          RUN_SCRIPTS: ${{ needs.gate.outputs.scripts }}
         run: |
           set -Eeuo pipefail
-          npm run typecheck > /tmp/typecheck.log 2>&1 & pid_typecheck=$!
-          npm run lint > /tmp/lint.log 2>&1 & pid_lint=$!
-          npm run build > /tmp/build.log 2>&1 & pid_build=$!
-          bash scripts/postgres-backup.spec.sh > /tmp/pg-backup.log 2>&1 & pid_pg=$!
-          bash scripts/app-data-backup.spec.sh > /tmp/app-backup.log 2>&1 & pid_app=$!
-          bash scripts/offsite-copy.spec.sh > /tmp/offsite-copy.log 2>&1 & pid_offsite=$!
-          bash scripts/pre-deploy-db-backup.spec.sh > /tmp/pre-deploy-backup.log 2>&1 & pid_pre_deploy=$!
-          bash scripts/alerts.spec.sh > /tmp/alerts.log 2>&1 & pid_alerts=$!
-          bash scripts/deploy-bot-health.spec.sh > /tmp/deploy-bot-health.log 2>&1 & pid_deploy_bot_health=$!
-          bash scripts/deploy-bot-release.spec.sh > /tmp/deploy-bot-release.log 2>&1 & pid_deploy_bot_release=$!
+          if [[ "$RUN_BOT" == "true" ]]; then
+            npm run typecheck > /tmp/typecheck.log 2>&1 & pid_typecheck=$!
+            npm run lint > /tmp/lint.log 2>&1 & pid_lint=$!
+            npm run build > /tmp/build.log 2>&1 & pid_build=$!
+          fi
+          if [[ "$RUN_SCRIPTS" == "true" ]]; then
+            bash scripts/postgres-backup.spec.sh > /tmp/pg-backup.log 2>&1 & pid_pg=$!
+            bash scripts/app-data-backup.spec.sh > /tmp/app-backup.log 2>&1 & pid_app=$!
+            bash scripts/offsite-copy.spec.sh > /tmp/offsite-copy.log 2>&1 & pid_offsite=$!
+            bash scripts/pre-deploy-db-backup.spec.sh > /tmp/pre-deploy-backup.log 2>&1 & pid_pre_deploy=$!
+            bash scripts/alerts.spec.sh > /tmp/alerts.log 2>&1 & pid_alerts=$!
+            bash scripts/deploy-bot-health.spec.sh > /tmp/deploy-bot-health.log 2>&1 & pid_deploy_bot_health=$!
+            bash scripts/deploy-bot-release.spec.sh > /tmp/deploy-bot-release.log 2>&1 & pid_deploy_bot_release=$!
+          fi
 
           status=0
-          wait "$pid_typecheck" || status=$?
-          echo "=== Typecheck ==="
-          cat /tmp/typecheck.log
+          if [[ "$RUN_BOT" == "true" ]]; then
+            wait "$pid_typecheck" || status=$?
+            echo "=== Typecheck ==="
+            cat /tmp/typecheck.log
 
-          wait "$pid_lint" || status=$?
-          echo "=== Lint ==="
-          cat /tmp/lint.log
+            wait "$pid_lint" || status=$?
+            echo "=== Lint ==="
+            cat /tmp/lint.log
 
-          wait "$pid_build" || status=$?
-          echo "=== Build ==="
-          cat /tmp/build.log
+            wait "$pid_build" || status=$?
+            echo "=== Build ==="
+            cat /tmp/build.log
+          fi
 
-          wait "$pid_pg" || status=$?
-          echo "=== PostgreSQL backup script ==="
-          cat /tmp/pg-backup.log
+          if [[ "$RUN_SCRIPTS" == "true" ]]; then
+            wait "$pid_pg" || status=$?
+            echo "=== PostgreSQL backup script ==="
+            cat /tmp/pg-backup.log
 
-          wait "$pid_app" || status=$?
-          echo "=== App data backup script ==="
-          cat /tmp/app-backup.log
+            wait "$pid_app" || status=$?
+            echo "=== App data backup script ==="
+            cat /tmp/app-backup.log
 
-          wait "$pid_offsite" || status=$?
-          echo "=== Offsite copy script ==="
-          cat /tmp/offsite-copy.log
+            wait "$pid_offsite" || status=$?
+            echo "=== Offsite copy script ==="
+            cat /tmp/offsite-copy.log
 
-          wait "$pid_pre_deploy" || status=$?
-          echo "=== Pre-deploy database backup script ==="
-          cat /tmp/pre-deploy-backup.log
+            wait "$pid_pre_deploy" || status=$?
+            echo "=== Pre-deploy database backup script ==="
+            cat /tmp/pre-deploy-backup.log
 
-          wait "$pid_alerts" || status=$?
-          echo "=== Alert scripts ==="
-          cat /tmp/alerts.log
+            wait "$pid_alerts" || status=$?
+            echo "=== Alert scripts ==="
+            cat /tmp/alerts.log
 
-          wait "$pid_deploy_bot_health" || status=$?
-          echo "=== Deploy bot health check script ==="
-          cat /tmp/deploy-bot-health.log
+            wait "$pid_deploy_bot_health" || status=$?
+            echo "=== Deploy bot health check script ==="
+            cat /tmp/deploy-bot-health.log
 
-          wait "$pid_deploy_bot_release" || status=$?
-          echo "=== Deploy bot release script ==="
-          cat /tmp/deploy-bot-release.log
+            wait "$pid_deploy_bot_release" || status=$?
+            echo "=== Deploy bot release script ==="
+            cat /tmp/deploy-bot-release.log
+          fi
 
           exit "$status"
 
   test:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: ${{ always() && (needs.gate.result != 'success' || (!cancelled() && needs.gate.outputs.run != 'false')) }}
     runs-on: ubuntu-latest
     steps:
+      - name: Fail when the gate job did not succeed or outputs are invalid
+        if: >-
+          ${{ always() && (
+            needs.gate.result != 'success'
+            || needs.gate.outputs.run != 'true'
+            || (needs.gate.outputs.bot != 'true' && needs.gate.outputs.bot != 'false')
+          ) }}
+        shell: bash
+        run: |
+          echo "The gate job did not succeed or returned invalid outputs; failing this required check." >&2
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Setup Node.js
+        if: needs.gate.outputs.bot == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: "22.24.0"
           cache: npm
 
       - name: Restore node_modules cache
+        if: needs.gate.outputs.bot == 'true'
         id: node-modules-cache
         uses: actions/cache@v6
         with:
@@ -299,15 +461,16 @@ jobs:
           key: node-modules-${{ runner.os }}-22.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        if: needs.gate.outputs.bot == 'true' && steps.node-modules-cache.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Test with Docker PostgreSQL
+        if: needs.gate.outputs.bot == 'true'
         run: npm test
 
   docker:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.docker == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
