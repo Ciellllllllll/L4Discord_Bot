@@ -65,6 +65,7 @@ async function withFixture(run: (fixture: {
       },
     },
     log: { warn: () => undefined, error: (error: unknown) => errors.push(error) },
+    features: { findCommand: () => undefined },
   } as unknown as BotContext;
   const user = { id: String(nextUserId++), username: "tester" };
   const interaction = (text: string | null, attachment?: QAttachment) => ({

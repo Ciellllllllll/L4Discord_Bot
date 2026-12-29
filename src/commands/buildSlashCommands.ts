@@ -9,7 +9,10 @@ import { GIF_AUTO_REPLY_URL_MAX_LENGTH } from "../features/utilities/gifAutoRepl
 
 type BotProfile = AppConfig["BOT_PROFILE"];
 
-export function buildSlashCommands(botProfile: BotProfile = "production"): RESTPostAPIApplicationCommandsJSONBody[] {
+export function buildSlashCommands(
+  botProfile: BotProfile = "production",
+  moduleCommands: readonly RESTPostAPIApplicationCommandsJSONBody[] = [],
+): RESTPostAPIApplicationCommandsJSONBody[] {
   const commands: RESTPostAPIApplicationCommandsJSONBody[] = [
     new SlashCommandBuilder()
       .setName("q")
@@ -307,5 +310,13 @@ export function buildSlashCommands(botProfile: BotProfile = "production"): RESTP
     );
   }
 
-  return commands;
+  const combined = [...commands, ...moduleCommands];
+  const seenNames = new Set<string>();
+  for (const command of combined) {
+    if (seenNames.has(command.name)) {
+      throw new Error(`スラッシュコマンド名が重複しています: ${command.name}`);
+    }
+    seenNames.add(command.name);
+  }
+  return combined;
 }

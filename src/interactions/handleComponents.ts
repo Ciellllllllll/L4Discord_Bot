@@ -102,6 +102,9 @@ async function replyToUnhandledInteraction(
 }
 
 export async function routeButton(interaction: ButtonInteraction, ctx: BotContext): Promise<void> {
+  if (await ctx.features.dispatchButton(interaction)) {
+    return;
+  }
   if (await handlePreviewInteraction(interaction, ctx, {
     refreshState: async ({ message, guildId, channelId }) => await refreshPreviewTranslationState(
       message,
@@ -144,6 +147,9 @@ export async function routeButton(interaction: ButtonInteraction, ctx: BotContex
 }
 
 export async function routeModal(interaction: ModalSubmitInteraction, ctx: BotContext): Promise<void> {
+  if (await ctx.features.dispatchModal(interaction)) {
+    return;
+  }
   const replaySlashCommand: ReplaySlashCommand = (replayInteraction, options) =>
     handleSlashCommand(replayInteraction, ctx, options);
   if (await handleAnonymousSurveyModalSubmit(interaction, ctx, replaySlashCommand)) return;
@@ -165,6 +171,9 @@ export async function routeStringSelectMenu(
   interaction: StringSelectMenuInteraction,
   ctx: BotContext,
 ): Promise<void> {
+  if (await ctx.features.dispatchStringSelect(interaction)) {
+    return;
+  }
   if (await handleAutoModStringSelect(interaction, ctx)) return;
   if (await handleWerewolfStringSelect(interaction, ctx)) return;
   if (await handleReminderHubStringSelect(interaction, ctx)) return;
@@ -179,6 +188,9 @@ export async function routeChannelSelectMenu(
   interaction: ChannelSelectMenuInteraction,
   ctx: BotContext,
 ): Promise<void> {
+  if (await ctx.features.dispatchChannelSelect(interaction)) {
+    return;
+  }
   if (await handleSetupChannelSelect(interaction, ctx)) return;
   if (await handleReminderHubChannelSelect(interaction, ctx)) return;
   await replyToUnhandledInteraction(interaction, ctx);

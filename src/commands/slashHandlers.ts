@@ -86,6 +86,19 @@ export async function handleSlashCommand(
   const member: GuildMember | null =
     interaction.member && "roles" in interaction.member ? (interaction.member as GuildMember) : null;
 
+  const featureCommand = ctx.features.findCommand(interaction.commandName);
+  if (featureCommand) {
+    if (
+      !featureCommand.skipSurvey
+      && !options.skipSurvey
+      && await promptAnonymousSurvey(interaction, ctx, member)
+    ) {
+      return;
+    }
+    await featureCommand.execute(interaction, member);
+    return;
+  }
+
   if (interaction.commandName === "survey") {
     return handleDebugSurveyCommand(interaction, ctx, member);
   }

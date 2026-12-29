@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ButtonStyle, ComponentType, MessageFlags } from "discord.js";
+import {
+  ButtonStyle,
+  ComponentType,
+  MessageFlags,
+  type ButtonInteraction,
+  type ChannelSelectMenuInteraction,
+  type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
+} from "discord.js";
+import type { BotContext } from "../bot/context.js";
+import type { FeatureRegistry } from "../core/featureRegistry.js";
 import { PREVIEW_YOUTUBE_MEDIA_REFRESH_ID } from "../features/linkPreviews/youtube/youtubeMediaRefresh.js";
 import {
   VC_GENRE_SELECT_ID,
@@ -39,7 +49,7 @@ const routeByKind: Record<RouteKind, (interaction: never, ctx: never) => Promise
 
 type HandledCase = {
   customId: string;
-  overrides?: Record<string, unknown>;
+  overrides?: FakeRouteInteraction;
 };
 
 const handledCaseByKind: Record<RouteKind, HandledCase> = {
@@ -49,29 +59,43 @@ const handledCaseByKind: Record<RouteKind, HandledCase> = {
   channelSelect: { customId: "rem_create_channel:notice" },
 };
 
-function createTestContext(warns: WarnCall[]) {
+type TestContext = {
+  config: { GUILD_ID: string };
+  client: { user: { id: string } | null };
+  log: {
+    debug(fields: Record<string, unknown>, message?: string): void;
+    info(fields: Record<string, unknown>, message?: string): void;
+    warn(fields: Record<string, unknown>, message?: string): void;
+    error(fields: Record<string, unknown>, message?: string): void;
+  };
+  db: unknown;
+  features: FeatureRegistry;
+};
+
+function createTestContext(warns: WarnCall[]): TestContext {
   return {
     config: { GUILD_ID: "guild-1" },
     client: { user: { id: "bot-1" } },
     log: {
       debug() {},
       info() {},
-      warn(fields: Record<string, unknown>, message: string) {
-        warns.push({ fields, message });
+      warn(fields, message) {
+        warns.push({ fields, message: message ?? "" });
       },
       error() {},
     },
     db: {},
+    features: createFakeFeatures([], false),
   };
 }
 
 function createTestInteraction(
   customId: string,
   kind: RouteKind,
-  overrides: Record<string, unknown> = {},
+  overrides: FakeRouteInteraction = {},
 ) {
   const calls: ReplyCall[] = [];
-  const interaction: Record<string, unknown> = {
+  const interaction: FakeRouteInteraction = {
     id: "interaction-1",
     customId,
     user: { id: "user-1" },
@@ -253,6 +277,7 @@ test("button routing gives a legacy id backed by common v1 state to the common h
     client: { user: { id: "bot-1" } },
     db,
     log: { warn() {} },
+    features: createFakeFeatures([], false),
   } as never);
   assert.deepEqual(calls, ["defer", "edit:Hello"]);
 });
@@ -335,6 +360,7 @@ test("button routing falls through from common legacy v0 state to the old X hand
     client: { user: { id: "bot-1" } },
     db,
     log: { warn() {} },
+    features: createFakeFeatures([], false),
   } as never);
   assert.deepEqual(calls, ["defer", "edit"]);
 });
@@ -374,6 +400,120 @@ test("button routing gives YouTube media refresh to its handler immediately afte
     config: { GUILD_ID: "guild-1", YOUTUBE_REQUEST_TIMEOUT_MS: 1_000 },
     client: { user: { id: "bot-1" } },
     log: { warn() {} },
+    features: createFakeFeatures([], false),
   } as never);
   assert.deepEqual(calls, ["defer", "fetch", "followUp"]);
 });
+
+function createFakeFeatures(calls: string[], result: boolean): FeatureRegistry {
+  const features: FeatureRegistry = {
+    getSlashCommandDefinitions: () => [],
+    findCommand: () => undefined,
+    async dispatchButton(interaction) {
+      calls.push(`button:${interaction.customId}`);
+      return result;
+    },
+    async dispatchModal(interaction) {
+      calls.push(`modal:${interaction.customId}`);
+      return result;
+    },
+    async dispatchStringSelect(interaction) {
+      calls.push(`stringSelect:${interaction.customId}`);
+      return result;
+    },
+    async dispatchChannelSelect(interaction) {
+      calls.push(`channelSelect:${interaction.customId}`);
+      return result;
+    },
+    async dispatchMessageStage() {
+      return false;
+    },
+    async runOnReady() {},
+    startJobs() {},
+    async stop() {},
+  };
+  return features;
+}
+
+function createContextWithFeatures(warns: WarnCall[], features: FeatureRegistry): BotContext {
+  return {
+    ...createTestContext(warns),
+    features,
+  } as BotContext;
+}
+
+type FakeRouteInteraction = {
+  id?: string;
+  customId?: string;
+  user?: { id: string };
+  guildId?: string | null;
+  channelId?: string | null;
+  guild?: unknown;
+  values?: unknown[];
+  replied?: boolean;
+  deferred?: boolean;
+  isButton?: () => boolean;
+  isModalSubmit?: () => boolean;
+  isStringSelectMenu?: () => boolean;
+  isChannelSelectMenu?: () => boolean;
+  reply?: (payload: unknown) => Promise<unknown>;
+  deferReply?: (payload: unknown) => Promise<unknown>;
+  editReply?: (payload: unknown) => Promise<unknown>;
+  followUp?: (payload: unknown) => Promise<unknown>;
+  deferUpdate?: () => Promise<unknown>;
+  update?: (payload: unknown) => Promise<unknown>;
+  showModal?: (modal: unknown) => Promise<unknown>;
+};
+
+async function invokeComponentRoute(
+  kind: RouteKind,
+  interaction: FakeRouteInteraction,
+  ctx: BotContext,
+): Promise<void> {
+  if (kind === "button") {
+    await routeButton(interaction as ButtonInteraction, ctx);
+    return;
+  }
+  if (kind === "modal") {
+    await routeModal(interaction as ModalSubmitInteraction, ctx);
+    return;
+  }
+  if (kind === "stringSelect") {
+    await routeStringSelectMenu(interaction as StringSelectMenuInteraction, ctx);
+    return;
+  }
+  await routeChannelSelectMenu(interaction as ChannelSelectMenuInteraction, ctx);
+}
+
+for (const kind of Object.keys(routeByKind) as RouteKind[]) {
+  test(`${kind} routing sends the interaction to the feature registry before legacy handlers`, async () => {
+    const warnings: WarnCall[] = [];
+    const featureCalls: string[] = [];
+    const features = createFakeFeatures(featureCalls, true);
+    const { interaction, calls } = createTestInteraction("modulePrefix:detail:1", kind);
+
+    await invokeComponentRoute(kind, interaction, createContextWithFeatures(warnings, features));
+
+    assert.deepEqual(featureCalls, [`${kind}:modulePrefix:detail:1`]);
+    assert.deepEqual(calls, []);
+    assert.equal(warnings.length, 0);
+  });
+
+  test(`${kind} routing falls back to legacy handlers when the feature registry returns false`, async () => {
+    const warnings: WarnCall[] = [];
+    const featureCalls: string[] = [];
+    const features = createFakeFeatures(featureCalls, false);
+    const handled = handledCaseByKind[kind];
+    const { interaction, calls } = createTestInteraction(handled.customId, kind, handled.overrides);
+
+    await invokeComponentRoute(kind, interaction, createContextWithFeatures(warnings, features));
+
+    assert.deepEqual(featureCalls, [`${kind}:${handled.customId}`]);
+    assert.equal(warnings.length, 0);
+    assert.equal(calls.length, 1);
+    assert.notDeepEqual(calls[0]?.payload, {
+      content: UNHANDLED_INTERACTION_MESSAGE,
+      flags: MessageFlags.Ephemeral,
+    });
+  });
+}
