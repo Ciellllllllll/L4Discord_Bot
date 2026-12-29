@@ -78,11 +78,15 @@ test("limits the child process V8 heap and enables the permission model", async 
 });
 
 test("rejects when the child writes JSON null instead of a response object", async () => {
-  const script = "process.stdout.write(\"null\"); process.exit(0);";
+  // 子プロセス本体は評価後に応答 JSON を書き足すため、標準出力が null だけになるよう止める。
+  const script = [
+    "process.stdout.write(\"null\", () => process.exit(0));",
+    "process.stdout.write = () => true;",
+  ].join("\n");
   await assert.rejects(
     evaluateJavaScript(script, {}),
     (error: unknown) => error instanceof JavaScriptEvaluationError
-      && /invalid evaluation result/.test(error.message),
+      && error.message === "invalid evaluation result",
   );
 });
 
