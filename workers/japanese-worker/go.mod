@@ -9,4 +9,4 @@ require (
 	github.com/ikawaha/kagome/v2 v2.9.4
 )
 
-require golang.org/x/text v0.14.0 // indirect
+require golang.org/x/text v0.39.0 // indirect
